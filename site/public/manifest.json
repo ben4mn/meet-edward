@@ -1,16 +1,16 @@
 {
-  "name": "Edward — AI Assistant with Long-Term Memory",
+  "name": "Edward",
   "short_name": "Edward",
   "description": "An open-source AI assistant that remembers, follows through and works on your Mac.",
   "start_url": "/",
   "display": "browser",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#a8dcf7",
+  "theme_color": "#a8dcf7",
   "icons": [
     {
-      "src": "/favicon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "src": "/favicon.png",
+      "sizes": "192x192",
+      "type": "image/png"
     }
   ]
 }

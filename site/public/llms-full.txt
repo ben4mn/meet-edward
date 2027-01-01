@@ -21,9 +21,6 @@ Every model call goes to the Claude API, with a model chosen per purpose and a d
 
 This release is a snapshot of a build that ran every day for one person for months. The parts that were bespoke to that home are marked `ADAPT:` in the code and collected in [Adapting to your Mac](https://meet-edward.com/docs/adapting).
 
-![Edward's Today page: late pet doses to log, a call starting soon, a reply held for approval, and a list of what he did today](https://meet-edward.com/screenshots/today-desktop.png)
-*Today: what needs you, with the action on each card, and what he did. (Invented data from the repository's UX harness.)*
-
 ### What makes him different
 
 - **He remembers, and knows where he heard it.** Every memory records who said it (you, someone in your messages, or Edward himself), what it is about and how sure he is. Ask him “how do you know that?” and he answers from the record. Only your own words make a standing instruction, and only you can change what you said.
@@ -704,9 +701,6 @@ The front door, and where the app opens. In order:
 - **What I did**: what he did since last night, grouped by part of the day. What he chose to do on his own links to its journal entry.
 - **Your conversations.**
 
-![Edward's Today page: late pet doses to log, a call starting soon, a reply held for approval, and a list of what he did today](https://meet-edward.com/screenshots/today-desktop.png)
-*Today: what needs you, with the action on each card, and what he did. (Invented data from the repository's UX harness.)*
-
 A send is never a keyboard shortcut: it goes out from your number, so it is always a deliberate tap, and the card says “Sent” only when the message was delivered.
 
 ### Chat
@@ -715,9 +709,6 @@ A send is never a keyboard shortcut: it goes out from your number, so it is alwa
 - **Yours and Edward’s.** The sidebar keeps your conversations apart from Edward’s own threads: his journal entries (led by what he did on his own), message threads he read, scheduled events.
 - **Drafts and attachments** stay with their thread; what you type while he is answering waits in a queue, and Stop halts the turn in flight.
 - **Links**: `/chat?c=<id>` is a conversation, `?prompt=` fills the composer without sending, `?voice=1` opens live voice.
-
-![A chat with Edward: his work rail lists a memory search, a document search, a page he couldn't read and a web search, above his answer with a cost table](https://meet-edward.com/screenshots/chat-desktop.png)
-*The work rail: every step he took, including the one that failed.*
 
 ### Voice
 
@@ -740,9 +731,6 @@ What he knows, watches and does. It opens on “Edward now”: him, his status a
 | Attention | Listening (messages and mail), notifications, proactivity, Gmail, Alexa |
 | Work | Events and reminders, workers, his wishlist, usage (the day’s spend) |
 | House | Locale (your time zone), the hub’s photos |
-
-![The Edward tab: Edward's status, what he knows, watches and does, and the five rooms](https://meet-edward.com/screenshots/edward-tab-desktop.png)
-*The Edward tab: what he knows, watches and does, and the five rooms.*
 
 Every status line comes from a real signal. Edward’s animation makes the same promise: he looks busy only when something is running.
 
@@ -1097,9 +1085,6 @@ A home-screen widget through the [Scriptable](https://scriptable.app) app. Edwar
 
 `/screen` is Edward’s stage, meant for a display near the host Mac (or any browser you like). It is a scene of up to eight pieces he places himself (words, notes, lists, a countdown or timer, a picture, a video, your calendar, the pet board, a clock), with Edward standing in it, the lines he says, and, while a wake or the pulse is running, what he is thinking: tool names and scrubbed reasoning, never their arguments or results.
 
-![Edward's screen: a headline, a countdown to a landing, the weather for Saturday, a thought he wrote, tonight's pet care, and Edward standing on the stage](https://meet-edward.com/screenshots/screen-desktop.png)
-*A scene he arranged on a quiet evening.*
-
 - **It is his.** He is encouraged to change it, and his free time each afternoon is partly for it.
 - **Your ask holds it.** Ask him to put something up and it stays until the hold lapses; his own turns can’t replace it, though he can still say a line.
 - **His lines** can be spoken aloud, never during quiet hours.
@@ -1108,9 +1093,6 @@ A home-screen widget through the [Scriptable](https://scriptable.app) app. Edwar
 ### The household hub (optional)
 
 `/hub` is a touchscreen page for a kitchen or a pet station: a thin client, with all the logic on the host Mac. The reference install ran it on a Raspberry Pi with a 7″ touchscreen in Chromium’s kiosk mode ([pi-hub-setup.md](https://github.com/ben4mn/meet-edward/blob/main/docs/pi-hub-setup.md)); any kiosk-mode browser on `/hub` works.
-
-![The household hub: the time, two late doses, a who-toggle, Edward's greeting, tiles for pets, calendar, lists, voice, timers, health, photos and settings, and each pet's feeding status](https://meet-edward.com/screenshots/hub-kiosk.png)
-*The hub on a 7″ kiosk: two doses late, everything else calm.*
 
 | Page | What it does |
 | --- | --- |

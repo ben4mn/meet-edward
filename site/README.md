@@ -16,7 +16,10 @@ npm run build        # static site in out/
 
 ## Where things are
 
-- `app/page.tsx` and `components/` — the landing page
+- `app/page.tsx` and `components/home/` — the landing page; its styles are `app/home.css`
+- `lib/capabilities.ts` — what comes with the release, what is off until switched on, and what only the original Edward has. The page's labels and its list read it: change it with the release
+- `lib/clay/` — the engine that draws Edward, copied from the app (see its README); `public/edward/` are his stills
+- `public/video/site-film.*` — the film; its section shows only when the MP4 is there
 - `app/docs/<slug>/page.tsx` — one docs page each; `lib/docsNav.ts` is the sidebar's list, and `scripts/blog-data.mjs` (`DOC_PAGES`) the sitemap's, so add a page to both
 - `lib/blog.tsx` — the posts; `scripts/blog-data.mjs` mirrors their metadata for the build scripts. A post whose features have changed keeps its text and gets an `editorsNote`
 - `public/og.png` — the default link-preview card, from `scripts/generate-og-default.mjs` (run by hand when the tagline changes; commit the PNG)

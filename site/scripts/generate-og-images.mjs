@@ -33,14 +33,7 @@ async function loadFonts() {
   };
 }
 
-const COLORS = [
-  { bg: '#0f172a', accent: '#3b82f6', text: '#f8fafc' },
-  { bg: '#0f172a', accent: '#8b5cf6', text: '#f8fafc' },
-  { bg: '#0f172a', accent: '#06b6d4', text: '#f8fafc' },
-  { bg: '#0f172a', accent: '#10b981', text: '#f8fafc' },
-  { bg: '#0f172a', accent: '#f59e0b', text: '#f8fafc' },
-  { bg: '#0f172a', accent: '#ef4444', text: '#f8fafc' },
-];
+const COLORS = [{ bg: '#a8dcf7', accent: '#0f2a3a', text: '#0f2a3a' }];
 
 async function generateImage(post, index, fonts) {
   const color = COLORS[index % COLORS.length];

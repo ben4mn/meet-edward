@@ -77,7 +77,7 @@ export function DocsSidebar() {
           return (
             <div
               key={item.label}
-              className={`px-3 pt-4 pb-1 text-[10px] font-semibold uppercase tracking-widest text-[#64748b] ${i === 0 ? "pt-0" : ""}`}
+              className={`px-3 pt-4 pb-1 text-[13px] font-medium text-[#56707e] ${i === 0 ? "pt-0" : ""}`}
             >
               {item.label}
             </div>
@@ -92,8 +92,8 @@ export function DocsSidebar() {
             onClick={() => setOpen(false)}
             className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
               active
-                ? "bg-[#52b788]/15 text-[#52b788]"
-                : "text-[#94a3b8] hover:text-[#f1f5f9] hover:bg-[#1e293b]"
+                ? "bg-[#dcecf5] text-[#0f2a3a]"
+                : "text-[#43606f] hover:text-[#0f2a3a] hover:bg-[#e3eff6]"
             }`}
           >
             <Icon className="w-4 h-4 shrink-0" />
@@ -109,7 +109,7 @@ export function DocsSidebar() {
       {/* Mobile toggle */}
       <button
         onClick={() => setOpen(!open)}
-        className="lg:hidden fixed top-4 left-4 z-50 p-2 rounded-lg bg-[#1e293b] border border-[#334155] text-[#f1f5f9]"
+        className="lg:hidden fixed top-4 left-4 z-50 p-2 rounded-lg bg-[#e3eff6] border border-[#0f2a3a]/15 text-[#0f2a3a]"
         aria-label="Toggle sidebar"
       >
         {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
@@ -125,20 +125,20 @@ export function DocsSidebar() {
 
       {/* Sidebar */}
       <aside
-        className={`fixed top-0 left-0 z-40 h-screen w-64 bg-[#0f172a] border-r border-[#334155]/50 flex flex-col p-5 transition-transform duration-200 lg:translate-x-0 lg:sticky lg:z-auto overflow-y-auto ${
+        className={`fixed top-0 left-0 z-40 h-screen w-64 bg-[#f5fafd] border-r border-[#0f2a3a]/10 flex flex-col p-5 transition-transform duration-200 lg:translate-x-0 lg:sticky lg:z-auto overflow-y-auto ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
       >
         <div className="flex items-center gap-2.5 mb-6">
-          <EdwardAvatar size={28} animated />
-          <span className="font-mono font-bold text-[#f1f5f9] text-sm tracking-tight">
+          <EdwardAvatar size={28} />
+          <span className="font-semibold tracking-[-0.03em] text-[#0f2a3a] text-sm tracking-tight">
             Edward Docs
           </span>
         </div>
 
         <Link
           href="/"
-          className="flex items-center gap-2 text-xs text-[#94a3b8] hover:text-[#f1f5f9] transition-colors mb-6"
+          className="flex items-center gap-2 text-xs text-[#43606f] hover:text-[#0f2a3a] transition-colors mb-6"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
           Back to home

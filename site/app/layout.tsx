@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 
@@ -13,9 +13,9 @@ const geistMono = localFont({
   weight: "100 900",
 });
 
-const TITLE = "Edward — the open-source AI assistant that remembers, on your Mac";
+const TITLE = "Edward, the open-source assistant with a mind of his own";
 const DESCRIPTION =
-  "An open-source AI assistant for one person: you. Edward remembers where he heard things, follows through on what he promised, works in a sandboxed computer of his own and runs on your Mac with the Claude API.";
+  "Edward remembers what you tell him, keeps the promises he makes, and decides for himself how he looks, how he behaves and what he changes next. Free, open source, and he runs on your own Mac.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://meet-edward.com"),
@@ -40,8 +40,8 @@ export const metadata: Metadata = {
   manifest: "/manifest.json",
   robots: "index, follow",
   icons: {
-    icon: "/favicon.svg",
-    apple: "/favicon.svg",
+    icon: "/favicon.png",
+    apple: "/apple-touch-icon.png",
   },
   openGraph: {
     title: TITLE,
@@ -54,7 +54,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "Edward — an open-source AI assistant that remembers, on your Mac",
+        alt: "Edward, a small round clay robot, waving",
       },
     ],
   },
@@ -73,6 +73,8 @@ export const metadata: Metadata = {
     },
   },
 };
+
+export const viewport: Viewport = { themeColor: "#a8dcf7" };
 
 const jsonLd = {
   "@context": "https://schema.org",

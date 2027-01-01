@@ -7,7 +7,7 @@ import type { BlogPostMeta } from "@/lib/blog";
 export function BlogIndexContent({ posts }: { posts: BlogPostMeta[] }) {
   if (posts.length === 0) {
     return (
-      <p className="text-[#64748b] text-center py-16">
+      <p className="text-[#56707e] text-center py-16">
         No posts published yet. Check back soon.
       </p>
     );

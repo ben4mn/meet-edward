@@ -24,14 +24,14 @@ export default function BlogPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-[#f1f5f9]">
+    <div className="min-h-screen bg-[#f5fafd] text-[#0f2a3a]">
       <LandingNav />
       <main className="pt-24 pb-16 px-6">
         <div className="max-w-4xl mx-auto">
-          <h1 className="font-mono font-bold text-3xl sm:text-4xl text-[#f1f5f9] mb-3">
+          <h1 className="font-semibold tracking-[-0.03em] text-3xl sm:text-4xl text-[#0f2a3a] mb-3">
             Blog
           </h1>
-          <p className="text-[#64748b] text-lg mb-12">
+          <p className="text-[#56707e] text-lg mb-12">
             Notes on building an AI assistant that remembers, follows through
             and runs on your Mac.
           </p>

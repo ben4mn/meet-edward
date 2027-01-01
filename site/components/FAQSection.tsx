@@ -1,11 +1,7 @@
-'use client';
-
-import { useState } from 'react';
-
 const FAQ_ITEMS = [
   {
     question: 'What is Edward?',
-    answer: 'Edward is an open-source personal AI assistant that runs on your own Mac for one person. He remembers what you tell him (and where he heard everything else), answers in an app, by voice and in iMessage, schedules his own follow-ups when he promises to check back, and works in a sandboxed shell and browser of his own.',
+    answer: 'Edward is an open-source personal assistant that runs on your own Mac, for one person. He remembers what you tell him and where he heard everything else, answers in his app and in iMessage, comes back when he said he would, and works on a computer of his own. He also decides how he looks, learns from how things went and can change his own app.',
   },
   {
     question: 'Is my data private?',
@@ -29,7 +25,15 @@ const FAQ_ITEMS = [
   },
   {
     question: 'Will he do things without asking?',
-    answer: 'A little, and visibly. He keeps promises he made (checking back when he said he would), runs a silent nightly and one small block of free time a day that reaches nobody, and writes a journal entry, which you can mark right or wrong, whenever he acts on his own. Speaking up about what he notices in your messages is off until you turn it on.',
+    answer: 'Yes, and you can always see what and why. He wakes up by himself, works on goals that run over days, and writes a journal entry whenever he acts on his own. In the free version his guard rails are on, so he only writes to people you asked him to or who wrote to him. Reading your messages and speaking up about them is off until you turn it on.',
+  },
+  {
+    question: 'Can he really change himself?',
+    answer: 'Yes, in two ways. He can change his own app while it runs, and every change can be undone. He can also build changes to his own code if you connect a repository of your own: he works in a separate copy, the change has to pass the checks, and you get a pull request to merge. Letting him put changes live by himself is a second switch, off by default.',
+  },
+  {
+    question: 'Is the free version the same Edward as in the film?',
+    answer: 'Most of it. The original Edward runs for the person who made him, with fewer limits and a few parts tied to one home, such as buying things with a prepaid card. The free version starts with guard rails on and a daily spend cap of $5, and the list above says what comes with it and what does not.',
   },
   {
     question: 'Is his shell safe?',
@@ -37,59 +41,32 @@ const FAQ_ITEMS = [
   },
   {
     question: 'I run the March 2026 release. Can I upgrade?',
-    answer: 'Yes. Your memories, conversations, documents, files and scheduled events are kept and migrated in place on the first start. Back up first, then follow the upgrade guide in the docs.',
+    answer: 'Yes, from March or from October. Your memories, conversations, documents, files and scheduled events are kept and moved over on the first start. Back up first, then follow the upgrade guide in the docs.',
   },
 ];
 
 export default function FAQSection() {
-  const [openIndex, setOpenIndex] = useState<number | null>(null);
-
   const jsonLd = {
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
-    mainEntity: FAQ_ITEMS.map(item => ({
+    mainEntity: FAQ_ITEMS.map((item) => ({
       '@type': 'Question',
       name: item.question,
-      acceptedAnswer: {
-        '@type': 'Answer',
-        text: item.answer,
-      },
+      acceptedAnswer: { '@type': 'Answer', text: item.answer },
     })),
   };
 
   return (
-    <section className="py-24 px-6">
-      <script
-        type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
-      />
-      <div className="max-w-3xl mx-auto">
-        <h2 className="text-3xl font-bold text-center text-white mb-12">
-          Frequently Asked Questions
-        </h2>
-        <div className="space-y-4">
-          {FAQ_ITEMS.map((item, index) => (
-            <div
-              key={index}
-              className="border border-white/10 rounded-lg overflow-hidden"
-            >
-              <button
-                onClick={() => setOpenIndex(openIndex === index ? null : index)}
-                className="w-full flex items-center justify-between p-5 text-left text-white hover:bg-white/5 transition-colors"
-              >
-                <span className="font-medium pr-4">{item.question}</span>
-                <span className="text-white/50 shrink-0">
-                  {openIndex === index ? '−' : '+'}
-                </span>
-              </button>
-              {openIndex === index && (
-                <div className="px-5 pb-5 text-white/70 leading-relaxed">
-                  {item.answer}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+    <section className="faq" id="questions">
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
+      <h2>Questions</h2>
+      <div>
+        {FAQ_ITEMS.map((item) => (
+          <details key={item.question}>
+            <summary>{item.question}</summary>
+            <p>{item.answer}</p>
+          </details>
+        ))}
       </div>
     </section>
   );
