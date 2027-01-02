@@ -46,7 +46,7 @@ const jsonFeed = {
   home_page_url: `${SITE_URL}/blog`,
   feed_url: `${SITE_URL}/feed.json`,
   description: 'Notes on building Edward, an open-source AI assistant that remembers, follows through and runs on your Mac.',
-  authors: [{ name: 'Ben Foreman', url: SITE_URL }],
+  authors: [{ name: 'Ben Foreman', url: 'https://4mn.org' }],
   items: published.map(post => ({
     id: `${SITE_URL}/blog/${post.slug}`,
     url: `${SITE_URL}/blog/${post.slug}`,

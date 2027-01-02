@@ -10,7 +10,7 @@ export function BlogPostJsonLd({ post }: { post: BlogPost }) {
     author: {
       "@type": "Person",
       name: "Ben Foreman",
-      url: "https://zyroi.com",
+      url: "https://4mn.org",
     },
     publisher: {
       "@type": "Organization",

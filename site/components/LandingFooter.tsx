@@ -17,7 +17,7 @@ export function LandingFooter() {
         <a href="https://linkedin.com/in/ben4mn">LinkedIn</a>
       </div>
       <p>
-        Open source under Apache 2.0. Made by <a href="https://zyroi.com">Ben Foreman</a>.
+        Open source under Apache 2.0. Made by <a href="https://4mn.org">Ben Foreman</a>.
       </p>
     </footer>
   );
