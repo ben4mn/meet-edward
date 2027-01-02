@@ -25,7 +25,7 @@ const FAQ_ITEMS = [
   },
   {
     question: 'Will he do things without asking?',
-    answer: 'Yes, and you can always see what and why. He wakes up by himself, works on goals that run over days, and writes a journal entry whenever he acts on his own. In the free version his guard rails are on, so he only writes to people you asked him to or who wrote to him. Reading your messages and speaking up about them is off until you turn it on.',
+    answer: 'Yes, and you can always see what and why. He wakes up by himself, works on goals that run over days, and writes a journal entry whenever he acts on his own. Guard rails are on by default, so he only writes to people you asked him to or who wrote to him. Reading your messages and speaking up about them is off until you turn it on.',
   },
   {
     question: 'Can he really change himself?',
@@ -33,7 +33,7 @@ const FAQ_ITEMS = [
   },
   {
     question: 'Is the free version the same Edward as in the film?',
-    answer: 'Most of it. The original Edward runs for the person who made him, with fewer limits and a few parts tied to one home, such as buying things with a prepaid card. The free version starts with guard rails on and a daily spend cap of $5, and the list above says what comes with it and what does not.',
+    answer: 'Yes, apart from a few pieces made for one home, such as an iPhone app. He remembers, picks his own shape, edits his own rules and builds changes to himself. The list above says what works right away and what you switch on.',
   },
   {
     question: 'Is his shell safe?',

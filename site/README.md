@@ -17,7 +17,7 @@ npm run build        # static site in out/
 ## Where things are
 
 - `app/page.tsx`, `app/a-day/` and `components/home/` — the front page and the day; `components/Sky.tsx` is the sky, `components/PageTop.tsx` the top of every docs page and post. All styles are in `app/home.css`; reading text is in `app/globals.css`
-- `lib/capabilities.ts` — what comes with the release, what is off until switched on, and what only the original Edward has. The page's labels and its list read it: change it with the release
+- `lib/capabilities.ts` — what comes with the release, what is off until switched on, and what is not in it. The page's labels and its list read it: change it with the release
 - `lib/clay/` — the engine that draws Edward, copied from the app (see its README); `public/edward/` are his stills (`as-<docs slug>.webp` is how he looks on that docs page; `says` in `lib/docsNav.ts` is what he says there)
 - `public/video/site-film.*` — the film; `public/video/clips/` the short clips at 720 px
 - `app/docs/<slug>/page.tsx` — one docs page each; `lib/docsNav.ts` is the sidebar's list, and `scripts/blog-data.mjs` (`DOC_PAGES`) the sitemap's, so add a page to both

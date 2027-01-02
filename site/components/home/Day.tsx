@@ -157,8 +157,8 @@ export function Day() {
       <div className="day-head">
         <h1>One day,<br />start to finish.</h1>
         <p>
-          This is the whole Edward, as he runs for the person who made him. Each
-          moment says whether that part comes with the free version.
+          Seven moments with Edward, from the first text to the middle of the night. Each
+          one says whether it works right away or you switch it on.
         </p>
       </div>
       <div className="day-body">

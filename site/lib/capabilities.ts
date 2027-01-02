@@ -9,7 +9,7 @@ export type Where = "included" | "setup" | "original";
 export const WHERE: Record<Where, { tag: string; title: string; note: string }> = {
   included: { tag: "Included", title: "Included", note: "Works once he is set up." },
   setup: { tag: "Included, you switch it on", title: "You switch it on", note: "In the code, off until you ask for it or connect an account." },
-  original: { tag: "Original Edward only", title: "Original Edward only", note: "Running on the Edward this one grew from. Not in the download." },
+  original: { tag: "Not in this version", title: "Not in this version", note: "Made for the home he grew up in." },
 };
 
 export const CAPABILITIES = {
@@ -33,8 +33,7 @@ export const CAPABILITIES = {
   kitchen: { where: "setup", name: "A kitchen touchscreen" },
   evolve: { where: "included", name: "Building changes to his own code, with Claude Code signed in on his Mac" },
   backup: { where: "setup", name: "A backup model for when Claude is out of credit" },
-  purchases: { where: "original", name: "Buying things with a prepaid card of his own" },
-  passwords: { where: "original", name: "Signing in through a password manager" },
+  iphone: { where: "original", name: "An iPhone app of his own (his web app installs on a phone)" },
   home: { where: "original", name: "Apps made for one household" },
 } satisfies Record<string, { where: Where; name: string }>;
 
