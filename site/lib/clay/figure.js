@@ -116,6 +116,8 @@ export class ClayFigure {
     this.lump.nb = 1e9; // blinks are asked for
     this.painter = Clay.mesher(canvas);
     this.shape = null;
+    /** Nothing under him to throw a shadow on: he sits on a word. */
+    this.noShadow = Boolean(options.noShadow);
     this.playing = false;
     this.last = 0;
     this.onError = null;
@@ -235,7 +237,7 @@ export class ClayFigure {
 
   press(l) {
     const options = { cover: true, span: SPAN, mid: MID, scale: this.scale, low: 1 };
-    if (this.state.locomotion === "fall") options.shadow = 0; // nothing under him to throw it on
+    if (this.noShadow || this.state.locomotion === "fall") options.shadow = 0; // nothing under him to throw it on
     const rig = l.shape.rig;
     const melting = l.age < (rig ? 0.9 : 2.2) && l.fresh;
     if (this.exact) options.grid = this.detail; // a still: pressed for this very pose

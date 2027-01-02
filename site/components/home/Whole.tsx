@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { CAPABILITIES, WHERE, type Where } from "@/lib/capabilities";
 
 const WAYS = ["His app", "iMessage", "Voice", "iPhone widget", "Your Mac’s screen", "Kitchen screen"];
@@ -14,7 +13,7 @@ const HAS = [
 export function Whole() {
   return (
     <section className="whole" id="whole">
-      <h2>One Edward, however many things he’s doing</h2>
+      <h2>One Edward, however many things he’s doing.</h2>
       <p className="lead">
         He can be in a chat, a text and an errand at once. Each part of him sees
         what the others are doing, so you hear one voice and never the same
@@ -57,7 +56,7 @@ export function Included() {
   const all = Object.values(CAPABILITIES);
   return (
     <section className="included" id="included">
-      <h2>What comes with the free version</h2>
+      <h2>What you get.</h2>
       <p className="lead">
         Some of the original Edward is tied to one home and one person’s
         accounts, so it stays there. The rest is yours.
@@ -73,32 +72,6 @@ export function Included() {
           </div>
         ))}
       </div>
-    </section>
-  );
-}
-
-export function Start() {
-  return (
-    <section className="start" id="get-started">
-      <div>
-        <h2>Bring him home</h2>
-        <p>
-          You need a Mac with Apple silicon that stays on, Homebrew and an
-          Anthropic API key. Setup takes one script, and Claude Code can walk
-          you through it.
-        </p>
-        <div className="hero-go">
-          <a className="button" href="https://github.com/ben4mn/meet-edward">Get Edward on GitHub</a>
-          <Link className="button quiet" href="/docs/beginner-guide">Step-by-step guide</Link>
-        </div>
-      </div>
-      <pre tabIndex={0}>{`git clone https://github.com/ben4mn/meet-edward.git
-cd meet-edward
-./setup.sh
-bash scripts/install-launchagents.sh
-
-# then, on that Mac, open
-http://localhost:3000`}</pre>
     </section>
   );
 }

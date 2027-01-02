@@ -4,6 +4,11 @@
 
 Edward runs on the owner's own Mac and keeps everything he knows in their PostgreSQL database; the one outside service he needs is the Claude API. Every memory records who said it, what it is about and how sure he is. He answers in a chat PWA, by voice and in iMessage (@Edward in any chat), works in a sandboxed computer of his own (a persistent shell, a file editor and a headless browser: 14 tools on every surface), keeps his promises with scheduled follow-up wakes, writes a journal of what he does on his own, and stays inside a daily spend cap (default $5). Noticing what matters in the owner's messages is opt-in.
 
+## Site
+
+- [Home](https://meet-edward.com): who he is, the 56-second film and short clips, what comes with the download
+- [A day with him](https://meet-edward.com/a-day): seven moments from morning to night, and how the parts fit together
+
 ## Documentation
 
 - [Introduction](https://meet-edward.com/docs/introduction): what Edward is, what makes him different, what leaves your Mac

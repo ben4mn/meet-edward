@@ -18,6 +18,7 @@ const publishedPosts = getPublishedPosts();
 
 const urls = [
   urlEntry(`${SITE_URL}/`, TODAY, 'weekly', '1.0'),
+  urlEntry(`${SITE_URL}/a-day`, TODAY, 'monthly', '0.8'),
   urlEntry(`${SITE_URL}/docs`, TODAY, 'weekly', '0.8'),
   ...DOC_PAGES.map(slug => urlEntry(`${SITE_URL}/docs/${slug}`, TODAY, 'monthly', '0.6')),
   urlEntry(`${SITE_URL}/blog`, TODAY, 'weekly', '0.8'),

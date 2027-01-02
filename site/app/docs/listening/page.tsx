@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function ListeningPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="listening">
       <h1>Listening &amp; pings</h1>
       <p className="subtitle">
         What he reads, who can ask him things, and what he may do for them.

@@ -9,6 +9,8 @@ export interface BlogPost {
   readingTime: string;
   tags: string[];
   relatedSlugs?: string[];
+  /** What he is on the cover (public/edward/as-<look>.webp), what he says there, and whether it is night. */
+  cover: { look: string; says: string; night?: boolean };
   // A dated note shown above a post whose features have since changed or
   // gone. The post's own text stays as it was published.
   editorsNote?: () => ReactNode;
@@ -20,6 +22,7 @@ export type BlogPostMeta = Omit<BlogPost, "content" | "editorsNote">;
 export const posts: BlogPost[] = [
   {
     slug: "why-your-ai-forgets-you",
+    cover: { look: "memory", says: "You promised tulips." },
     title: "Why Your AI Forgets You",
     description:
       "Every AI conversation starts from scratch. Here's why that's broken and what a real memory system looks like.",
@@ -113,6 +116,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "the-heartbeat-system",
+    cover: { look: "surfaces", says: "Something’s coming." },
     title: "The Heartbeat: An AI That Pays Attention",
     description:
       "Most AI assistants wait for you to talk first. Edward's heartbeat system monitors your messages and calendar so it can act before you ask.",
@@ -219,6 +223,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "self-evolving-ai",
+    cover: { look: "configuration", says: "Hold still. I’m fixing me." },
     title: "Self-Evolving AI: Teaching Edward to Rewrite Himself",
     description:
       "What happens when you give an AI assistant the ability to modify its own source code? Edward's evolution system finds out.",
@@ -332,6 +337,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "how-ai-memory-works",
+    cover: { look: "mind", says: "Who told me that?" },
     title: "How AI Memory Actually Works",
     description:
       "Vector search, BM25, memory types, consolidation — a technical walkthrough of the architecture behind an AI that remembers.",
@@ -441,6 +447,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "agents-that-work-while-you-sleep",
+    cover: { look: "moon", says: "Shh.", night: true },
     title: "Agents That Work While You Sleep",
     description:
       "Edward's orchestrator spawns worker agents that run tasks autonomously — scheduling, research, multi-step workflows — without you being online.",
@@ -534,6 +541,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "why-i-built-edward",
+    cover: { look: "introduction", says: "Oh. Hi." },
     title: "Why I Built Edward",
     description:
       "The story behind building a self-hosted AI assistant from scratch — what I wanted, what existed, and why I ended up writing it myself.",

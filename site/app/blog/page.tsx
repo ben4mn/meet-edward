@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { LandingNav } from "@/components/LandingNav";
 import { LandingFooter } from "@/components/LandingFooter";
+import { PageTop } from "@/components/PageTop";
 import { BlogIndexContent } from "@/components/blog/BlogIndexContent";
 import { getPublishedPosts } from "@/lib/blog";
 
@@ -24,19 +25,14 @@ export default function BlogPage() {
   );
 
   return (
-    <div className="min-h-screen bg-[#f5fafd] text-[#0f2a3a]">
+    <div className="home reading">
       <LandingNav />
-      <main className="pt-24 pb-16 px-6">
-        <div className="max-w-4xl mx-auto">
-          <h1 className="font-semibold tracking-[-0.03em] text-3xl sm:text-4xl text-[#0f2a3a] mb-3">
-            Blog
-          </h1>
-          <p className="text-[#56707e] text-lg mb-12">
-            Notes on building an AI assistant that remembers, follows through
-            and runs on your Mac.
-          </p>
-          <BlogIndexContent posts={posts} />
-        </div>
+      <main className="blog">
+        <PageTop still="teapot" says="Sit down. I’ll tell you about it.">
+          <h1>Blog</h1>
+          <p className="subtitle">Notes on building an assistant who remembers, follows through and sometimes turns into a teapot.</p>
+        </PageTop>
+        <BlogIndexContent posts={posts} />
       </main>
       <LandingFooter />
     </div>

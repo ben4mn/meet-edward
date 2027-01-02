@@ -15,16 +15,16 @@ interface ScreenshotProps {
 
 export function Screenshot({ src, alt, width, height, caption, narrow }: ScreenshotProps) {
   return (
-    <figure className={`my-8 ${narrow ? "max-w-xs mx-auto" : ""}`}>
+    <figure className={narrow ? "max-w-xs mx-auto" : undefined}>
       <ZoomableImage
         src={src}
         alt={alt}
         width={width}
         height={height}
-        className="w-full h-auto rounded-lg border border-[#0f2a3a]/15 transition-opacity hover:opacity-90"
+        
       />
       {caption && (
-        <figcaption className="text-sm text-[#43606f] mt-2 text-center">{caption}</figcaption>
+        <figcaption>{caption}</figcaption>
       )}
     </figure>
   );

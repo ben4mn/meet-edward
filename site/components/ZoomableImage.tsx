@@ -35,7 +35,7 @@ export function ZoomableImage({ src, alt, width, height, className }: ZoomableIm
         type="button"
         onClick={() => setOpen(true)}
         aria-label={`Enlarge: ${alt}`}
-        className="block w-full cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-[#52b788] focus-visible:ring-offset-2 focus-visible:ring-offset-[#0f172a] rounded-[inherit]"
+        className="block w-full cursor-zoom-in focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0f2a3a] focus-visible:ring-offset-2 rounded-[inherit]"
       >
         {/* eslint-disable-next-line @next/next/no-img-element -- static export, no image optimizer */}
         <img src={src} alt={alt} width={width} height={height} loading="lazy" className={className} />

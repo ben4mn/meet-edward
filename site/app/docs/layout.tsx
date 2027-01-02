@@ -1,3 +1,5 @@
+import { LandingNav } from "../../components/LandingNav";
+import { LandingFooter } from "../../components/LandingFooter";
 import { DocsSidebar } from "../../components/docs/DocsSidebar";
 import { DocsBreadcrumbJsonLd } from "../../components/docs/DocsBreadcrumbJsonLd";
 
@@ -8,10 +10,14 @@ export const metadata = {
 
 export default function DocsLayout({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen bg-[#f5fafd] text-[#0f2a3a] flex">
+    <div className="home reading">
       <DocsBreadcrumbJsonLd />
-      <DocsSidebar />
-      <main className="flex-1 min-w-0 lg:pl-0">{children}</main>
+      <LandingNav />
+      <div className="docs">
+        <DocsSidebar />
+        <main>{children}</main>
+      </div>
+      <LandingFooter />
     </div>
   );
 }

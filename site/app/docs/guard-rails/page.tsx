@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function GuardRailsPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="guard-rails">
       <h1>Guard rails</h1>
       <p className="subtitle">
         One process reads untrusted text and can act as you. Here is what

@@ -29,7 +29,7 @@ const FAQ_ITEMS = [
   },
   {
     question: 'Can he really change himself?',
-    answer: 'Yes, in two ways. He can change his own app while it runs, and every change can be undone. He can also build changes to his own code if you connect a repository of your own: he works in a separate copy, the change has to pass the checks, and you get a pull request to merge. Letting him put changes live by himself is a second switch, off by default.',
+    answer: 'Yes, in two ways. He can change his own app while it runs, and every change can be undone. He can also build changes to his own code, with Claude Code signed in on his Mac: he works in a separate copy, the tests have to pass, a second model reviews the sensitive ones, and then he puts it live. If the new version breaks, he goes back to the one before.',
   },
   {
     question: 'Is the free version the same Edward as in the film?',
@@ -59,7 +59,7 @@ export default function FAQSection() {
   return (
     <section className="faq" id="questions">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
-      <h2>Questions</h2>
+      <h2>Fair questions.</h2>
       <div>
         {FAQ_ITEMS.map((item) => (
           <details key={item.question}>

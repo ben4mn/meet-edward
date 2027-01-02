@@ -1,9 +1,11 @@
 import { LandingNav } from "./LandingNav";
 import { Hero } from "./home/Hero";
 import { Film } from "./home/Film";
-import { Day } from "./home/Day";
-import { Decides } from "./home/Decides";
-import { Whole, Included, Start } from "./home/Whole";
+import { Scenes } from "./home/Scenes";
+import { Everywhere } from "./home/Everywhere";
+import { Clips } from "./home/Clips";
+import { Included } from "./home/Whole";
+import { Start } from "./home/Start";
 import FAQSection from "./FAQSection";
 import { LandingFooter } from "./LandingFooter";
 
@@ -14,12 +16,14 @@ export function LandingPage() {
       <main>
         <Hero />
         <Film />
-        <Day />
-        <Decides />
-        <Whole />
-        <Included />
+        <Scenes />
+        <Everywhere />
+        <Clips />
+        <div className="sheet">
+          <Included />
+          <FAQSection />
+        </div>
         <Start />
-        <FAQSection />
       </main>
       <LandingFooter />
     </div>

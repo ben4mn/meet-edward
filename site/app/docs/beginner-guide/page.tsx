@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function BeginnerGuidePage() {
   return (
-    <DocsContent>
+    <DocsContent slug="beginner-guide">
       <h1>Beginner guide</h1>
       <p className="subtitle">
         From a Mac to a running Edward, one step at a time. No experience

@@ -40,6 +40,10 @@ export interface EdwardProps {
   shape?: Record<string, unknown> | null;
   /** A move to make now. Change `n` to ask for the same one again. */
   move?: { name: string; n: number } | null;
+  /** He sits, with nothing under him to throw a shadow on. */
+  sit?: boolean;
+  /** Which way he faces, in degrees; null: his own choice. */
+  turn?: number | null;
   still?: string;
   className?: string;
   label?: string;
@@ -47,7 +51,7 @@ export interface EdwardProps {
 
 const STORIES = new Set(["look", "hips", "behind", "clasp", "tune", "toss", "scuff", "bead", "dance", "sit", "flex", "moth", "sneeze"]);
 
-export function Edward({ mood = "idle", prop = "none", face = null, shape = null, move = null, still = "idle", className, label = "Edward, a small round clay robot" }: EdwardProps) {
+export function Edward({ mood = "idle", prop = "none", face = null, shape = null, move = null, sit = false, turn = null, still = "idle", className, label = "Edward, a small round clay robot" }: EdwardProps) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const figure = useRef<ClayFigure | null>(null);
@@ -78,7 +82,8 @@ export function Edward({ mood = "idle", prop = "none", face = null, shape = null
         const { ClayFigure, giveSkin } = await import("@/lib/clay/figure");
         await pressed(giveSkin);
         if (gone) return;
-        const f = new ClayFigure(view, { detail: DETAIL, calm: 24 });
+        const f = new ClayFigure(view, { detail: DETAIL, calm: 24, noShadow: sit });
+        if (sit) f.setInput("locomotion", "sit");
         f.onError = lost;
         f.setInput("live", true);
         f.settle(0.6);
@@ -117,17 +122,18 @@ export function Edward({ mood = "idle", prop = "none", face = null, shape = null
       figure.current?.destroy();
       figure.current = null;
     };
-  }, []);
+  }, [sit]);
 
   useEffect(() => {
     const f = figure.current;
     if (!alive || !f) return;
     f.setInput("mood", mood);
     f.setInput("prop", prop);
+    (f.state as { turn?: number | null }).turn = turn;
     f.wear(shape);
     f.setFace(face);
     if (!f.playing) f.settle(2.6);
-  }, [alive, mood, prop, shape, face]);
+  }, [alive, mood, prop, shape, face, turn]);
 
   useEffect(() => {
     const f = figure.current;

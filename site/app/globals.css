@@ -4,7 +4,7 @@
 @tailwind utilities;
 
 :root {
-  --background: #f5fafd;
+  --background: #fffdf8;
   --foreground: #0f2a3a;
 }
 
@@ -13,158 +13,38 @@ body {
   background: var(--background);
 }
 
-/* Docs prose styling */
-.docs-prose h1 {
-  letter-spacing: -0.035em;
-  font-size: 2.5rem;
-  font-weight: 700;
-  color: #0f2a3a;
-  margin-bottom: 0.5rem;
-  line-height: 1.2;
-}
-
-.docs-prose h2 {
-  letter-spacing: -0.025em;
-  font-size: 1.5rem;
-  font-weight: 600;
-  color: #0f2a3a;
-  margin-top: 2.5rem;
-  margin-bottom: 0.75rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid rgba(15, 42, 58, 0.13);
-}
-
-.docs-prose h3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  color: #0f2a3a;
-  margin-top: 1.75rem;
-  margin-bottom: 0.5rem;
-}
-
-.docs-prose p {
-  color: #36525f;
-  line-height: 1.75;
-  margin-bottom: 1rem;
-}
-
-.docs-prose a {
-  color: #0b5f86;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.docs-prose a:hover {
-  color: #0f2a3a;
-}
-
-.docs-prose ul, .docs-prose ol {
-  color: #36525f;
-  padding-left: 1.5rem;
-  margin-bottom: 1rem;
-}
-
-.docs-prose li {
-  margin-bottom: 0.375rem;
-  line-height: 1.7;
-}
-
-.docs-prose ul li {
-  list-style-type: disc;
-}
-
-.docs-prose ol li {
-  list-style-type: decimal;
-}
-
-.docs-prose strong {
-  color: #0f2a3a;
-  font-weight: 600;
-}
-
-.docs-prose code {
-  font-family: var(--font-geist-mono), monospace;
-  font-size: 0.875em;
-  background: #e7f1f7;
-  color: #0b5f86;
-  padding: 0.15em 0.4em;
-  border-radius: 0.25rem;
-}
-
-.docs-prose pre {
-  background: #e7f1f7;
-  border: 1px solid rgba(15, 42, 58, 0.13);
-  border-radius: 0.5rem;
-  padding: 1rem 1.25rem;
-  margin-bottom: 1.25rem;
-  overflow-x: auto;
-}
-
-.docs-prose pre code {
-  background: none;
-  padding: 0;
-  color: #0f2a3a;
-  font-size: 0.8125rem;
-  line-height: 1.7;
-}
-
-.docs-prose table {
-  width: 100%;
-  border-collapse: collapse;
-  margin-bottom: 1.25rem;
-  font-size: 0.875rem;
-}
-
-.docs-prose th {
-  text-align: left;
-  padding: 0.625rem 0.75rem;
-  border-bottom: 1px solid rgba(15, 42, 58, 0.25);
-  color: #0f2a3a;
-  font-weight: 600;
-}
-
-.docs-prose td {
-  padding: 0.625rem 0.75rem;
-  border-bottom: 1px solid rgba(15, 42, 58, 0.1);
-  color: #36525f;
-}
-
-.docs-prose .subtitle {
-  font-size: 1.125rem;
-  color: #56707e;
-  margin-bottom: 2rem;
-}
-
-.docs-prose hr {
-  border: none;
-  border-top: 1px solid rgba(15, 42, 58, 0.13);
-  margin: 2rem 0;
-}
-
+/* Docs and blog: the reading itself */
+.docs-prose { max-width: 720px; margin: 0 auto; padding-top: 44px; font-size: 17px; line-height: 1.65; color: #29434f; }
+.docs-prose > :first-child { margin-top: 0; }
+.docs-prose h2 { font-size: clamp(28px, 3.2vw, 38px); color: var(--ink); margin: 2.1em 0 0.5em; }
+.docs-prose h3 { font-size: 22px; color: var(--ink); margin: 1.9em 0 0.5em; }
+.docs-prose p { margin-bottom: 1.05em; text-wrap: pretty; }
+.docs-prose a { color: #0a5a86; font-weight: 500; text-decoration: underline; text-decoration-color: #9cc9e0; text-underline-offset: 3px; }
+.docs-prose a:hover { color: var(--ink); text-decoration-color: currentColor; }
+.docs-prose ul, .docs-prose ol { padding-left: 1.35em; margin-bottom: 1.2em; }
+.docs-prose li { margin-bottom: 0.5em; }
+.docs-prose ul li { list-style-type: disc; }
+.docs-prose ol li { list-style-type: decimal; }
+.docs-prose li::marker { color: #6fb4da; font-weight: 700; }
+.docs-prose strong { color: var(--ink); font-weight: 600; }
+.docs-prose code { font-family: var(--mono); font-size: 0.86em; background: #e4f3fc; color: var(--ink); padding: 0.15em 0.4em; border-radius: 0.45em; overflow-wrap: anywhere; }
+.docs-prose pre { background: #0d1f2a; color: #dfeef5; border-radius: 20px; padding: 20px 24px; margin: 1.4em 0 1.6em; overflow-x: auto; }
+.docs-prose pre code { background: none; padding: 0; color: inherit; font-size: 14px; line-height: 1.7; overflow-wrap: normal; }
+.docs-prose table { width: 100%; border-collapse: collapse; margin: 1.4em 0 1.6em; font-size: 16px; line-height: 1.45; }
+.docs-prose th { text-align: left; padding: 10px 16px 10px 0; border-bottom: 2px solid var(--ink); color: var(--ink); font-weight: 600; vertical-align: bottom; }
+.docs-prose td { padding: 11px 16px 11px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.docs-prose hr { border: none; height: 1px; background: var(--line); margin: 2.6em 0; }
+.docs-prose figure { margin: 2em 0; }
+.docs-prose figure img { width: 100%; height: auto; border-radius: 20px; box-shadow: 0 24px 50px -28px rgba(16, 58, 84, 0.6); }
+.docs-prose figcaption { margin-top: 12px; font-size: 15px; color: var(--ink-2); }
 /* A callout: a caution, an editor's note */
-.docs-prose .note {
-  border: 1px solid rgba(11, 95, 134, 0.25);
-  background: #e3f2fb;
-  border-radius: 0.5rem;
-  padding: 0.875rem 1.125rem;
-  margin: 1.25rem 0 1.5rem;
-}
-
-.docs-prose .note.caution {
-  border-color: rgba(180, 100, 0, 0.35);
-  background: #fdf3e0;
-}
-
-.docs-prose .note p:last-child,
-.docs-prose .note ul:last-child {
-  margin-bottom: 0;
-}
+.docs-prose .note { background: #e4f3fc; border-radius: 22px; padding: 18px 22px; margin: 1.5em 0 1.8em; }
+.docs-prose .note.caution { background: #ffeebf; }
+.docs-prose .note > :last-child { margin-bottom: 0; }
 
 /* Wide tables scroll inside the page at phone width */
 @media (max-width: 640px) {
-  .docs-prose table {
-    display: block;
-    overflow-x: auto;
-  }
+  .docs-prose table { display: block; overflow-x: auto; }
+  .docs-prose :is(th, td) { min-width: 8.5em; }
+  .docs-prose pre { padding: 16px 18px; border-radius: 16px; }
 }
-

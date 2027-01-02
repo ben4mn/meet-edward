@@ -42,7 +42,7 @@ const EVENTS: [string, string][] = [
 
 export default function ArchitecturePage() {
   return (
-    <DocsContent>
+    <DocsContent slug="architecture">
       <h1>Architecture</h1>
       <p className="subtitle">How Edward is built, run and tested.</p>
 

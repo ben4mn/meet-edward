@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 export default function IntroductionPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="introduction">
       <h1>Introduction</h1>
       <p className="subtitle">
         An open-source AI assistant that remembers, notices what matters and

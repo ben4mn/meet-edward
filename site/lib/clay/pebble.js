@@ -158,11 +158,11 @@ export const GROUND = { walk: 0.4, run: 0.91 };
 
 export const MOODS = ["idle", "think", "work", "listen", "speak", "attention", "sleepy", "resting", "offline"];
 export const LOCOMOTIONS = ["idle", "walk", "run", "hop", "climb", "sit", "fall", "peek", "push"];
-export const BEATS = ["none", "nod", "wince", "wave", "acted", "perk", "land", "stretch", "flick", "tap", "yawn", "nodoff", "tilt", "wiggle", "joyhop", "shimmy"];
+export const BEATS = ["none", "nod", "wince", "wave", "acted", "perk", "land", "stretch", "flick", "tap", "yawn", "nodoff", "tilt", "wiggle", "joyhop", "shimmy", "arrive", "you", "show", "reads", "swipe", "stars", "aww", "wink"];
 export const PROPS = ["none", "magnifier", "wrench", "clipboard", "suitcase", "envelope", "broom"];
 export const GAZES = ["none", "left", "right", "up", "down"];
 /** How long each beat runs, ms (lib/edwardMood.ts BEAT_MS, lib/edwardBody.ts BEAT_CLIP_MS). */
-export const BEAT_MS = { nod: 900, wince: 1100, wave: 1600, acted: 1400, perk: 1100, land: 420, stretch: 2250, flick: 1350, tap: 1950, yawn: 2850, nodoff: 3900, tilt: 2700, wiggle: 1950, joyhop: 1350, shimmy: 3000 };
+export const BEAT_MS = { nod: 900, wince: 1100, wave: 1600, acted: 1400, perk: 1100, land: 420, stretch: 2250, flick: 1350, tap: 1950, yawn: 2850, nodoff: 3900, tilt: 2700, wiggle: 1950, joyhop: 1350, shimmy: 3000, arrive: 3200, you: 2000, show: 2700, reads: 2200, swipe: 1000, stars: 3200, aww: 2300, wink: 1300 };
 
 // What he holds, standing in his right hand: lumps around the hand's own point.
 const GRIP = "#8d5a3c";

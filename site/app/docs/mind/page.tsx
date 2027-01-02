@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function MindPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="mind">
       <h1>The mind</h1>
       <p className="subtitle">
         What Edward does when nobody is talking to him, and how you can tell.

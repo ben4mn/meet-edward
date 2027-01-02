@@ -20,7 +20,7 @@ const UPGRADING = `${GITHUB_BLOB}/docs/UPGRADING.md`;
 
 export default function UpgradingPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="upgrading">
       <h1>Upgrading from March</h1>
       <p className="subtitle">
         Move a March 2026 Edward onto this release without losing what he

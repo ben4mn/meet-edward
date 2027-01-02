@@ -514,3 +514,68 @@ export const STANCE = {
   attention: {},
   sleepy: { hp: 7, hr: 3, fwd: 3, y: -0.02, ...both([0.4, 0.02, 0.12], [0.02, -1, 0.15], [-0.45, 0, 0.9], 0.25), ax: 0.13, ay: -0.04 },
 };
+
+// ---- moves from the launch film ----
+Object.assign(BEATS, {
+  // what is out there? up from below, a look each way, then: you!
+  arrive: [
+    [0.0, { face: "curious", hp: -6, ey: 0.6, ...TUCK }],
+    [0.55, { hy: -24, ex: -0.9, ey: 0.1, hr: 5, hp: -3, face: "curious" }],
+    [0.95, { hy: -26, ex: -0.9, hr: 6 }],
+    [1.3, { hy: 24, ex: 0.9, hr: -6, hp: -4 }],
+    [1.7, { hy: 26, ex: 0.9, hr: -7 }],
+    [2.0, { face: "surprised", hy: 0, ex: 0, ey: 0, hr: 0, hp: 4, y: -0.05, turn: 0, ...TUCK }],
+    [2.25, { face: "delighted", y: 0.04, hp: -7, hr: 7, ay: 0.08, turn: 0, ...both([0.62, 0.3, 0.2], [0.5, 0.8, 0.4], [-0.5, 0.6, 0.5], 0, 1.1) }],
+    [3.0, { face: "delighted", y: 0.01, hp: -4, hr: 9, turn: 0, ...both([0.56, 0.26, 0.22], [0.4, 0.8, 0.4], [-0.5, 0.6, 0.5], 0.1, 1.05) }],
+  ],
+  // you. yes, you.
+  you: [
+    [0.0, { face: "cheeky" }],
+    [0.25, { y: -0.05, hp: 6, fwd: -3, ...TUCK }],
+    [0.5, { face: "grin", y: 0.01, fwd: 9, hp: -7, hr: 8, turn: -4, R: [0.34, 0.34, 0.66], Rf: [-0.25, 0.05, 1], Rt: [-0.7, 0.7, 0], Rc: 1, Ri: 1, Rl: 1.35, ...{ L: [-0.45, 0.1, -0.05] } }],
+    [0.66, { fwd: 7, R: [0.34, 0.32, 0.6], Rl: 1.3 }],
+    [0.82, { fwd: 9, R: [0.34, 0.34, 0.66], Rl: 1.35, Ri: 1, Rc: 1, hr: 9 }],
+    [1.7, { fwd: 8, hp: -6, hr: 11, R: [0.34, 0.33, 0.64], Rl: 1.33, Ri: 1, Rc: 1, turn: -4 }],
+  ],
+  // look at this (on your left)
+  show: [
+    [0.22, { face: "grin", y: -0.05, hp: 5, ...TUCK }],
+    [0.52, { y: 0.02, hy: -22, ex: -0.6, hr: 7, x: 0.03, lean: -3, tw: -10, L: [-0.76, 0.36, 0.28], Lf: [-0.85, 0.35, 0.4], Lt: [0.1, 0.9, 0.3], Lc: 0, Ll: 1.35, turn: -12 }],
+    [1.4, { hy: -24, ex: -0.5, hr: 8, x: 0.035, lean: -3, tw: -10, L: [-0.74, 0.34, 0.28], Lc: 0.05, Ll: 1.33 }],
+    [1.75, { face: "cheeky", hy: 2, ex: 0, hr: 9, L: [-0.74, 0.33, 0.28], Ll: 1.33, tw: -7 }],
+    [2.4, { hy: 2, hr: 10, L: [-0.72, 0.32, 0.28], Ll: 1.3, turn: -12 }],
+  ],
+  // he reads it. hm. no.
+  reads: [
+    [0.3, { face: "curious", hy: -24, ex: -0.7, hr: 4, hp: -2, x: -0.03, lean: 2, tw: -8 }],
+    [0.9, { face: "skeptical", hy: -25, ex: -0.6, hr: 9, hp: 1, ...HIPS }],
+    [1.35, { face: "unimpressed", hy: -6, ex: 0, hr: 9, hp: 3, ...HIPS }],
+    [1.9, { face: "skeptical + cheeky", hy: -4, hr: 11, hp: 1, ...HIPS }],
+  ],
+  // swipes it away with one hand
+  swipe: [
+    [0.16, { face: "cheeky", y: -0.03, tw: 12, hy: -14, L: [-0.25, 0.3, 0.42], Lf: [0.5, 0.7, 0.4], Lt: [0, 0.4, -0.9], Lc: 0 }],
+    [0.4, { face: "determined", y: 0.02, tw: -14, hy: -24, x: -0.03, L: [-0.84, 0.42, 0.24], Lf: [-0.9, 0.4, 0.2], Lc: 0, Ll: 1.45 }],
+    [0.72, { face: "smug", tw: -8, hy: -8, hr: 9, L: [-0.6, 0.2, 0.2], Ll: 1.1 }],
+  ],
+  // all those stars
+  stars: [
+    [0.6, { face: "amazed", hp: -18, hy: -12, ey: 1, ex: -0.3, y: 0.01, ...both([0.5, 0.1, 0.12], [0.5, -0.4, 0.5], [0, 0.7, 0.6], 0.1) }],
+    [1.6, { face: "love 30% + content", hp: -21, hy: 10, ey: 1, ex: 0.3, hr: -5, ...BACK }],
+    [2.8, { hp: -19, hy: 14, hr: -7, ey: 1, y: 0.02, ...BACK, ...feet(0.02, 10) }],
+  ],
+  // aww
+  aww: [
+    [0.25, { face: "surprised", y: 0.02, hp: -5 }],
+    [0.6, { face: "love", y: -0.02, hp: 3, hr: 10, ...both([0.14, 0.2, 0.38], [-0.45, 0.8, 0.2], [0.2, 0.2, -0.9], 0.3) }],
+    [1.2, { face: "love", y: 0.02, hp: -4, hr: -8, x: 0.03, lean: -3, ...both([0.14, 0.2, 0.38], [-0.45, 0.8, 0.2], [0.2, 0.2, -0.9], 0.3), ...feet(0.02, 10) }],
+    [1.9, { face: "love", y: 0.01, hp: -3, hr: 9, x: -0.03, lean: 3, ...both([0.14, 0.2, 0.38], [-0.45, 0.8, 0.2], [0.2, 0.2, -0.9], 0.3) }],
+  ],
+  // the last look
+  wink: [
+    [0.14, { y: -0.03, hp: 5, face: "grin" }],
+    [0.34, { face: "wink", y: 0.025, hp: -5, hr: 13, x: -0.04, lean: 3 }],
+    [0.85, { face: "wink", hr: 12, x: -0.04, lean: 3, y: 0.01 }],
+    [1.05, { face: "grin", hr: 7, x: -0.02 }],
+  ],
+});

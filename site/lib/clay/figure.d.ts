@@ -1,6 +1,6 @@
 export const UNIT: number;
 export class ClayFigure {
-  constructor(canvas: HTMLCanvasElement, options?: { detail?: number; scale?: number; fps?: number; calm?: number; ground?: { walk?: number; run?: number } });
+  constructor(canvas: HTMLCanvasElement, options?: { detail?: number; scale?: number; fps?: number; calm?: number; noShadow?: boolean; ground?: { walk?: number; run?: number } });
   onError: ((error: unknown) => void) | null;
   scale: number | undefined;
   readonly playing: boolean;

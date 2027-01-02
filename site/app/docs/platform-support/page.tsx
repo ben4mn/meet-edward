@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function PlatformSupportPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="platform-support">
       <h1>Platform support</h1>
       <p className="subtitle">macOS on Apple silicon, and nothing else, for now.</p>
 

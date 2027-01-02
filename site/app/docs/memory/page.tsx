@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function MemoryPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="memory">
       <h1>Memory</h1>
       <p className="subtitle">
         What he remembers, where he heard it, and who may change it.

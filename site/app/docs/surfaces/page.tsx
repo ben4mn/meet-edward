@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 export default function SurfacesPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="surfaces">
       <h1>Widget, screen &amp; hub</h1>
       <p className="subtitle">
         Where Edward shows himself, and decides for himself what to show.

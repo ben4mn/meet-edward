@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function GettingStartedPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="getting-started">
       <h1>Quick start</h1>
       <p className="subtitle">
         For the terminal-comfortable: install, start, choose a password.

@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function ConfigurationPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="configuration">
       <h1>Configuration</h1>
       <p className="subtitle">
         Who you are, where he runs, what he may spend, and what ships switched

@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 export default function AppPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="app">
       <h1>The app</h1>
       <p className="subtitle">
         Three tabs, three questions: what needs me, let’s talk, and what is

@@ -20,7 +20,7 @@ const ADAPTING = `${GITHUB_BLOB}/docs/ADAPTING.md`;
 
 export default function AdaptingPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="adapting">
       <h1>Adapting to your Mac</h1>
       <p className="subtitle">
         Edward ran for months for one person in one home. Here is how to fit

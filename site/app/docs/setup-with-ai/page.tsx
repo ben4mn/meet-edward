@@ -29,7 +29,7 @@ into this chat: I will type them into ./setup.sh or .env myself.`;
 
 export default function SetupWithAIPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="setup-with-ai">
       <h1>Set up with AI</h1>
       <p className="subtitle">
         Let an AI coding assistant walk you through the install, one step at a

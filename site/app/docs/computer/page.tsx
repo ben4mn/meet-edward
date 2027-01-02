@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function ComputerPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="computer">
       <h1>His computer</h1>
       <p className="subtitle">
         A shell, an editor and a browser of his own, on your Mac, with rails.

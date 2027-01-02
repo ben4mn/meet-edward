@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function SkillsPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="skills">
       <h1>Skills &amp; integrations</h1>
       <p className="subtitle">
         The switches, and everything Edward can connect to.

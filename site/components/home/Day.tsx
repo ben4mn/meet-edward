@@ -29,8 +29,8 @@ const MOMENTS: Moment[] = [
     act: { mood: "idle", face: "listening", move: "nod" },
     shows: (
       <div className="chat">
-        <p className="me">@Edward what was the paint in the hallway?</p>
-        <p className="him">Quiet Fern, in satin. There’s half a tin left in the garage.</p>
+        <p className="bubble blue">@Edward what was the paint in the hallway?</p>
+        <p className="bubble him">Quiet Fern, in satin. There’s half a tin left in the garage.</p>
         <p className="source">You told me on March 3, the day you bought it</p>
       </div>
     ),
@@ -44,13 +44,13 @@ const MOMENTS: Moment[] = [
     act: { mood: "work", prop: "magnifier" },
     shows: (
       <div className="chat">
-        <p className="me">Can you find Biscuit a vet that’s open Saturday?</p>
+        <p className="bubble blue">Can you find Biscuit a vet that’s open Saturday?</p>
         <ul className="steps">
           <li>Searched for vets near home</li>
           <li>Read 4 websites</li>
           <li>Checked your Saturday: free until 1 pm</li>
         </ul>
-        <p className="him">Two are. Elm Street has 10:20 and takes new dogs. Want me to ask for it?</p>
+        <p className="bubble him">Two are. Elm Street has 10:20 and takes new dogs. Want me to ask for it?</p>
       </div>
     ),
   },
@@ -96,7 +96,7 @@ const MOMENTS: Moment[] = [
     act: { mood: "idle", shape: shapes.umbrella, face: "happy" },
     shows: (
       <div className="chat">
-        <p className="him">Rain from seven. Rowan’s coat is still in your car.</p>
+        <p className="bubble him">Rain from seven. Rowan’s coat is still in your car.</p>
       </div>
     ),
   },
@@ -155,7 +155,7 @@ export function Day() {
     <section className="day" id="day" data-sky={on.sky}>
       <div className="sky" aria-hidden="true" />
       <div className="day-head">
-        <h2>One day, start to finish</h2>
+        <h1>One day,<br />start to finish.</h1>
         <p>
           This is the whole Edward, as he runs for the person who made him. Each
           moment says whether that part comes with the free version.

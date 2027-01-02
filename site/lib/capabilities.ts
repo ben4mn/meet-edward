@@ -31,7 +31,7 @@ export const CAPABILITIES = {
   calls: { where: "setup", name: "Phone calls" },
   chrome: { where: "setup", name: "Hands in your own Chrome" },
   kitchen: { where: "setup", name: "A kitchen touchscreen" },
-  evolve: { where: "setup", name: "Building changes to his own code" },
+  evolve: { where: "included", name: "Building changes to his own code, with Claude Code signed in on his Mac" },
   backup: { where: "setup", name: "A backup model for when Claude is out of credit" },
   purchases: { where: "original", name: "Buying things with a prepaid card of his own" },
   passwords: { where: "original", name: "Signing in through a password manager" },
