@@ -1,5 +1,5 @@
 """main.py starts the ping runner after the heartbeat (the listener kicks
-it) and stops it before the heartbeat (AREA 3, pings-media-spec §4.4).
+it) and stops it before the heartbeat.
 ``pings.hooks.start`` honours EDWARD_PINGS; a failure there never stops
 the app from starting."""
 

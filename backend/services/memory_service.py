@@ -17,24 +17,32 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, text, func, update, or_, and_
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 
 from services.llm_utils import build_background_llm, make_background_system_message
-from services.json_parsing import extract_json_payload
+from services.json_parsing import extract_json_payload, parse_json_payload
+from services.message_text import content_text, format_conversation
 
 from services.database import async_session, MemoryModel
-from services.owner import owner_names, owner_text
+from services.owner import owner_name_pattern, owner_names, owner_text
 
 # Lazy load the embedding model to avoid loading at import time
 _embedding_model = None
 
 
 def get_embedding_model():
-    """Lazy load the sentence-transformers model."""
+    """Lazy load the sentence-transformers model, on the CPU.
+
+    Left to choose, it takes the Mac's GPU: the backend then holds over a
+    gigabyte more, and ``get_embedding`` runs on the event loop, so once that
+    memory is paged out every request and wake waits for it to come back (up to
+    46 s on an 8 GB Mac). On the CPU: 311 MB against 1,399 in a
+    process of its own, the same vector, 8 ms against 7 for a sentence.
+    """
     global _embedding_model
     if _embedding_model is None:
         from sentence_transformers import SentenceTransformer
-        _embedding_model = SentenceTransformer('all-MiniLM-L6-v2')
+        _embedding_model = SentenceTransformer('all-MiniLM-L6-v2', device="cpu")
     return _embedding_model
 
 
@@ -58,10 +66,10 @@ class Memory:
     user_id: Optional[str] = None  # For future multi-user support
     score: float = 0.0  # Relevance score during retrieval
     valid_until: Optional[datetime] = None  # naive UTC; set when the memory names its own window
-    # Mind rebuild Phase 1: how the memory came to be, and whom it concerns.
+    # how the memory came to be, and whom it concerns.
     origin: str = "heard"  # heard, read, thought, did
     about: str = "owner"  # owner, contact, self, world
-    # Provenance (2026-09-24): where the row came from, as the JSON
+    # Provenance: where the row came from, as the JSON
     # services/provenance_service.py builds. None for old rows.
     source_ref: Optional[str] = None
 
@@ -77,6 +85,7 @@ def compute_temporal_boost(
     temporal_nature: str,
     last_accessed: Optional[datetime],
     access_count: int,
+    created_at: Optional[datetime] = None,
 ) -> float:
     """
     Compute a multiplicative temporal boost in [0.7, 1.3] based on recency,
@@ -85,15 +94,22 @@ def compute_temporal_boost(
     - timeless: boost stays ~1.0 (barely affected)
     - temporary: strong recency weight, decays to 0.7x when stale
     - evolving: moderate blend of recency + frequency
+
+    Recency reads ``last_accessed``, else ``created_at``: a row
+    never retrieved is as old as it is, not a year old — taking ``None`` as
+    365 days started every new row at the floor (×0.70 for a temporary
+    one), below a twin retrieved months ago. Only a row with neither is
+    taken as a year old. Naive datetimes are UTC.
     """
     now = datetime.now(timezone.utc)
 
     # Recency: exponential decay with 90-day half-life
-    if last_accessed:
-        la = last_accessed if last_accessed.tzinfo else last_accessed.replace(tzinfo=timezone.utc)
+    seen = last_accessed or created_at
+    if seen:
+        la = seen if seen.tzinfo else seen.replace(tzinfo=timezone.utc)
         days_since = max((now - la).total_seconds() / 86400, 0)
     else:
-        days_since = 365  # assume very old if never accessed
+        days_since = 365  # no time at all: assume very old
 
     recency = math.exp(-0.693 * days_since / 90)  # 0.693 = ln(2)
 
@@ -115,99 +131,115 @@ def compute_temporal_boost(
     return max(0.7, min(1.3, boost))
 
 
-# How many turns a memory must actually have been shown to the model before
-# use alone counts as corroboration. These are the one pair of numbers in the
-# design that cannot be calibrated from existing data — ``used_count`` starts
-# at zero for every row — so they are deliberately conservative and named
-# rather than inlined. Revisit once real traffic has accumulated.
-BELIEF_USES = 3
-KNOWLEDGE_USES = 10
+# Ranking reads who said it, not a ladder:
+# the owner's own word (``heard``) and his pins (``owner_confirmed``)
+# rank above Edward's own records; recency is ``compute_temporal_boost``.
+HEARD_WEIGHT = 1.1
+PINNED_WEIGHT = 1.2
 
 
-# A dated episode (memory audit, 2026-09-27; docs/architecture/memory.md):
-# content that names a specific past calendar date — "On July 10–12, 2026,
-# a friend sent the owner…", "For the reminders on July 24, July 31 and
-# August 28…". A date counts when it carries a year, is an ISO date, or
-# follows "on" ("on Aug. 22", "On Monday, July 6"); a bare "March 14" is
-# left alone — a birthday is a fact, not an episode.
-_MONTH_RE = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
-             r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
-_DATE_WITH_YEAR = re.compile(
-    rf"\b{_MONTH_RE}\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:\s*[–-]\s*\d{{1,2}})?,?\s+(20\d\d)\b", re.I)
-_DATE_AFTER_ON = re.compile(
-    rf"\bon\s+(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day,?\s+)?{_MONTH_RE}\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?\b",
-    re.I)
-_ISO_DATE = re.compile(r"\b(20\d\d)-(\d{1,2})-(\d{1,2})\b")
-# A date bound to what recurs or never changes — "birthday is on June 3",
-# "was adopted on June 5, 2021", "born 2019-04-02" — is a fact whatever the
-# calendar says (memory audit review, 2026-09-27: these read as episodes, and
-# the yearless ones flipped with the season). Only the date right after
-# the predicate is set aside; "celebrating a birthday" in an episode dated
-# July 29 is still an episode.
-_DURABLE_DATE = re.compile(
-    rf"\b(?:birthday|anniversary|born|adopted)\b(?:\s+(?:is|was|were|falls))?(?:\s+on)?\s+"
-    rf"(?:{_MONTH_RE}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+(?:19|20)\d\d)?|(?:19|20)\d\d-\d{{1,2}}-\d{{1,2}})",
-    re.I)
-_MONTH_NUMBERS = {m: i for i, m in enumerate(
-    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), start=1)}
+def rank_weight(row: Any) -> float:
+    """The retrieval multiplier for who said it. Pure."""
+    if is_owner_confirmed(row):
+        return PINNED_WEIGHT
+    if (getattr(row, "origin", None) or "heard") == "heard":
+        return HEARD_WEIGHT
+    return 1.0
 
 
-def names_past_date(content: Optional[str], now: Optional[datetime] = None) -> bool:
-    """True when the content names a specific calendar date before today
-    (a date without a year is read in the current year), leaving out a
-    date bound to a birthday, anniversary, birth or adoption. Pure."""
-    if not content:
-        return False
-    content = _DURABLE_DATE.sub(" ", content)
-    today = (now or datetime.now(timezone.utc)).date()
-    found = []
-    for m in _DATE_WITH_YEAR.finditer(content):
-        found.append((int(m.group(3)), _MONTH_NUMBERS[m.group(1)[:3].lower()], int(m.group(2))))
-    for m in _DATE_AFTER_ON.finditer(content):
-        found.append((today.year, _MONTH_NUMBERS[m.group(1)[:3].lower()], int(m.group(2))))
-    for m in _ISO_DATE.finditer(content):
-        found.append((int(m.group(1)), int(m.group(2)), int(m.group(3))))
-    for year, month, day in found:
-        try:
-            if datetime(year, month, day).date() < today:
-                return True
-        except ValueError:
-            continue
-    return False
+# The keyword leg (from §5). ``plainto_tsquery`` ANDed every
+# word, so a natural question ("what's the main justification for
+# unsloth") matched only a row holding all of them, and ``ts_rank_cd``
+# (~0.1 × weight 0.3) could never lift a name match over the 0.25 floor.
+# Now the question's lexemes are ORed and a row scores by how rare the ones
+# it holds are (BM25's idf, no length or term-frequency part): each word
+# adds (idf / idf of a word in one live row)², capped at 1.0 in all. A word more
+# than ``KEYWORD_COMMON_SHARE`` of live rows hold is left out of the match
+# (it would add < 0.1 anyway). A row holding a word at most
+# ``RARE_KEYWORD_MAX_DF`` live rows hold (≥ 4 letters, not a number) keeps
+# its place under the score floor.
+KEYWORD_COMMON_SHARE = 0.2
+RARE_KEYWORD_MAX_DF = 3
+RARE_KEYWORD_MIN_LEN = 4
 
 
-def _compute_tier(reinforcement_count: int, used_count: int = 0, content: Optional[str] = None,
-                  now: Optional[datetime] = None) -> str:
-    """Determine memory tier from repetition AND use.
+def _clock() -> datetime:
+    """The one clock, aware UTC: horizons and liveness read the
+    turn's day, so an eval's scenario intention is not lapsed at birth."""
+    from services import timezone_utils
 
-    ``reinforcement_count`` says how often the same thing was stated again.
-    ``used_count`` says how often Edward actually reached for it. The ladder
-    reads both, because tier drives retrieval boost and (after P2) retention
-    — both questions about usefulness, which repetition alone answers badly.
-    A fact the owner repeats out of habit is not the same as one Edward needs.
+    return timezone_utils.now_utc()
 
-    Promotion is on either path; the top tier needs both. Knowledge is never
-    auto-retired and carries the largest score boost, so it takes
-    corroboration from two independent signals rather than a big number in
-    one column.
 
-    A dated episode (``content`` naming a past date, ``names_past_date``)
-    stops at belief (memory audit, 2026-09-27): it was true of its
-    day, and the most-retrieved rows in the store were July episodes that
-    use alone was carrying toward the tier nothing retires.
-    """
-    reinforcement_count = reinforcement_count or 0
-    used_count = used_count or 0
+def _clock_naive() -> datetime:
+    return _clock().replace(tzinfo=None)
 
-    restated = reinforcement_count >= 5
-    well_used = used_count >= KNOWLEDGE_USES
-    if restated and well_used and not names_past_date(content, now):
-        return "knowledge"
 
-    if reinforcement_count >= 2 or used_count >= BELIEF_USES:
-        return "belief"
+def _idf(df: int, n: int) -> float:
+    return math.log(1 + (n - df + 0.5) / (df + 0.5))
 
-    return "observation"
+
+def keyword_idf_score(hits: list[str], df: dict, n: int) -> float:
+    """A row's keyword score in [0, 1] from the query lexemes it holds. Pure."""
+    if not hits or n <= 0:
+        return 0.0
+    scale = _idf(1, n)
+    if scale <= 0:
+        return 0.0
+    # Squared, so a mid-frequency word ("buddy" in 6 % of rows: 0.13)
+    # weighs far less than a rare name (one row: 1.0, three rows: 0.79).
+    raw = sum((_idf(max(int(df.get(h, 1) or 1), 1), n) / scale) ** 2 for h in hits)
+    return max(0.0, min(1.0, raw))
+
+
+def is_rare_keyword(lexeme: str, df: int) -> bool:
+    """A query word rare enough that a row holding it is kept. Pure."""
+    return (0 < df <= RARE_KEYWORD_MAX_DF and len(lexeme) >= RARE_KEYWORD_MIN_LEN
+            and not lexeme.replace(".", "").replace(",", "").isdigit())
+
+
+async def _keyword_hits(query: str, type_filter: str, type_params: dict, valid_until_clause: str) -> dict:
+    """``{memory_id: (keyword_score, rare_hit)}`` for every live row holding
+    any of the question's lexemes, best first. All of them: cut short, a row
+    the vector leg found lost its keyword half to rows that tied with it
+    ("Who is Nate?" would miss the row that says who he is)."""
+    live = valid_until_clause.replace(" AND ", " WHERE ", 1)
+    async with async_session() as s:
+        stats = (await s.execute(text(f"""
+            SELECT q.lex,
+                   (SELECT count(*) FROM memories m
+                     WHERE to_tsvector('english', m.content) @@ CAST(quote_literal(q.lex) AS tsquery)
+                       AND (m.valid_until IS NULL OR m.valid_until > (NOW() AT TIME ZONE 'UTC'))) AS df,
+                   (SELECT count(*) FROM memories{live}) AS n
+            FROM unnest(tsvector_to_array(to_tsvector('english', :query))) AS q(lex)
+        """), {"query": query})).fetchall()
+        if not stats:
+            return {}
+        n = int(stats[0].n or 0)
+        df = {r.lex: int(r.df or 0) for r in stats}
+        lexes = [lex for lex, d in df.items() if 0 < d <= max(RARE_KEYWORD_MAX_DF, KEYWORD_COMMON_SHARE * n)]
+        if not lexes or n <= 0:
+            return {}
+        idfs = [_idf(df[lex], n) for lex in lexes]
+        orq = " | ".join("'" + lex.replace("'", "''") + "'" for lex in lexes)
+        rows = (await s.execute(text(f"""
+            SELECT id, hits FROM (
+                SELECT id,
+                       ARRAY(SELECT w.lex FROM unnest(CAST(:lexes AS text[])) AS w(lex)
+                             WHERE w.lex = ANY(tsvector_to_array(to_tsvector('english', content)))) AS hits,
+                       (SELECT coalesce(sum(w.idf * w.idf), 0)
+                          FROM unnest(CAST(:lexes AS text[]), CAST(:idfs AS float8[])) AS w(lex, idf)
+                         WHERE w.lex = ANY(tsvector_to_array(to_tsvector('english', content)))) AS raw
+                FROM memories
+                WHERE to_tsvector('english', content) @@ CAST(:orq AS tsquery){type_filter}{valid_until_clause}
+            ) c
+            ORDER BY raw DESC
+        """), {"lexes": lexes, "idfs": idfs, "orq": orq, **type_params})).fetchall()
+    out = {}
+    for r in rows:
+        hits = list(r.hits or [])
+        out[r.id] = (keyword_idf_score(hits, df, n), any(is_rare_keyword(h, df.get(h, 0)) for h in hits))
+    return out
 
 
 async def retrieve_memories(
@@ -257,7 +289,7 @@ async def retrieve_memories(
         placeholders = ", ".join(f":mtype_{i}" for i in range(len(memory_types)))
         type_filter = f" AND memory_type IN ({placeholders})"
         type_params = {f"mtype_{i}": t for i, t in enumerate(memory_types)}
-    # Mind rebuild Phase 1: a wake asks for its own thoughts (about="self",
+    # a wake asks for its own thoughts (about="self",
     # origins=["thought", "did"]) the same way chat asks for facts about the owner.
     if about:
         type_filter += " AND about = :about"
@@ -286,20 +318,11 @@ async def retrieve_memories(
             id, content, memory_type, importance,
             source_conversation_id, created_at, updated_at, last_accessed, access_count,
             temporal_nature, tier, reinforcement_count, user_id,
-            source_type, confidence, origin, about,
+            source_type, confidence, origin, about, source_ref,
             1 - (embedding <=> CAST(:embedding AS vector)) as vector_score
         FROM memories
         WHERE embedding IS NOT NULL{type_filter}{valid_until_clause}
         ORDER BY embedding <=> CAST(:embedding AS vector)
-        LIMIT :limit
-    """)
-    keyword_query = text(f"""
-        SELECT
-            id,
-            ts_rank_cd(to_tsvector('english', content), plainto_tsquery('english', :query)) as keyword_score
-        FROM memories
-        WHERE to_tsvector('english', content) @@ plainto_tsquery('english', :query){type_filter}{valid_until_clause}
-        ORDER BY keyword_score DESC
         LIMIT :limit
     """)
 
@@ -312,16 +335,12 @@ async def retrieve_memories(
             return r.fetchall()
 
     async def _run_keyword():
-        async with async_session() as s:
-            r = await s.execute(
-                keyword_query,
-                {"query": query, "limit": limit * 2, **type_params},
-            )
-            return r.fetchall()
+        return await _keyword_hits(query, type_filter, type_params, valid_until_clause)
 
-    vector_fetched, keyword_fetched = await asyncio.gather(_run_vector(), _run_keyword())
+    vector_fetched, keyword_hits = await asyncio.gather(_run_vector(), _run_keyword())
     vector_rows = {row.id: row for row in vector_fetched}
-    keyword_scores = {row.id: row.keyword_score for row in keyword_fetched}
+    keyword_scores = {mid: score for mid, (score, _rare) in keyword_hits.items()}
+    rare_hit_ids = {mid for mid, (_score, rare) in keyword_hits.items() if rare}
 
     async with async_session() as session:
 
@@ -329,7 +348,7 @@ async def retrieve_memories(
         # This ensures keyword-only matches (names, acronyms, exact phrases)
         # surface even when embedding similarity is poor
         memories = []
-        all_candidate_ids = set(vector_rows.keys()) | set(keyword_scores.keys())
+        all_candidate_ids = set(vector_rows) | set(list(keyword_scores)[:limit * 2])
 
         for id in all_candidate_ids:
             if id in vector_rows:
@@ -338,10 +357,10 @@ async def retrieve_memories(
             else:
                 # Keyword-only match — fetch full row for scoring
                 row_result = await session.execute(
-                    text(f"""SELECT id, content, memory_type, importance,
+                    text("""SELECT id, content, memory_type, importance,
                         source_conversation_id, created_at, updated_at, last_accessed, access_count,
                         temporal_nature, tier, reinforcement_count, user_id,
-                        source_type, confidence, origin, about
+                        source_type, confidence, origin, about, source_ref
                         FROM memories WHERE id = :id"""),
                     {"id": id}
                 )
@@ -365,16 +384,17 @@ async def retrieve_memories(
                 tn,
                 row.last_accessed,
                 row.access_count or 0,
+                created_at=row.created_at,
             )
             combined_score = base_score * temporal_boost
 
-            # Tier boost
+            # Who said it:
+            # The owner's word and his pins rank above Edward's own records.
+            combined_score *= rank_weight(row)
             tier_val = getattr(row, 'tier', 'observation') or 'observation'
-            tier_multiplier = {"observation": 1.0, "belief": 1.1, "knowledge": 1.2}.get(tier_val, 1.0)
-            combined_score *= tier_multiplier
 
-            # Context-observation penalty: stale context observations decay faster
-            if (row.memory_type == "context" and tier_val == "observation" and temporal_boost < 0.85):
+            # Stale context rows fade faster.
+            if row.memory_type == "context" and temporal_boost < 0.85:
                 combined_score *= 0.8
 
             memory = Memory(
@@ -408,33 +428,13 @@ async def retrieve_memories(
         # now happens once, at the bottom, over the memories actually
         # returned.
 
-        # Spreading activation (in-set boost) + flag annotation, batched.
-        # Both read-only lookups run concurrently via a single DB round-trip each.
-        try:
-            from services.consolidation_service import (
-                get_connected_memory_ids_batch,
-                get_memory_flags_batch,
-            )
-            ids = [m.id for m in memories]
-            result_ids = set(ids)
-            connections_by_id, flags_by_id = await asyncio.gather(
-                get_connected_memory_ids_batch(ids),
-                get_memory_flags_batch(ids),
-            )
-            for memory in memories:
-                for conn_id, strength in connections_by_id.get(memory.id, []):
-                    if conn_id in result_ids:
-                        memory.score += 0.1 * strength
-                for flag in flags_by_id.get(memory.id, []):
-                    memory.content += f" [FLAG: {flag['description']}]"
-        except Exception:
-            pass  # Consolidation service may not exist yet
-
         # Sort by combined score and return top results
         memories.sort(key=lambda m: m.score, reverse=True)
         # Apply minimum relevance threshold (default 0.25 to filter noise)
         effective_min = min_score if min_score is not None else 0.25
-        memories = [m for m in memories if m.score >= effective_min]
+        # A row holding a very rare word of the question (a name, a product)
+        # keeps its place under the floor; it still has to rank.
+        memories = [m for m in memories if m.score >= effective_min or m.id in rare_hit_ids]
 
         # Confidence floor (Fix #3) — drop low-confidence inferred memories
         # that leaked in during the GPT-5.4 silent-extraction era. NULL
@@ -451,17 +451,6 @@ async def retrieve_memories(
                 f"(min_confidence={min_confidence})"
             )
 
-        # Spreading activation (union): pull in memories CONNECTED to any
-        # primary hit but not already in the result set. Capped at +5 per
-        # query to prevent context bloat when a memory has dozens of
-        # connections. These arrive with score = 0.15 * strength — they
-        # ride in as supporting context rather than competing on relevance.
-        pulled_in = await _spread_connected_memories(
-            primary_ids={m.id for m in memories},
-            min_confidence=min_confidence,
-            cap=5,
-        )
-        memories.extend(pulled_in)
         returned = memories[:limit]
 
         # Access tracking, over the returned set only (skipped for
@@ -481,17 +470,33 @@ async def retrieve_memories(
 
 
 async def mark_memories_used(memory_ids: list[str]) -> int:
-    """Record that these memories reached the model's context.
+    """Record that these memories reached the model's final context.
+
+    That is use: ``last_used_at`` is stamped here, at once,
+    for every id the built prompt carried (``streaming`` passes the ids read
+    back from the rendered context, after every cap and budget cut). Citation
+    alone is too rare for decay's "used in the last 30 days" to read.
+    ``used_count`` stays citation (below), and nothing ranks by
+    ``last_used_at`` — retrieval reads ``last_accessed`` — so being shown
+    keeps a row alive without promoting it.
+
+    The echo stays out: in a turn whose
+    prompt is Edward's own composition (``ECHO_TURN_SOURCES``: a wake's
+    pack, the pulse, a scheduled event's trigger) his own records
+    (``origin`` thought or did) coming back to him are not use — a wake's
+    query is built from his own thoughts, and crediting them would keep
+    his self-talk alive forever. What the owner said and what he read still
+    count there; in the owner's own turns everything shown counts.
 
     ``access_count`` says retrieval returned a memory; ``used_count`` says
     the model *used* it, and feeds the tier ladder and decay's half-life.
 
-    Use is citation, not display (memory audit, 2026-09-27).
+    Use is citation, not display.
     ``streaming`` calls this for every memory whose tag survived into the
     prompt — retrieval under another name, and it entrenched whatever
     retrieval favoured: the 100 most-retrieved rows took 70% of all
-    retrievals and climbed the ladder by being shown (one dated July
-    episode had 2,387 retrievals and 1,294 "uses"). Inside a
+    retrievals and climbed the ladder by being shown (one dated
+    episode led them all). Inside a
     turn the ids are now only held (``_SHOWN_BY_TURN``); post-turn
     extraction credits the ones the answer drew on
     (``credit_cited_memories``). Outside a turn — no answer will follow —
@@ -505,24 +510,59 @@ async def mark_memories_used(memory_ids: list[str]) -> int:
     turn_id = _current_turn_id()
     if turn_id is not None:
         _note_shown(turn_id, ids)
+        await _stamp_context_use(ids, echo_turn=current_turn_source() in ECHO_TURN_SOURCES)
         return 0
-    return await _credit_use(ids)
+    return await _credit_use(ids, shown=True)
 
 
-async def _credit_use(memory_ids: list[str]) -> int:
+# Edward's own records: in a turn he composed himself they are an echo.
+OWN_RECORD_ORIGINS = ("thought", "did")
+
+
+async def _stamp_context_use(memory_ids: list[str], *, echo_turn: bool) -> int:
+    """``last_used_at`` for rows that entered a turn's final context, never
+    ``used_count``. In an echo turn his own thought/did rows are skipped.
+
+    ``shown_count`` / ``last_shown_at`` count every row shown, his
+    own rows in his own wakes included: the echo rule protects decay's
+    lifeline, not the report (it hid his 195 most-retrieved rows)."""
+    ids = sorted({i for i in (memory_ids or []) if i})
+    if not ids:
+        return 0
+    cond = [MemoryModel.id.in_(ids)]
+    if echo_turn:
+        cond.append(or_(MemoryModel.origin.is_(None), MemoryModel.origin.notin_(OWN_RECORD_ORIGINS)))
+    now = datetime.utcnow()
+    # A fire-and-forget task beside every turn: a lock conflict or a dropped
+    # connection is logged, never a raised task.
+    try:
+        async with async_session() as session:
+            await session.execute(
+                update(MemoryModel).where(MemoryModel.id.in_(ids)).values(
+                    shown_count=func.coalesce(MemoryModel.shown_count, 0) + 1, last_shown_at=now))
+            result = await session.execute(update(MemoryModel).where(*cond).values(last_used_at=now))
+            await session.commit()
+            return result.rowcount
+    except Exception as exc:  # noqa: BLE001
+        print(f"[memory] context-use stamp failed for {len(ids)} rows: {exc}")
+        return 0
+
+
+async def _credit_use(memory_ids: list[str], *, shown: bool = False) -> int:
     """``used_count + 1`` and ``last_used_at`` (naive UTC from Python) for
-    these rows."""
+    these rows; with ``shown`` (display outside a turn) a showing too."""
     ids = [i for i in (memory_ids or []) if i]
     if not ids:
         return 0
+    now = datetime.utcnow()
+    values = dict(used_count=func.coalesce(MemoryModel.used_count, 0) + 1, last_used_at=now)
+    if shown:
+        values.update(shown_count=func.coalesce(MemoryModel.shown_count, 0) + 1, last_shown_at=now)
     async with async_session() as session:
         result = await session.execute(
             update(MemoryModel)
             .where(MemoryModel.id.in_(ids))
-            .values(
-                used_count=func.coalesce(MemoryModel.used_count, 0) + 1,
-                last_used_at=datetime.utcnow(),
-            )
+            .values(**values)
         )
         await session.commit()
         return result.rowcount
@@ -573,9 +613,9 @@ made like want wants know knows said says say tell told ask asked use used uses 
 going goes went come came yes okay sure thanks thank please well good great new old first last next
 week weeks month months year years don doesn didn isn aren wasn won mine too back
 """.split())
-# Dates are not what a memory says (memory audit review, 2026-09-27): "On
-# July 10-12, 2026, <a friend> sent <the owner>…" was "cited" by any answer
-# naming that friend and July — the month, the year and the name were three
+# Dates are not what a memory says: "On
+# <dates>, <a friend> sent <the owner>…" was "cited" by any answer
+# naming that friend and the month — the month, the year and the name were three
 # of its eight words, and the dated episodes are exactly the rows that
 # climbed by display.
 _CITATION_DATE_WORDS = frozenset("""
@@ -603,16 +643,42 @@ def _citation_words(text: str, ignored: Optional[frozenset] = None) -> set:
             and not _CITATION_YEAR.fullmatch(w)}
 
 
-def cited_memory_ids(answer: str, memories: list, prompt: str = "") -> list[str]:
-    """The ids of the memories this answer drew on, in the given order. Pure.
+def cited_memory_ids(answer: str, memories: list, prompt: str = "", acted: str = "",
+                     own_prompt: bool = False) -> list[str]:
+    """The ids of the memories this turn drew on, in the given order. Pure.
 
-    ``prompt`` is what the turn was asked (the owner's message): words the
-    answer only echoes from it are not evidence the memory was used — the
-    owner saying "remember the dog eats salmon kibble" and Edward repeating
-    it back cites nothing."""
+    ``prompt`` is what the turn was asked: words the answer only echoes from
+    it are not evidence the memory was used — the owner saying "remember Cricket
+    eats salmon kibble" and Edward repeating it back cites nothing.
+
+    ``acted`` is what he DID — the turn's tool calls, name and arguments
+   . It is never treated as an echo, because it cannot be one:
+    if he searched for the clinic a memory named or texted the address it
+    held, he used that memory whatever the prompt said.
+
+    That distinction is the whole fix. In a wake the prompt is
+    ``mind_service.render_pack``, which renders the retrieved memories into
+    itself, so every candidate's words were in ``asked`` and the subtraction
+    emptied the evidence set — a wake could never credit a citation
+    (and decay's "cited in the last 30 days" lifeline was dead outside chat).
+    Tool calls were not collected at all, so the one kind of evidence that
+    survives a pack never reached here.
+
+    A paraphrase of the pack still does not count, deliberately: crediting it
+    would entrench every row the retriever happens to surface, which is the
+    self-reinforcing loop this avoids.
+
+    ``own_prompt`` says the prompt is Edward's own composition rather than
+    anyone's words (``ECHO_TURN_SOURCES``: a wake's pack, the pulse, a
+    scheduled event's trigger). Only then does ``acted`` skip the echo
+    subtraction — because only then is there no one whose words a tool call
+    could be parroting. Under a real message it is still subtracted: the owner
+    saying "remember Cricket eats salmon kibble" and Edward storing that
+    sentence is not a use of the row he already had."""
     ignored = _citation_ignored()
     said = _citation_words(answer, ignored)
-    if not said:
+    did = _citation_words(acted, ignored)
+    if not said and not did:
         return []
     asked = _citation_words(prompt, ignored)
     out: list[str] = []
@@ -623,154 +689,101 @@ def cited_memory_ids(answer: str, memories: list, prompt: str = "") -> list[str]
             continue
         needed = max(CITATION_MIN_SHARED_WORDS,
                      min(CITATION_MAX_REQUIRED_WORDS, math.ceil(len(words) * CITATION_WORD_FRACTION)))
-        if len((words & said) - asked) >= needed and mid not in out:
+        said_not_asked = (words & said) - asked
+        # What he did: never an echo of his own pack; still an echo of a
+        # real message.
+        done = (words & did) if own_prompt else ((words & did) - asked)
+        evidence = said_not_asked | done
+        if len(evidence) >= needed and mid not in out:
             out.append(mid)
     return out
 
 
-def _answer_and_prompt(messages: List[dict]) -> tuple[str, str]:
-    """The turn's answer (assistant text after the last human message) and
-    that human message."""
+def _tool_call_text(msg: dict) -> str:
+    """One message's tool calls as text: each tool's name and its arguments.
+    Tolerant of every shape the two providers and the checkpointer use —
+    ``tool_calls`` of {name, args}, OpenAI-style {function: {name,
+    arguments}}, or the same under ``additional_kwargs``."""
+    calls = msg.get("tool_calls") or (msg.get("additional_kwargs") or {}).get("tool_calls") or []
+    if not isinstance(calls, list):
+        return ""
+    parts: List[str] = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        fn = call.get("function") if isinstance(call.get("function"), dict) else {}
+        name = call.get("name") or fn.get("name") or ""
+        args = call.get("args")
+        if args is None:
+            args = call.get("arguments", fn.get("arguments"))
+        if isinstance(args, (dict, list)):
+            try:
+                args = json.dumps(args, default=str)
+            except Exception:  # noqa: BLE001 — words are all we need
+                args = str(args)
+        parts.append(f"{name} {args if args is not None else ''}")
+    return " ".join(p for p in parts if p.strip())
+
+
+def _answer_and_prompt(messages: List[dict]) -> tuple[str, str, str]:
+    """The turn's answer (assistant text after the last human message), that
+    human message, and what he DID in between — every tool call's name and
+    arguments (so a wake that acts on a memory can credit it; see
+    ``cited_memory_ids``)."""
     last_human = -1
     for i, msg in enumerate(messages or []):
         if (msg.get("role") or "").lower() in ("human", "user"):
             last_human = i
     prompt = messages[last_human].get("content", "") if last_human >= 0 else ""
-    answer = " ".join(
-        str(msg.get("content") or "") for msg in (messages or [])[last_human + 1:]
-        if (msg.get("role") or "").lower() in ("assistant", "ai")
-    )
-    return answer, prompt if isinstance(prompt, str) else str(prompt)
+    after = [msg for msg in (messages or [])[last_human + 1:]
+             if (msg.get("role") or "").lower() in ("assistant", "ai")]
+    answer = " ".join(content_text(msg.get("content")) for msg in after)
+    acted = " ".join(t for t in (_tool_call_text(msg) for msg in after) if t)
+    return answer, content_text(prompt), acted
 
 
-async def credit_cited_memories(messages: List[dict], candidates: Optional[List["Memory"]]) -> list[str]:
-    """Credit a use to each memory the turn showed and its answer drew on.
-    Runs inside the turn's context (post-turn extraction); outside a turn
-    display was already credited, so this does nothing."""
+def _extraction_conversation_text(messages: List[dict]) -> str:
+    """The last 10 messages as the extractor reads them: text only, capped.
+    A plain ``str(content)`` would put an inline image's base64 into this prompt
+    (message_text.py)."""
+    return format_conversation(messages, 10)
+
+
+async def credit_cited_memories(messages: List[dict], candidates: Optional[List["Memory"]],
+                                turn_source: Optional[str] = None) -> list[str]:
+    """Credit a use to each memory the turn showed and then drew on — in its
+    answer, or in what it did with its tools. Runs inside the turn's context
+    (post-turn extraction); outside a turn display was already credited, so
+    this does nothing.
+
+    ``turn_source`` decides whose words the prompt is. On a wake, the pulse or
+    a scheduled event (``ECHO_TURN_SOURCES``) the prompt is Edward's own pack,
+    so a tool call cannot be parroting anyone and is not subtracted as an echo
+    — without this, a wake could never credit a citation at all (``cited_memory_ids``)."""
     turn_id = _current_turn_id()
     if turn_id is None:
         return []
     shown = _SHOWN_BY_TURN.pop(turn_id, None)
     pool = [m for m in candidates or [] if getattr(m, "id", None) and (shown is None or m.id in shown)]
-    answer, prompt = _answer_and_prompt(messages)
-    cited = cited_memory_ids(answer, pool, prompt=prompt)
+    answer, prompt, acted = _answer_and_prompt(messages)
+    source = turn_source or current_turn_source()
+    cited = cited_memory_ids(answer, pool, prompt=prompt, acted=acted,
+                             own_prompt=source in ECHO_TURN_SOURCES)
     if cited:
         await _credit_use(cited)
+        # The turn's ``memories_used`` is this count, not what was shown
+        #.
+        try:
+            from services.turn_ledger import note_memories_cited
+
+            await note_memories_cited(turn_id, len(cited))
+        except Exception as exc:  # noqa: BLE001 — a statistic, never the credit
+            print(f"Memory citation ledger note failed (non-fatal): {exc}")
     return cited
 
 
-async def _spread_connected_memories(
-    primary_ids: set[str],
-    min_confidence: float,
-    cap: int,
-) -> List[Memory]:
-    """Pull in memories linked to any primary hit via ``memory_connections``.
-
-    Connected memories that weren't surfaced by the primary hybrid search are
-    added as supporting context. Dedupes against primary hits, honors the
-    confidence floor, and caps at ``cap`` total extras per query.
-
-    Score is assigned as ``0.15 + 0.05 * strength`` so these ride in as
-    lightweight supporting context without competing with genuine top hits.
-
-    Live rows only (2026-09-27): retiring a row leaves its connections in
-    place, so without retrieval's ``valid_until`` clause here a retired row
-    — the memory audit retired ~600, many sensitive — came back through
-    any live neighbour. The filter comes before the cap, and so does the
-    confidence floor.
-    """
-    if not primary_ids or cap <= 0:
-        return []
-
-    from sqlalchemy import or_ as sql_or
-    from services.database import MemoryConnectionModel
-
-    async with async_session() as session:
-        conn_result = await session.execute(
-            select(MemoryConnectionModel).where(
-                sql_or(
-                    MemoryConnectionModel.memory_id_a.in_(primary_ids),
-                    MemoryConnectionModel.memory_id_b.in_(primary_ids),
-                )
-            )
-        )
-        connections = list(conn_result.scalars().all())
-
-    # Pick the strongest connection per candidate id (one candidate can be
-    # connected to multiple primaries); then exclude already-retrieved ids.
-    best_strength: dict[str, float] = {}
-    for c in connections:
-        for candidate in (c.memory_id_a, c.memory_id_b):
-            if candidate in primary_ids:
-                continue
-            prev = best_strength.get(candidate, 0.0)
-            if c.strength > prev:
-                best_strength[candidate] = c.strength
-
-    if not best_strength:
-        return []
-
-    # Load every live candidate, then rank by strength and take the top
-    # ``cap`` — capped first, strong edges to retired rows took the slots
-    # and yielded nothing.
-    candidate_ids = list(best_strength)
-
-    async with async_session() as session:
-        mem_rows = await session.execute(
-            text(
-                """SELECT id, content, memory_type, importance, source_conversation_id,
-                          created_at, updated_at, last_accessed, access_count,
-                          temporal_nature, tier, reinforcement_count, user_id,
-                          source_type, confidence, origin, about
-                     FROM memories
-                    WHERE id = ANY(:ids)
-                      AND (valid_until IS NULL OR valid_until > (NOW() AT TIME ZONE 'UTC'))"""
-            ),
-            {"ids": candidate_ids},
-        )
-        rows_by_id = {row.id: row for row in mem_rows.fetchall()}
-
-    # The confidence floor comes before the cap too (integration review,
-    # 2026-09-27): applied after, a strong edge to a low-confidence row took
-    # a slot and yielded nothing.
-    def _confident(row) -> bool:
-        return (row.confidence if row.confidence is not None else 0.5) >= min_confidence
-
-    top_candidates = sorted(
-        ((cid, s) for cid, s in best_strength.items() if cid in rows_by_id and _confident(rows_by_id[cid])),
-        key=lambda kv: kv[1], reverse=True,
-    )[:cap]
-
-    results: List[Memory] = []
-    for cid, strength in top_candidates:
-        row = rows_by_id[cid]
-        results.append(
-            Memory(
-                id=row.id,
-                content=row.content,
-                memory_type=row.memory_type,
-                importance=row.importance or 0.5,
-                source_conversation_id=row.source_conversation_id,
-                created_at=row.created_at,
-                updated_at=getattr(row, "updated_at", None),
-                last_accessed=row.last_accessed,
-                access_count=row.access_count or 0,
-                temporal_nature=row.temporal_nature or "timeless",
-                tier=row.tier or "observation",
-                reinforcement_count=getattr(row, "reinforcement_count", 0) or 0,
-                source_type=getattr(row, "source_type", "inferred") or "inferred",
-                confidence=row.confidence if row.confidence is not None else 0.5,
-                origin=getattr(row, "origin", "heard") or "heard",
-                about=getattr(row, "about", "owner") or "owner",
-                user_id=getattr(row, "user_id", None),
-                score=0.15 + 0.05 * float(strength or 0.0),
-            )
-        )
-    return results
-
-
-# A ``temporary`` instruction with no horizon lapses after this long
-# (memory audit, 2026-09-27). Decay never retires an instruction,
+# A ``temporary`` instruction with no horizon lapses after this long.
+# Decay never retires an instruction,
 # so the 38 live temporary instructions without a ``valid_until`` — mostly
 # one-off reminder guidance — were permanent. Thirty
 # days is the horizon a recurring event's intention already gets
@@ -779,23 +792,21 @@ async def _spread_connected_memories(
 # is ``timeless`` or ``evolving`` and never gets one. Rows already stored
 # are left as they are.
 #
-# The owner's own word never gets one (pre-deploy review, 2026-09-27): the
+# The owner's own word never gets one (pre-deploy review): the
 # decay pass exempts it from its own 30-day horizon (``memory_decay_service.
 # owners_own_word``), but a row stored with a horizon is never looked at by
 # decay again, so "for now, don't text <a friend>", said in chat, left the
 # pack's standing instructions a month later with no notice. One rule for
-# both. Nor does sensitive content (integration review, 2026-09-27), as
+# both. Nor does sensitive content (integration review), as
 # with a preference below: a pet's medication schedule relayed from a pet
 # sitter got 30 days and slipped past the pass's hold for the owner. Decay
 # decides it — it holds what the owner said or Edward read, and lapses
 # Edward's own one-off on its own 30-day horizon.
 TEMPORARY_INSTRUCTION_DEFAULT_DAYS = 30
 
-# A ``temporary`` preference with no horizon lapses after this long (memory
-# audit, preferences, 2026-09-27). About a fifth of the 332 live preferences
-# were one-offs — an order, a weekend, a trip, "that night" — and 67 of the
-# 68 had no ``valid_until``; the decay curve gave a used, belief-tier one a
-# half-life of 500–900 days. Unlike an instruction, whoever said it: a
+# A ``temporary`` preference with no horizon lapses after this long.
+# Many a preference is a one-off (an order, a weekend, "that night") stored
+# with no end. Unlike an instruction, whoever said it: a
 # one-off is a one-off even in the owner's own words. A taste mislabelled
 # as one lasts once the owner states it as lasting: inside the window their
 # own turn takes the horizon off (``_owners_lasting_word``), after it their
@@ -827,7 +838,7 @@ def default_valid_until(memory_type: Optional[str], temporal_nature: Optional[st
 
     if is_sensitive(content):
         return valid_until
-    base = now or datetime.now(timezone.utc)
+    base = now or _clock()
     if base.tzinfo is not None:
         base = base.astimezone(timezone.utc).replace(tzinfo=None)
     return base + timedelta(days=days)
@@ -871,8 +882,8 @@ async def _update_lifetime(existing: Memory, memory: Memory, turn_source: Option
     """The lifetime fields conflict detection's UPDATE writes along with the
     new words (``update_memory`` keyword arguments).
 
-    A preference's words set its lifetime either way (memory audit,
-    preferences, 2026-09-27): a one-off takes its horizon, a lasting taste
+    A preference's words set its lifetime either way:
+    a one-off takes its horizon, a lasting taste
     drops a one-off's. Any other type keeps a window it already has — the
     owner's 24-hour stand-down restated with no window, a wake's 72-hour intention
     or one a linked ``wake_me`` stretched, a two-week note from a caller
@@ -882,7 +893,7 @@ async def _update_lifetime(existing: Memory, memory: Memory, turn_source: Option
 
     The owner's row (``heard``/``owner``, or a ``owner_confirmed`` pin) takes
     none of it unless the new words are their own, said in their own turn
-    (``_is_owners_own_heard``; integration review, 2026-09-27): Edward's
+    (``_is_owners_own_heard``; integration review): Edward's
     ``thought`` instruction from the owner's chat gave a confirmed pin a
     30-day lapse with ``owner_confirmed`` still on top. ``turn_source``
     defaults to the current turn's."""
@@ -897,7 +908,7 @@ async def _update_lifetime(existing: Memory, memory: Memory, turn_source: Option
     if existing.valid_until is None and (horizon is not None or memory.temporal_nature == "temporary"):
         # A one-off with no horizon (sensitive text, or the owner's own
         # word) still brings its nature (verification of the integration
-        # fixes, 2026-09-27): kept ``evolving`` under "For this week, give
+        # fixes): kept ``evolving`` under "For this week, give
         # the dog her ear drops…", Edward's own row was an instruction held
         # for good. Decay decides it — it lapses his one-off, holds the
         # owner's.
@@ -938,27 +949,17 @@ async def store_memory(memory: Memory) -> Memory:
         memory.id = db_memory.id
         memory.created_at = db_memory.created_at
 
-    # C Phase 2 — dual-write to Graphiti (Kuzu-backed) after the pgvector
-    # commit succeeds. Fire-and-forget: a Graphiti glitch must never fail
-    # a pgvector write. Feature-flagged; no-op when GRAPHITI_ENABLED is
-    # unset.
+    # A correction retires what it corrects ("that number is
+    # Ian's, not Hal's"). Code only; best-effort, never costs the store.
     try:
-        from services.graph_memory_service import add_episode_from_memory, is_enabled
-        if is_enabled():
-            asyncio.create_task(add_episode_from_memory(memory))
-    except Exception as exc:
-        # Intentionally swallowed — store_memory must stay resilient.
-        print(f"[store_memory] graphiti dual-write skipped: {exc}")
+        from services import correction_service
+
+        if correction_service.parse_correction(memory.content) is not None:
+            await correction_service.retire_corrected(memory.id)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[correction] skipped for {memory.id}: {type(exc).__name__}: {exc}")
 
     return memory
-
-
-async def store_memories(memories: List[Memory]) -> List[Memory]:
-    """Store multiple memories in the database."""
-    stored = []
-    for memory in memories:
-        stored.append(await store_memory(memory))
-    return stored
 
 
 async def _llm_merge_content(content_a: str, content_b: str, model: str = None) -> str:
@@ -983,7 +984,7 @@ Return ONLY the merged text, nothing else."""
 
 
 # Turns whose words are Edward's own, not a fresh restatement by anyone
-# (2026-09-27): a wake's pack carries his standing instructions,
+#: a wake's pack carries his standing instructions,
 # intentions and thoughts back to him every time, the pulse is his own
 # composition, and a scheduled event's trigger is a reminder he wrote.
 # Re-extracting from them is an echo — one standing instruction went from
@@ -992,8 +993,6 @@ Return ONLY the merged text, nothing else."""
 # again, not said again.
 ECHO_TURN_SOURCES = ("mind", "pulse", "scheduled_event")
 ECHO_PROFILES = ("mind", "scheduled_event")
-
-_TIER_RANK = {"observation": 0, "belief": 1, "knowledge": 2}
 
 
 def current_turn_source() -> Optional[str]:
@@ -1080,16 +1079,14 @@ def _is_one_off(memory: "Memory") -> bool:
 def _lifetimes_apart(existing: "Memory", memory: "Memory", turn_source: Optional[str] = None) -> bool:
     """Whether a reinforcement or MERGE of ``memory`` into ``existing``
     would fold a lasting statement into a one-off, or a one-off into a
-    lasting statement (integration review, 2026-09-27): either keeps the
+    lasting statement (integration review): either keeps the
     existing row's lifetime, so a heartbeat-read "<the owner> likes oat
     milk in their latte" reinforced "…this week" and lapsed with it, and
     "for Saturday's order" merged into an open-ended "likes". Only the
     owner, in their own turn, says a one-off taste lasts, and only where
     ``_owners_lasting_word`` writes it so; their own words are otherwise
-    kept apart like anyone's (verification of the integration fixes,
-    2026-09-27: their "until Friday" exception, at 0.920 to the pin,
-    reinforced it and was stored nowhere; merged into their lasting row, a
-    one-off's words became permanent). Intentions keep their own hygiene — a wake's 72-hour
+    kept apart like anyone's (an "until Friday" exception merged into the
+    lasting row would be lost, or become permanent). Intentions keep their own hygiene — a wake's 72-hour
     horizon is plumbing, not what the plan says. Pure."""
     if "intention" in (existing.memory_type, memory.memory_type):
         return False
@@ -1104,12 +1101,11 @@ def is_passive_relift(source_ref: Optional[str], turn_source: Optional[str] = No
     in which the owner is not speaking — words that may be an earlier pack,
     an old message in the 10-message window, a row the turn was shown — as
     opposed to the owner saying it or Edward deciding it (``remember``).
-    Such a re-lift must not bring a retired row back (memory audit review,
-    2026-09-27: a wake re-lifting the intention it had just closed stored
-    it again, live for 72 hours).
+    Such a re-lift must not bring a retired row back (a wake re-lifting the intention it had just
+    closed would store it again).
 
     In the owner's own turn only what the owner said (``origin`` heard, the
-    default) is a restatement (pre-deploy review, 2026-09-27): the window
+    default) is a restatement (pre-deploy review): the window
     holds Edward's own earlier answers too — and a journal entry's
     narrative — so an intention, thought or record lifted from them is a
     re-lift like a wake's. One more message from the owner used to reopen
@@ -1127,25 +1123,24 @@ def _is_live(memory: "Memory", now: Optional[datetime] = None) -> bool:
         return True
     if until.tzinfo is not None:
         until = until.astimezone(timezone.utc).replace(tzinfo=None)
-    return until > (now or datetime.utcnow())
+    return until > (now or _clock_naive())
 
 
-def _higher_tier(current: Optional[str], proposed: str) -> str:
-    """Reinforcement promotes, never demotes: ``_compute_tier(count)`` here
-    ignores use, so a knowledge row restated once more used to drop to
-    belief until consolidation promoted it back."""
-    if _TIER_RANK.get(current or "observation", 0) >= _TIER_RANK.get(proposed, 0):
-        return current or "observation"
-    return proposed
+async def touch_memory_seen(memory_id: str) -> None:
+    """Stamp ``last_accessed`` (naive UTC from Python — the server's now()
+    writes the session zone into this naive-UTC column) and nothing else.
 
-
-async def touch_memory_used(memory_id: str) -> None:
-    """Stamp ``last_used_at`` (naive UTC from Python — the server's now()
-    writes the session zone into this naive-UTC column) and nothing else."""
+    An echo is seen again, not cited: this used to stamp
+    ``last_used_at``, which decay reads as "an answer drew on it", so every
+    wake re-reading its pack kept rows alive — 60 live rows had
+    ``used_count`` 0 and a fresh ``last_used_at``. Only citation
+    (``_credit_use``) and a row entering a turn's final context
+    (``mark_memories_used``; never his own words in his own
+    turns) stamp ``last_used_at`` now."""
     async with async_session() as session:
         await session.execute(
             update(MemoryModel).where(MemoryModel.id == memory_id)
-            .values(last_used_at=datetime.utcnow())
+            .values(last_accessed=datetime.utcnow())
         )
         await session.commit()
 
@@ -1164,7 +1159,7 @@ async def store_memories_with_conflict_detection(
 
     From an echo source (``counts_as_restatement`` is False: a wake, the
     pulse, a scheduled event) a >= 0.92 match only refreshes
-    ``last_used_at``, and an UPDATE or MERGE changes the content without
+    ``last_accessed`` (never ``last_used_at``, which is citation), and an UPDATE or MERGE changes the content without
     adding a reinforcement.
 
     A lasting statement and a one-off are not folded together
@@ -1219,7 +1214,6 @@ async def store_memories_with_conflict_detection(
 
             if not similar:
                 # No conflicts, store as new observation
-                memory.tier = "observation"
                 memory.reinforcement_count = 0
                 stored.append(await store_memory(memory))
                 print(f"Memory stored (new observation): {memory.content[:50]}...")
@@ -1228,7 +1222,7 @@ async def store_memories_with_conflict_detection(
             # Handle the most similar memory
             existing, similarity = similar[0]
             print(f"Found similar memory (score={similarity:.2f}): {existing.content[:50]}...")
-            # Provenance (2026-09-24): a reinforced row keeps where it first
+            # Provenance: a reinforced row keeps where it first
             # came from and notes this source under ``also``.
             from services.provenance_service import build_source_ref, dump_source_ref, merge_source_ref
             existing_ref = getattr(existing, "source_ref", None)
@@ -1242,23 +1236,18 @@ async def store_memories_with_conflict_detection(
             merged_ref = merge_source_ref(existing_ref, memory.source_ref)
             restated = counts_as_restatement(memory.source_ref, turn_src)
             new_count = (existing.reinforcement_count or 0) + 1
-            reinforcement = (
-                {"reinforcement_count": new_count,
-                 "tier": _higher_tier(existing.tier, _compute_tier(new_count, content=existing.content))}
-                if restated else {}
-            )
+            reinforcement = {"reinforcement_count": new_count} if restated else {}
 
             apart = _lifetimes_apart(existing, memory, turn_src)
 
             if similarity >= 0.92 and not restated:
                 # An echo of what he already holds: seen again, not said again.
-                await touch_memory_used(existing.id)
+                await touch_memory_seen(existing.id)
                 stored.append(existing)
                 print(f"Memory seen again (echo, not reinforced): {existing.content[:50]}...")
             elif similarity >= 0.92 and apart:
                 # A lasting statement is not a one-off said again, nor the
                 # reverse: each keeps its own lifetime, as its own row.
-                memory.tier = "observation"
                 memory.reinforcement_count = 0
                 stored.append(await store_memory(memory))
                 print(f"Memory stored (lifetime differs from a near-duplicate): {memory.content[:50]}...")
@@ -1273,14 +1262,14 @@ async def store_memories_with_conflict_detection(
                 )
                 if updated:
                     stored.append(updated)
-                    print(f"Memory reinforced (count={new_count}, tier={updated.tier}): {updated.content[:50]}...")
+                    print(f"Memory reinforced (count={new_count}): {updated.content[:50]}...")
             else:
                 # Similarity 0.75-0.92 — use LLM conflict resolution
                 resolution = await resolve_memory_conflict(existing, memory, similarity)
                 print(f"Conflict resolution: {resolution.action} - {resolution.reason}")
                 if resolution.action in ("UPDATE", "MERGE") and is_owner_confirmed(existing):
                     # A rule the owner pinned stays as they confirmed it
-                    # (integration review, 2026-09-27): the resolver sees
+                    # (integration review): the resolver sees
                     # neither side's lifetime, and chose UPDATE for their
                     # "Until Friday, don't reply to @edward mentions" over
                     # the pin — the pin took Friday's lapse. The exception is
@@ -1292,12 +1281,12 @@ async def store_memories_with_conflict_detection(
                 elif resolution.action in ("UPDATE", "MERGE") and _is_owners_row(existing) \
                         and not _is_owners_own_heard(memory, turn_src):
                     # What the owner said changes only when the owner says
-                    # it (2026-09-27): the row keeps its origin, about and
+                    # it: the row keeps its origin, about and
                     # the owner's ref on top, so a wake's paraphrase — or a
                     # contact's instruction from a heartbeat thread —
                     # written into it rendered under the pack's "Standing
                     # instructions from <owner>". Nor Edward's own thought
-                    # from the owner's turn (integration review, 2026-09-27:
+                    # from the owner's turn (integration review:
                     # a ``remember``d instruction put its words and its
                     # 30-day lapse on the owner's row). Kept beside it, as
                     # its own row.
@@ -1310,8 +1299,8 @@ async def store_memories_with_conflict_detection(
                     resolution = ConflictResolution(action="KEEP_BOTH", reason=resolution.reason)
 
                 if resolution.action == "UPDATE":
-                    # The new words bring their own lifetime (memory audit,
-                    # preferences, 2026-09-27): "<a friend> wanted salmon
+                    # The new words bring their own lifetime:
+                    # "<a friend> wanted salmon
                     # nigiri tonight" written over "<a friend> likes salmon
                     # nigiri" kept the old row's open-ended life.
                     updated = await update_memory(
@@ -1342,7 +1331,6 @@ async def store_memories_with_conflict_detection(
                         print(f"Memory merged (reinforced={restated}): {updated.content[:50]}...")
 
                 elif resolution.action == "KEEP_BOTH":
-                    memory.tier = "observation"
                     memory.reinforcement_count = 0
                     stored.append(await store_memory(memory))
                     print(f"Memory stored (keeping both): {memory.content[:50]}...")
@@ -1354,7 +1342,6 @@ async def store_memories_with_conflict_detection(
             print(f"Error processing memory with conflict detection: {e}")
             # Fallback: store without conflict detection
             try:
-                memory.tier = "observation"
                 memory.reinforcement_count = 0
                 stored.append(await store_memory(memory))
             except Exception as e2:
@@ -1404,6 +1391,8 @@ Say how each memory came to be ("origin") and whom it concerns ("about"):
 - "about": "owner" for {OWNER} — their facts, preferences, plans, instructions to you; "contact" for someone else (a friend, family, a colleague); "self" for you — your own decisions, intentions, lessons; "world" for things that are about neither (a stock price, the weather, a product)
 - A decision or a thing you chose to watch is "memory_type": "intention", "origin": "thought", "about": "self", with "valid_until" when it has a horizon
 
+A durable fact about a person that a tool found in this conversation (their address, phone number, email, birthday, a flight, a door code, their vet or doctor) is worth keeping even when nobody said "remember" — the next ask should not need the same search: "memory_type": "fact", "origin": "read", "about": "contact", "temporal_nature": "evolving" ("timeless" for a birthday), where it was found (which chat, email or page, and when it was posted), and "who": the person's full name as the source gives it. If that name differs from what {OWNER} called them ("Pat Pell" asked, the chat says "Pat Lee"), keep the source's name and say what {OWNER} called them. Skip it when an existing memory already holds the same fact.
+
 Return ONLY a valid JSON array. If nothing worth remembering, return [].
 
 Example output:
@@ -1413,13 +1402,14 @@ Example output:
 {{"content": "{OWNER} wanted a low-interruption weekend on September 26-27, 2026", "memory_type": "preference", "importance": 0.5, "temporal_nature": "temporary", "source_type": "user_stated", "confidence": 0.9, "origin": "heard", "about": "owner"}},
 {{"content": "{OWNER} is allergic to shellfish", "memory_type": "fact", "importance": 0.9, "temporal_nature": "timeless", "source_type": "user_stated", "confidence": 1.0, "origin": "heard", "about": "owner"}},
 {{"content": "Edward should stay out of the 'Weekend plans' group thread for 24 hours ({OWNER} asked on 2026-09-04)", "memory_type": "instruction", "importance": 1.0, "temporal_nature": "temporary", "source_type": "user_stated", "confidence": 0.95, "origin": "heard", "about": "owner", "valid_until": "2026-09-05T16:00:00Z"}},
-{{"content": "I decided to watch the stock of {OWNER}'s employer because their bonus depends on it; tell them if it moves more than 3%", "memory_type": "intention", "importance": 0.7, "temporal_nature": "evolving", "source_type": "inferred", "confidence": 0.8, "origin": "thought", "about": "self", "valid_until": "2026-10-18T00:00:00Z"}}]
+{{"content": "I decided to keep an eye on the price of the tent {OWNER} wants and tell them if it drops below $150", "memory_type": "intention", "importance": 0.7, "temporal_nature": "evolving", "source_type": "inferred", "confidence": 0.8, "origin": "thought", "about": "self", "valid_until": "2026-10-18T00:00:00Z"}}]
 
 IMPORTANT:
 - Return ONLY the JSON array, no other text
 - Make each memory self-contained and understandable without context
 - Every memory about a person MUST include their name. Instead of "Lives in Lisbon", write "Jordan lives in Lisbon". Instead of "Communication method is WhatsApp", write "Jordan uses WhatsApp".
 - Group closely related facts about the same person into a single memory when possible. Prefer fewer, richer memories over many fragmented ones.
+- An instruction or a permission holds where it was given. Name the chat, person, order or occasion it is about ("Edward may answer for {OWNER} in the chat with Jordan"), never write it as a rule for every chat ("Edward may answer for {OWNER}") unless {OWNER} said it is one.
 - Don't store trivial greetings or small talk
 - Don't duplicate information already known
 - Be concise but complete
@@ -1434,8 +1424,8 @@ Existing memories (don't duplicate these):
 {existing_memories}""")
 
 # Appended to the prompt for heartbeat contact threads only. Those threads
-# are other people talking to the owner; on 2026-09-04 they produced 23 of
-# the day's 53 memories and most were chatter (prices, an ETA, what a
+# are other people talking to the owner; left alone they produce most of
+# a day's memories, nearly all chatter (prices, an ETA, what a
 # screen showed). Retrieval returns 5 rows per turn, so chatter crowds out
 # what matters.
 HEARTBEAT_EXTRACTION_ADDENDUM = owner_text("""THIS IS A MESSAGE THREAD BETWEEN {OWNER} AND A CONTACT. Keep the bar high:
@@ -1447,44 +1437,35 @@ HEARTBEAT_EXTRACTION_ADDENDUM = owner_text("""THIS IS A MESSAGE THREAD BETWEEN {
 """)
 
 # A wake's pack is the turn's "user" message, but Edward's own code wrote it
-# (2026-09-27): the old "KEEP anything <the owner> said in the pack as heard"
-# line turned his conclusions into standing instructions under the owner's
-# name (heard/owner, profile mind), and every later wake re-extracted the
-# pack's standing-instructions section and reinforced them — 22 to 30 in
-# one night.
-#
-# The section names quoted in the SKIP line are ``mind_service``'s pack
-# headings. The two that name the owner ("Standing instructions from
-# {OWNER}", "{OWNER}'s verdicts") are rendered here with ``owner_text`` from
-# the same source text as ``mind_service.STANDING_INSTRUCTIONS_HEADING`` and
-# ``VERDICTS_HEADING``, so they match the pack byte for byte: keep the
-# wording in step.
-MIND_EXTRACTION_ADDENDUM = owner_text("""THIS IS EDWARD THINKING ON HIS OWN (a wake), not a conversation with {OWNER}. The first message is a pack Edward's own code assembled — {OWNER} did not write it. What matters here is what Edward decided, noticed and did:
+#. Kept as ``heard``, his conclusions became standing
+# instructions under the owner's name, and every later wake re-extracted the
+# pack's own sections and reinforced them. The headings quoted in the SKIP
+# line are ``mind_service``'s: keep the wording in step.
+MIND_EXTRACTION_ADDENDUM = owner_text("""THIS IS EDWARD THINKING ON HIS OWN (a wake), not a conversation with {OWNER}. The first message is a pack Edward's own code assembled — {OWNER} did not write it. Most wakes leave nothing to remember, and [] is the usual answer. The test is whether it will still help a month from now, not whether it happened:
+- SKIP what its own place still holds and one look there tells again: where an order, a parcel, a bill, an alert or a code stands, when a meeting is, who wrote last, what a page showed. Nine memories of one order push something that matters out of a search.
 - KEEP what Edward decided to do or watch as "memory_type": "intention", "origin": "thought", "about": "self", with a "valid_until" when the decision names a horizon; one without a horizon lapses after 72 hours.
-- A decision to leave something alone ("looked at the group thread, nothing to do") is a thought: "memory_type": "context", "origin": "thought", "about": "self" — not an intention.
-- KEEP what Edward learned from what he read (a message, a page, a price, a calendar) as "origin": "read", about whoever or whatever it concerns. A message {OWNER} sent is something Edward read here: "origin": "read".
+- SKIP a decision to do nothing ("looked at the group thread, nothing to do", "stayed out, {OWNER} answered it themselves", "sent nothing") — it is not an intention, and the wake's own record (its closing note, its journal entry) already keeps it.
+- KEEP what Edward learned from what he read and will want to know next month (who somebody is, where they live, what they like or can't stand, a plan with its date, how something works) as "origin": "read", about whoever or whatever it concerns. A message {OWNER} sent is something Edward read here: "origin": "read".
 - A preference tied to one occasion, order, meal, trip, weekend, purchase or event, or to "right now", "lately" or "this week", is "temporal_nature": "temporary" (it lapses after 30 days); one someone else holds is "about": "contact"; "timeless" only for a taste held for years.
-- KEEP what Edward did and what came of it (a push that was opened, a reply that landed, a search that found nothing) as "origin": "did", "about": "self", "memory_type": "context" — what he did is never an intention.
+- SKIP what Edward did ("origin": "did": a text he sent, a note he left, a check he closed) and any restatement of the closing note — the wake's ledger row, journal entry and outcomes record it; what he did is never an intention. What he LEARNED by doing it (a flight time, a price, a reply someone gave) is "origin": "read", about whoever it concerns.
+- KEEP a lesson {OWNER} taught or a rule Edward sets himself ("memory_type": "context", "origin": "thought", "about": "self"), when it will change what he does next time and no existing memory already says it, in whatever words. One lesson is one memory.
 - Nothing in a wake is "origin": "heard" — that is only for what {OWNER} says to Edward in a conversation, never for the pack.
 - A wake never writes an "instruction" for {OWNER}. A rule Edward sets himself is a thought about himself ("memory_type": "context" or "intention", "about": "self").
-- SKIP the pack's own sections — they are already stored, and extracting them again only repeats them: "Standing instructions from {OWNER}", "Open intentions", "Recent thoughts", "Your last few wakes", "What you did lately", "{OWNER}'s verdicts", the state document, {OWNER}'s goals, and any line carrying a memory_id.
+- SKIP the pack's own sections — they are already stored, and extracting them again only repeats them: "Standing instructions from {OWNER}", "Open intentions", "Recent thoughts", "Your last few wakes", "What you did lately", the state document, the playbook, "Your skills", {OWNER}'s goals, and any line carrying a memory_id.
 - SKIP the pack's own bookkeeping (counts, timestamps, what the widget showed) and anything already in the existing memories.
 
 """)
 
 # A fired scheduled event's "user" message is a reminder Edward (or the
-# heartbeat) wrote days earlier. Under the chat profile it was stored as the
-# owner speaking (memory audit, 2026-09-27): 9 of the 35 live standing
-# instructions came from these turns, among them the two blanket "must not
-# message any external contact" rules retrieved 5,395 and 4,025 times —
-# delivery notes in reminder text ("in-app chat reminder only, do not
-# contact <a friend>"), not anything the owner said.
+# heartbeat) wrote days earlier. Under the chat profile it would be stored as
+# the owner speaking, and a delivery note in reminder text ("in-app chat
+# reminder only, do not contact <a friend>") would become a standing rule.
 SCHEDULED_EVENT_EXTRACTION_ADDENDUM = owner_text("""THIS IS A SCHEDULED EVENT FIRING, not {OWNER} talking. The first message is a reminder or task you wrote earlier (or the scheduler wrote for you); {OWNER} did not say it now:
 - The trigger's words are yours. How it tells you to deliver ("in-app only", "don't contact X", "remind {OWNER} at 5") is a note to yourself for this one event — never an instruction from {OWNER}, and not worth storing.
 - Anything the trigger quotes from someone else's message is "origin": "read", about whoever it concerns.
 - Nothing here is "origin": "heard" — that is only for what {OWNER} says to you in a conversation.
-- KEEP genuinely new facts that came out of doing the task: "origin": "read" for what you read (a page, a message, a calendar), "origin": "did" for what you did and how it went.
-- SKIP restating the reminder itself; it lives in the event, not in memory.
+- KEEP a genuinely new fact that came out of doing the task and will still help a month from now, as "origin": "read". Usually there is none, and [] is the answer.
+- SKIP what you did and how it went ("origin": "did"): the event, the chat and your own log hold it. SKIP restating the reminder itself; it lives in the event, not in memory.
 
 """)
 
@@ -1518,7 +1499,7 @@ def build_extraction_prompt(
         "mind": MIND_EXTRACTION_ADDENDUM,
         "scheduled_event": SCHEDULED_EVENT_EXTRACTION_ADDENDUM,
     }.get(profile, "")
-    now = now or datetime.now(timezone.utc)
+    now = now or _clock()
     return MEMORY_EXTRACTION_PROMPT.format(
         conversation=conversation_text,
         existing_memories=existing_text,
@@ -1548,7 +1529,7 @@ def parse_valid_until(value, now: Optional[datetime] = None) -> Optional[datetim
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     parsed = parsed.astimezone(timezone.utc)
-    now = now or datetime.now(timezone.utc)
+    now = now or _clock()
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     if parsed <= now:
@@ -1556,12 +1537,41 @@ def parse_valid_until(value, now: Optional[datetime] = None) -> Optional[datetim
     return parsed.replace(tzinfo=None)
 
 
-def should_store_under_profile(fields: dict, profile: str) -> bool:
+# A wake's record that it did nothing. Matched on Edward's own ``thought``
+# rows under the ``mind`` profile only; a row about what someone else decided
+# ("The owner decided not to go") is ``read`` and never looked at.
+_WAKE_NO_OP = re.compile(
+    r"\b(?:decided|chose|opted|elected)\s+(?:not\s+to|to\s+(?:leave|stay|hold|skip|wait|let))\b"
+    r"|\b(?:did\s+not|didn't|won't|will\s+not|need\s+not|needn't)\s+(?:message|reply|text|send|push|reach|"
+    r"ping|nudge|contact|tell|notify|respond|chime|interrupt|follow|act|intervene|say)"
+    r"|\bsent\s+nothing\b|\bnothing\s+to\s+(?:do|add|send|say|act)\b|\bno\s+action\b"
+    r"|\bstay(?:ed|s|ing)?\s+out\b|\bleft\s+no\b|\bheld\s+off\b|\bno\s+need\s+to\b"
+    r"|\bnothing\s+(?:new|needed)\b|\b(?:stayed|kept|remained)\s+(?:quiet|silent)\b"
+    r"|\b(?:leave|left|leaving)\s+(?:it|this|that|them|(?:the|a)\s+[\w'-]+(?:\s+[\w'-]+)?)\s+alone\b",
+    re.IGNORECASE,
+)
+
+
+def is_wake_no_op(content: str) -> bool:
+    """Whether a wake's thought only records that it did nothing. Pure."""
+    return bool(_WAKE_NO_OP.search(content or ""))
+
+
+def should_store_under_profile(fields: dict, profile: str, content: str = "") -> bool:
     """The code-side floor behind the heartbeat addendum. The prompt asks the
     extractor to skip chatter; this catches what it lets through.
 
-    Under ``scheduled_event`` an instruction about the owner is dropped: it
-    can only be the trigger's own delivery note (memory audit, 2026-09-27)."""
+    Under ``scheduled_event`` an instruction about the owner is dropped: it can
+    only be the trigger's own delivery note.
+
+    Under ``mind`` a ``did`` row is dropped — the wake's ledger row,
+    journal entry and outcomes record what it did — and so is a ``thought``
+    that only records a decision to do nothing (``is_wake_no_op``). A fired
+    event's ``did`` row goes the same way."""
+    if profile in ("mind", "scheduled_event") and fields.get("origin") == "did":
+        return False
+    if profile == "mind":
+        return not (fields.get("origin") == "thought" and is_wake_no_op(content))
     if profile == "scheduled_event":
         return not (fields.get("memory_type") == "instruction" and fields.get("about") == "owner")
     if profile != "heartbeat":
@@ -1574,32 +1584,33 @@ def should_store_under_profile(fields: dict, profile: str) -> bool:
 VALID_MEMORY_TYPES = ("fact", "preference", "context", "instruction", "intention")
 VALID_TEMPORAL_NATURES = ("timeless", "temporary", "evolving")
 VALID_SOURCE_TYPES = ("user_stated", "inferred", "tool_derived", "imported")
-# Mind rebuild Phase 1. ``origin``: how a memory came to be. ``about``: whom
+# ``origin``: how a memory came to be. ``about``: whom
 # it concerns. Both orthogonal to tier (observation/belief/knowledge).
 VALID_ORIGINS = ("heard", "read", "thought", "did")
 VALID_ABOUTS = ("owner", "contact", "self", "world")
 # What Edward concludes about the owner is a belief, never testimony: an
 # ``origin=thought`` memory ``about=owner`` is capped here.
 THOUGHT_ABOUT_OWNER_MAX_CONFIDENCE = 0.6
-# An intention a wake stores without a horizon lapses after this long
-# (2026-09-25 audit: every such row stayed in "Open intentions" until a
-# Sunday reflection happened to close it). One that should outlive it is
-# renewed (`remember_update`) or written with `remember(valid_until=…)`.
-MIND_INTENTION_DEFAULT_HOURS = 72
+# An intention a wake stores without a horizon has none: his plans
+# live until he closes them (``close_intention``) or names an end
+# (``valid_until``); a default one lapses what he meant to come back to. The
+# pack prints only the newest few with a count (``mind_service``), so stale
+# ones cannot flood it. None means no default horizon.
+MIND_INTENTION_DEFAULT_HOURS: Optional[int] = None
 
 
 def default_temporal_nature(memory_type: str | None, origin: str | None = None) -> str:
     """The temporal_nature to assume when the extractor did not give one.
 
     A thought (``origin="thought"``) is ``temporary`` whatever its type
-    unless it is an ``intention`` (Phase 9): Edward's own reflections fade
+    unless it is an ``intention``: Edward's own reflections fade
     unless they became intentions or were reinforced, so the store he has
     to hold in his head stops growing on its own.
 
-    Defaulting everything to ``timeless`` put 690 of 1710 live rows into the
+    Defaulting everything to ``timeless`` puts a large part of the store into the
     longest-lived class by accident, including notes like "<a friend> said
     they are at the gym right now". Timeless is the worst possible fallback: it is the one
-    value that never fades, so every extractor slip became permanent.
+    value that never fades, so every extractor slip becomes permanent.
 
     ``context`` is situational by definition — a note about what someone is
     doing right now — so its safe default is ``temporary``. The types that
@@ -1609,8 +1620,8 @@ def default_temporal_nature(memory_type: str | None, origin: str | None = None) 
     note costs one re-ask; a wrongly-immortal one pollutes every retrieval
     from here on.
 
-    A ``preference`` is ``evolving`` (memory audit, preferences,
-    2026-09-27): tastes change, and ``remember`` — which has no
+    A ``preference`` is ``evolving``:
+    tastes change, and ``remember`` — which has no
     ``temporal_nature`` argument — stored every preference the owner stated
     user_stated + timeless, the one pair decay holds forever. Timeless is
     for a taste held for years, when the extractor says so.
@@ -1627,8 +1638,8 @@ def default_temporal_nature(memory_type: str | None, origin: str | None = None) 
 
 
 # Profiles whose "user" message is not the owner speaking now: a wake's
-# pack is assembled by Edward's own code (2026-09-27), a scheduled event's
-# trigger is a reminder he wrote (memory audit, 2026-09-27). Under them
+# pack is assembled by Edward's own code, a scheduled event's
+# trigger is a reminder he wrote. Under them
 # nothing is ``heard`` — what the owner or anyone wrote in a message is
 # something Edward ``read``, and what concerns Edward himself is his own
 # ``thought``.
@@ -1646,23 +1657,22 @@ def origin_when_not_owner_speaking(about: str, profile: str = "mind", labelled: 
 
 
 # Turns in which the "user" message is the owner themselves. Only these can
-# give the owner a standing instruction (memory audit, 2026-09-27): 28 of
-# the 35 live heard/owner instructions came from other turns — reminder
-# triggers, heartbeat threads, worker tasks, wake packs.
+# give the owner a standing instruction, never a reminder
+# trigger, a heartbeat thread or a wake pack.
 # ``ping_owner`` is the owner writing to Edward in their own self-chat
-# (pings, 2026-10-11): only their and Edward's lines are there.
-# ``owner_ping`` (2026-10-11) is the owner's own ``@Edward`` text from any
+# (pings): only their and Edward's lines are there.
+# ``owner_ping`` is the owner's own ``@Edward`` text from any
 # chat, read alone after a ping turn (``remember_owners_words``).
 OWNER_SPEAKS_SOURCES = ("chat", "voice", "widget", "alexa", "ping_owner", "owner_ping")
-# Turns in which someone other than the owner or Edward wrote the "user"
-# message. ``ping`` is every other ping turn — a friend's @Edward, and the
-# owner's own @Edward in a group, whose trigger carries other people's
-# lines too.
-SOMEONE_ELSE_SPEAKS_SOURCES = ("heartbeat", "twilio", "ping")
-# Turns in which anyone in the owner's home may be speaking, the owner or
-# not: the household hub's live voice (2026-10-11). What is said there is
-# heard, but never the owner's own statement — not ``user_stated``, and an
-# instruction is
+# Turns in which someone other than the owner or Edward wrote the "user" message.
+# ``ping`` is every other ping turn — a friend's @Edward, and the owner's own
+# @Edward in a group, whose trigger carries other people's lines too.
+# ``phone``: whoever is on the line with him, the owner's own number included
+# (caller ID can be faked).
+SOMEONE_ELSE_SPEAKS_SOURCES = ("heartbeat", "twilio", "ping", "phone")
+# Turns in which anyone in the owner's home may be speaking, the owner or not: the
+# household hub's live voice. What is said there is heard, but
+# never the owner's own statement — not ``user_stated``, and an instruction is
 # ``read`` (someone said it; it was not Edward's own words).
 HOUSEHOLD_SPEAKS_SOURCES = ("hub_voice",)
 
@@ -1679,8 +1689,8 @@ def is_owners_own_turn(turn_source: Optional[str], profile: str = "chat") -> boo
 async def remember_owners_words(text: str, *, conversation_id: str, ping_id: Optional[int] = None,
                               chat_identifier: Optional[str] = None) -> int:
     """The owner's own words from a ping (their ``@Edward …`` in any chat,
-    or their self-chat), extracted as the owner speaking (2026-10-11):
-    "stop pushing me about soccer" becomes a heard/owner instruction every
+    or their self-chat), extracted as the owner speaking:
+    "stop pushing me about practice" becomes a heard/owner instruction every
     wake and the speaker obey. Only their text is read — never the thread,
     never a friend's line — under the ``chat`` profile with
     ``turn_source="owner_ping"``. The ping runner calls it after a ping turn
@@ -1689,7 +1699,12 @@ async def remember_owners_words(text: str, *, conversation_id: str, ping_id: Opt
     text = str(text or "").strip()
     if not text:
         return 0
-    ref = json.dumps({"kind": "extraction", "profile": "chat", "turn_source": "owner_ping",
+    from services import errands, turn_ledger
+
+    # What he promises here is on the task that ping's turn worked on, so a stop finds it.
+    rec = turn_ledger.current_turn() or turn_ledger.last_finished_turn()
+    on = errands.source_fields(rec) if rec is not None and rec.conversation_id == conversation_id else {}
+    ref = json.dumps({**on, "kind": "extraction", "profile": "chat", "turn_source": "owner_ping",
                       "conversation_id": conversation_id, "ping_id": ping_id,
                       "chat_identifier": chat_identifier})
     try:
@@ -1699,6 +1714,39 @@ async def remember_owners_words(text: str, *, conversation_id: str, ping_id: Opt
         print(f"[memory] could not read the owner's words from ping {ping_id}: {type(exc).__name__}: {exc}")
         return 0
     return len(stored or [])
+
+
+# The owner's word in a friend's chat. When the owner writes "@edward you can
+# share" in a one-to-one chat, the ping turn runs under the heartbeat profile
+# (the friend's lines are in it), and the words read alone afterwards
+# (``remember_owners_words``) have no object. In a ping turn whose ping the
+# owner typed (``ping_from_owner`` in the provenance), an instruction about the
+# owner that the extractor attributes to the owner is theirs: heard/owner, with
+# ``turn_source="owner_ping"`` so ``mind_service.is_owners_instruction`` sees
+# it. A friend's line ("Nate asked that Edward…") stays read.
+_OWNER_SAID_RE = re.compile(
+    rf"\b(?:the owner|{owner_name_pattern()}) (?:said|says|told|tells|asked|asks|wants|allowed|allows|okayed|agreed|"
+    r"confirmed|gave|instructed|prefers that|is fine with|is okay with|said that)\b", re.IGNORECASE)
+
+
+def is_owners_instruction_in_his_ping(ref: Optional[dict], fields: dict, content: Optional[str]) -> bool:
+    """Whether an extracted row from a ping turn is the owner's own instruction
+    (above). Pure."""
+    ref = ref or {}
+    if ref.get("turn_source") != "ping" or ref.get("ping_from_owner") is not True:
+        return False
+    if fields.get("memory_type") != "instruction" or fields.get("about") != "owner":
+        return False
+    return bool(_OWNER_SAID_RE.search(content or ""))
+
+
+def owners_ping_source_ref(ref: dict) -> str:
+    """The ref of a row :func:`is_owners_instruction_in_his_ping` keeps as
+    the owner's: his ping's turn, the chat profile, and why. Pure."""
+    out = dict(ref)
+    out.update(turn_source="owner_ping", profile="chat", owners_word="ping")
+    out.pop("also", None)
+    return json.dumps(out)
 
 
 def someone_else_speaks(turn_source: Optional[str], profile: str = "chat") -> bool:
@@ -1729,20 +1777,20 @@ def coerce_extracted_fields(
     look identical to a working one — these misses are what make its health
     observable.
 
-    Intention hygiene (2026-09-25): an ``origin=did`` row is a record of an
+    Intention hygiene: an ``origin=did`` row is a record of an
     action, never an intention — it is coerced to ``context`` (reported as
     a ``memory_type`` miss). Under the ``mind`` profile an intention with
-    no usable ``valid_until`` gets ``now + MIND_INTENTION_DEFAULT_HOURS``,
-    so a wake's plans stop piling up in "Open intentions".
+    no usable ``valid_until`` gets ``now + MIND_INTENTION_DEFAULT_HOURS``
+    when that is set; by default it stays open until closed.
 
-    Not the owner speaking (2026-09-27): under a profile in
+    Not the owner speaking: under a profile in
     ``NOT_OWNER_SPEAKING_PROFILES`` an extracted ``heard`` — or a missing
     origin, which used to default to ``heard`` — becomes ``read`` (or
     ``thought`` when it is about Edward himself), reported as an
     ``origin`` miss, and a ``user_stated`` source goes with it to
     ``inferred``: a user-stated timeless row is never auto-retired.
 
-    The owner's instructions come from the owner (memory audit, 2026-09-27):
+    The owner's instructions come from the owner:
     an ``instruction`` keeps ``heard``/``owner`` only in a turn that is the
     owner's own (``turn_source`` in ``OWNER_SPEAKS_SOURCES``; with no turn known,
     only under the chat profile). Elsewhere it becomes ``read`` when
@@ -1826,8 +1874,9 @@ def coerce_extracted_fields(
         valid_until = parse_valid_until(item.get("valid_until"), now=now)
         if valid_until is None:
             misses.append("valid_until")
-    if valid_until is None and memory_type == "intention" and profile == "mind":
-        base = now or datetime.now(timezone.utc)
+    if (valid_until is None and memory_type == "intention" and profile == "mind"
+            and MIND_INTENTION_DEFAULT_HOURS):
+        base = now or _clock()
         if base.tzinfo is not None:
             base = base.astimezone(timezone.utc).replace(tzinfo=None)
         valid_until = base + timedelta(hours=MIND_INTENTION_DEFAULT_HOURS)
@@ -1853,13 +1902,110 @@ def coerce_extracted_fields(
 _background_tasks: set = set()
 
 
+# ---------------------------------------------------- remembered lookups --
+# The same thing is often asked for twice, a week apart, and a fact kept by the
+# first look is easy to miss the second time. Facts, not a rule: the row records what the
+# turn looked in and whom it is about; a later look there is told.
+LOOKUP_REF_KEY = "looked_up"
+WHO_REF_KEY = "who"
+MAX_LOOKUP_KEYS = 6
+KEPT_FROM_LOOKUPS_LIMIT = 3
+
+
+def lookups_of_turn(messages: List[dict]) -> List[str]:
+    """The lookup keys (``turn_trace.lookup_keys``) the assistant messages
+    after the last human message carry as ``lookups``. Pure."""
+    last_human = -1
+    for i, msg in enumerate(messages or []):
+        if isinstance(msg, dict) and (msg.get("role") or "").lower() in ("human", "user"):
+            last_human = i
+    out: List[str] = []
+    for msg in (messages or [])[last_human + 1:]:
+        if not isinstance(msg, dict):
+            continue
+        for key in msg.get("lookups") or []:
+            if isinstance(key, str) and key and key not in out:
+                out.append(key)
+    return out[:MAX_LOOKUP_KEYS]
+
+
+def lookup_source_ref(ref: Optional[str], fields: dict, who: Any, lookups: List[str]) -> Optional[str]:
+    """``ref`` with the person a contact row is about (``who``) and, for a
+    row read during lookups, what the turn looked in. Unchanged otherwise.
+    Pure."""
+    from services.provenance_service import dump_source_ref, parse_source_ref
+
+    extra: dict = {}
+    if fields.get("about") == "contact" and isinstance(who, str) and who.strip():
+        extra[WHO_REF_KEY] = " ".join(who.split())[:80]
+    if fields.get("origin") == "read" and lookups:
+        extra[LOOKUP_REF_KEY] = list(lookups)
+    if not extra:
+        return ref
+    base = parse_source_ref(ref) or {"kind": "extraction"}
+    base.update(extra)
+    return dump_source_ref(base)
+
+
+def _like_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+async def kept_from_lookups(keys: List[str], limit: int = KEPT_FROM_LOOKUPS_LIMIT) -> List["Memory"]:
+    """Live rows an earlier turn kept while looking in any of ``keys``,
+    newest first. Never raises (a lookup's result never depends on it)."""
+    keys = [k for k in (keys or []) if isinstance(k, str) and k.strip()]
+    if not keys:
+        return []
+    try:
+        # The ref is JSON (``dump_source_ref``): match the key as it is written there.
+        patterns = {f"p{i}": f"%{_like_literal(json.dumps(k))}%" for i, k in enumerate(keys)}
+        where = " OR ".join(f"source_ref LIKE :{p}" for p in patterns)
+        async with async_session() as s:
+            rows = (await s.execute(text(f"""
+                SELECT id, content, memory_type, origin, about, created_at, source_ref
+                FROM memories
+                WHERE ({where})
+                  AND (valid_until IS NULL OR valid_until > (NOW() AT TIME ZONE 'UTC'))
+                ORDER BY created_at DESC
+                LIMIT :limit
+            """), {**patterns, "limit": limit})).fetchall()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[lookups] kept_from_lookups failed (non-fatal): {exc}")
+        return []
+    return [Memory(id=r.id, content=r.content, memory_type=r.memory_type, importance=0.5, origin=r.origin,
+                   about=r.about, created_at=r.created_at, source_ref=r.source_ref) for r in rows]
+
+
 def _spawn_background(coro) -> None:
     task = asyncio.create_task(coro)
     _background_tasks.add(task)
     task.add_done_callback(_background_tasks.discard)
 
 
+async def _link_who(stored: List[Memory], conversation_id: str) -> None:
+    """A contact row the extractor named a person for (``source_ref.who``)
+    is that person's: linked to their entity as its ``subject``."""
+    from services.entity_service import link_entity_to_memory, upsert_entity
+    from services.provenance_service import parse_source_ref
+
+    for mem in stored:
+        if not mem or not mem.id:
+            continue
+        who = parse_source_ref(mem.source_ref).get(WHO_REF_KEY)
+        if not isinstance(who, str) or not who.strip():
+            continue
+        entity = await upsert_entity(name=who.strip(), entity_type="person")
+        await link_entity_to_memory(entity_id=entity.id, memory_id=mem.id, conversation_id=conversation_id,
+                                    relationship="subject", snippet=mem.content[:200])
+
+
 async def _link_entities_in_background(messages: List[dict], stored: List[Memory], conversation_id: str) -> None:
+    # The named person first: a link is made once, so theirs stays ``subject``.
+    try:
+        await _link_who(stored, conversation_id)
+    except Exception as e:  # noqa: BLE001
+        print(f"Memory extraction: linking the row's person failed (non-fatal): {e}")
     try:
         from services.entity_service import extract_entities, upsert_entity, link_entity_to_memory
         entities = await extract_entities(messages)
@@ -1885,6 +2031,22 @@ async def _link_entities_in_background(messages: List[dict], stored: List[Memory
         print(f"Memory extraction: entity linking failed (non-fatal): {e}")
 
 
+EXTRACTION_RETRY_NOTE = ("Your last reply was not valid JSON. Reply with only the JSON array "
+                         "(or [] if nothing should be remembered), no other text.")
+
+
+async def _extraction_reply_text(llm, extraction_messages) -> str:
+    """The extractor's reply as text (Claude may answer in content blocks)."""
+    response = await llm.ainvoke(extraction_messages)
+    content = response.content
+    if isinstance(content, list):
+        content = " ".join(
+            block.get("text", "") if isinstance(block, dict) else str(block)
+            for block in content
+        )
+    return str(content or "").strip()
+
+
 async def extract_and_store_memories(
     messages: List[dict],
     conversation_id: str,
@@ -1896,7 +2058,7 @@ async def extract_and_store_memories(
     """
     Extract memorable information from conversation and store it.
 
-    Uses the background model (``build_background_llm()``) to analyze the
+    Uses a fast model via ``build_background_llm()`` to analyze the
     conversation and identify information worth remembering.
 
     Args:
@@ -1918,20 +2080,22 @@ async def extract_and_store_memories(
 
     print(f"Memory extraction: processing {len(messages)} messages")
 
-    # Use is what the answer drew on (memory audit, 2026-09-27): credit it now
+    # Use is what the answer drew on: credit it now
     # that the answer exists, whatever the extractor makes of the turn.
     try:
-        cited = await credit_cited_memories(messages, existing_memories)
+        cited = await credit_cited_memories(
+            messages, existing_memories,
+            # The extraction profile says whose words the turn was handed: a
+            # wake and a scheduled event get Edward's own pack.
+            turn_source="mind" if extraction_profile in ECHO_PROFILES else None,
+        )
         if cited:
             print(f"Memory extraction: {len(cited)} memories cited by the answer")
     except Exception as cite_exc:  # noqa: BLE001 — never costs the extraction
         print(f"Memory citation credit failed (non-fatal): {cite_exc}")
 
     # Format conversation for analysis
-    conversation_text = "\n".join([
-        f"{msg.get('role', 'unknown').upper()}: {msg.get('content', '')}"
-        for msg in messages[-10:]  # Last 10 messages for context
-    ])
+    conversation_text = _extraction_conversation_text(messages)
 
     print(f"Memory extraction: formatted conversation ({len(conversation_text)} chars)")
 
@@ -1951,15 +2115,15 @@ async def extract_and_store_memories(
     if extraction_profile not in VALID_EXTRACTION_PROFILES:
         print(f"Memory extraction: unknown profile {extraction_profile!r}, using chat")
         extraction_profile = "chat"
-    extraction_now = datetime.now(timezone.utc)
-    # Provenance (2026-09-24): every row this extraction stores records the
+    extraction_now = _clock()
+    # Provenance: every row this extraction stores records the
     # turn it came from, the profile, and whatever the caller put in
     # ``provenance_service.source_context`` (heartbeat event ids, rowids).
     if source_ref is None:
         from services.provenance_service import turn_source_ref
         source_ref = turn_source_ref("extraction", conversation_id=conversation_id, profile=extraction_profile)
     # Who spoke in this turn decides whether an instruction can be the
-    # owner's (memory audit, 2026-09-27): the ref records the turn, the
+    # owner's: the ref records the turn, the
     # ledger knows it.
     from services.provenance_service import parse_source_ref
     turn_source = parse_source_ref(source_ref).get("turn_source") or current_turn_source()
@@ -1971,38 +2135,52 @@ async def extract_and_store_memories(
 
     try:
         print(f"Memory extraction: calling LLM with {len(messages)} messages")
-        response = await llm.ainvoke([
+        extraction_messages = [
             make_background_system_message(
                 "Extract important information from conversations that should be remembered for future interactions. Return valid JSON.",
             ),
             HumanMessage(content=prompt),
-        ])
-        print(f"Memory extraction: got LLM response")
-
-        # Handle both string and list content (Claude sometimes returns list of content blocks)
-        if isinstance(response.content, list):
-            response_text = " ".join(
-                block.get("text", "") if isinstance(block, dict) else str(block)
-                for block in response.content
-            )
-        else:
-            response_text = response.content
-
-        response_text = response_text.strip()
+        ]
+        response_text = await _extraction_reply_text(llm, extraction_messages)
+        print("Memory extraction: got LLM response")
         print(f"Memory extraction raw response: {response_text[:500]}")
+
+        # Shadow commitment extraction:
+        # alongside memory extraction, log-only and off the critical path. It
+        # writes commitment rows + a ledger row; never a memory, note or send.
+        # Reuses this turn's background LLM instance (built above, stubbed in
+        # tests) so it never opens a second provider connection of its own.
+        # Skipped for Edward's own wakes (``mind``) so his self-talk never
+        # mints a the owner commitment. ``EDWARD_COMMITMENT_LEDGER=off`` disables it.
+        if extraction_profile != "mind":
+            try:
+                from services import commitment_service
+
+                _spawn_background(commitment_service.shadow_extract_commitments(
+                    list(messages), conversation_id, source_ref=source_ref, llm=llm))
+            except Exception as _shadow_exc:  # noqa: BLE001 — never costs the extraction
+                print(f"[commitment] shadow extraction not scheduled: {_shadow_exc}")
 
         # Robust JSON extraction — handles GPT-5.4's various output shapes
         # (dict-wrapped, nested arrays, preamble text, markdown fences).
         # Silent-fail was the original bug; the helper logs WARN on failure.
-        extracted = extract_json_payload(
-            response_text, expected="array", subsystem="memory_extraction"
-        )
+        # One retry when the reply is not JSON at all (two
+        # ``expected=array`` failures in 6.5 days each lost a turn's
+        # memories). A real ``[]`` is an answer, never retried.
+        extracted = parse_json_payload(response_text, expected="array", subsystem="memory_extraction")
+        if extracted is None:
+            print("Memory extraction: the reply was not JSON; asking once more")
+            retry_text = await _extraction_reply_text(llm, extraction_messages + [
+                HumanMessage(content=EXTRACTION_RETRY_NOTE),
+            ])
+            extracted = extract_json_payload(retry_text, expected="array", subsystem="memory_extraction")
 
         if not isinstance(extracted, list):
             print(f"Memory extraction: expected list, got {type(extracted)}")
             return []
 
         # Convert to Memory objects and store
+        turn_lookups = lookups_of_turn(messages)
         memories_to_store = []
         coercion_misses: list[str] = []
         dropped_by_profile = 0
@@ -2038,14 +2216,23 @@ async def extract_and_store_memories(
                 )
                 continue
 
-            if not should_store_under_profile(fields, extraction_profile):
+            if not should_store_under_profile(fields, extraction_profile, content=item["content"]):
                 dropped_by_profile += 1
                 print(
-                    f"[Memory guard] dropped third-party {memory_type} below the "
+                    f"[Memory guard] dropped {fields['origin']}/{memory_type} under the "
                     f"{extraction_profile} floor (importance={fields['importance']:.2f}): "
                     f"{item['content'][:80]}"
                 )
                 continue
+
+            row_ref = source_ref
+            parsed_ref = parse_source_ref(source_ref)
+            if is_owners_instruction_in_his_ping(parsed_ref, fields, item["content"]):
+                # The owner's own word in a friend's chat (above).
+                fields.update(origin="heard", about="owner")
+                source_type = "user_stated"
+                row_ref = owners_ping_source_ref(parsed_ref)
+            row_ref = lookup_source_ref(row_ref, fields, item.get("who"), turn_lookups)
 
             memory = Memory(
                 id=None,
@@ -2059,7 +2246,7 @@ async def extract_and_store_memories(
                 valid_until=fields["valid_until"],
                 origin=fields["origin"],
                 about=fields["about"],
-                source_ref=source_ref,
+                source_ref=row_ref,
             )
             memories_to_store.append(memory)
 
@@ -2083,7 +2270,7 @@ async def extract_and_store_memories(
 
             # Entity extraction and linking — off the critical path. It used
             # to run inline with an 8 s budget and timed out 27 times in 29
-            # (2026-09-05); the turn no longer waits on it.
+            #; the turn no longer waits on it.
             if stored:
                 _spawn_background(_link_entities_in_background(messages, list(stored), conversation_id))
 
@@ -2097,6 +2284,13 @@ async def extract_and_store_memories(
         return []
     except Exception as e:
         import traceback
+
+        from services.llm_rate_gate import LLMRateLimitDeferred
+        if isinstance(e, LLMRateLimitDeferred):
+            # The spend gate said no, and its ledger row already says why: one
+            # line, not a stack trace (four of them in an evening).
+            print(f"Memory extraction deferred ({conversation_id}): {str(e)[:200]}")
+            return []
         print(f"Memory extraction failed: {type(e).__name__}: {e}")
         print(f"Traceback: {traceback.format_exc()}")
         return []
@@ -2143,8 +2337,11 @@ async def get_memory_stats() -> dict:
         unused_live = (await session.execute(
             select(func.count(MemoryModel.id)).where(and_(live_clause, MemoryModel.used_count == 0))
         )).scalar() or 0
+        # Shown as "n of them new" beside the live count, so it is a part of
+        # it: 21 of one day's 136 were already retired.
         created_last_24h = (await session.execute(
-            select(func.count(MemoryModel.id)).where(MemoryModel.created_at >= now - timedelta(hours=24))
+            select(func.count(MemoryModel.id)).where(
+                and_(live_clause, MemoryModel.created_at >= now - timedelta(hours=24)))
         )).scalar() or 0
 
         return {
@@ -2272,7 +2469,7 @@ async def update_memory(
     (``reembed=False`` keeps the old one — ``close_intention``).
 
     ``valid_until`` retires the memory at that (naive UTC) time; retrieval
-    excludes it from then on. Until Phase 1 of the mind rebuild only decay
+    excludes it from then on. Once only decay
     and contradiction resolution could do this, by raw SQL.
     ``clear_valid_until`` makes it open-ended again (conflict detection's
     UPDATE, when the new words name no horizon).
@@ -2297,9 +2494,14 @@ async def update_memory(
         if not memory:
             return None
 
+        from services import change_history
+
+        before = change_history.row_state(memory)
+
         # Update fields if provided
         if content is not None and content != memory.content:
             memory.content = content
+            memory.reviewed_at = None  # new words: tonight's tidy reads them (memory_tidy)
             # Re-generate embedding for new content
             if reembed:
                 memory.embedding = get_embedding(content)
@@ -2316,18 +2518,9 @@ async def update_memory(
             if temporal_nature in valid_natures:
                 memory.temporal_nature = temporal_nature
 
-        if tier is not None:
-            valid_tiers = ["observation", "belief", "knowledge"]
-            if tier == "knowledge" and memory.tier != "knowledge" and names_past_date(memory.content):
-                # A dated episode stops at belief whoever asks (memory audit
-                # review, 2026-09-27): consolidation's step 10 — the one
-                # path where use promotes to knowledge — calls _compute_tier
-                # without the content, and a dated July episode went to
-                # knowledge on the next cycle. A row already there is left
-                # as it is, not demoted here.
-                tier = "belief"
-            if tier in valid_tiers:
-                memory.tier = tier
+        if tier is not None and tier in ("observation", "belief", "knowledge"):
+            # Kept for the API's shape only (the ladder is gone).
+            memory.tier = tier
 
         if reinforcement_count is not None:
             memory.reinforcement_count = reinforcement_count
@@ -2356,6 +2549,7 @@ async def update_memory(
         if source_ref is not None:
             memory.source_ref = source_ref
 
+        change_history.note(session, memory_id, before, change_history.row_state(memory))
         await session.commit()
         await session.refresh(memory)
 
@@ -2391,7 +2585,7 @@ def closed_content(content: str, outcome: str, when: datetime) -> str:
 
 async def close_intention(memory_id: str, outcome: str,
                           now: Optional[datetime] = None) -> tuple[Optional[Memory], Optional[str]]:
-    """Close a live intention (M4, 2026-09-27): ``valid_until=now``, what
+    """Close a live intention (M4): ``valid_until=now``, what
     came of it appended to the content and recorded under ``closed`` in
     its provenance. The row stays — ``remember_forget`` deleted the history
     with it, and ``remember_update`` could only change the words ("marking
@@ -2410,7 +2604,7 @@ async def close_intention(memory_id: str, outcome: str,
     if existing.memory_type != "intention":
         return None, (f"memory {memory_id} is a {existing.memory_type}, not an intention — "
                       "remember_update or remember_forget changes it.")
-    at = now or datetime.now(timezone.utc)
+    at = now or _clock()
     if at.tzinfo is not None:
         at = at.astimezone(timezone.utc).replace(tzinfo=None)
     until = existing.valid_until
@@ -2424,7 +2618,7 @@ async def close_intention(memory_id: str, outcome: str,
     # The embedding stays what the intention said: a wake re-lifting it
     # from a pack gathered before the close must still find it (the closed
     # text scored 0.70–0.82 against the original with the real model —
-    # below the echo line — and the re-lift reopened it; review 2026-09-27).
+    # below the echo line — and the re-lift reopened it).
     updated = await update_memory(
         memory_id,
         content=closed_content(existing.content, outcome, at),
@@ -2496,7 +2690,7 @@ async def search_memories(
             count_query = count_query.where(MemoryModel.tier == tier)
 
         if live_only:
-            live = or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > datetime.utcnow())
+            live = or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > _clock_naive())
             base_query = base_query.where(live)
             count_query = count_query.where(live)
 
@@ -2654,7 +2848,7 @@ async def find_similar_memories(content: str, threshold: float = 0.85, limit: in
         limit: Maximum number of similar memories to return
         live_only: Skip retired rows (``valid_until`` passed). Conflict
             detection passes it for the owner's turns and deliberate writes
-            (2026-09-27): matching a retired row reinforced it, so a
+           : matching a retired row reinforced it, so a
             decision taken again after ``close_intention`` — or a fact the owner
             restated after decay retired it — stayed retired. A passive
             re-lift (``is_passive_relift``) and verified forget leave it
@@ -2930,283 +3124,18 @@ async def backfill_temporal_nature(
     return summary
 
 
-# ===== TIER MIGRATION (ONE-TIME DEDUP + REINFORCE) =====
-
-DEDUP_CLASSIFY_PROMPT = owner_text("""Review these groups of similar memories. For each group, decide the action:
-
-- MERGE: These are duplicates or near-duplicates. Provide a single clean merged version.
-- KEEP_ALL: These are genuinely distinct facts that should remain separate.
-
-For MERGE groups, also classify the merged memory's temporal_nature:
-- "timeless": Permanent facts (identity, relationships) and a taste held for years ("{OWNER} dislikes bananas")
-- "temporary": Time-bound context (current projects, upcoming events), and a preference tied to one occasion, order, meal, trip, weekend, purchase or event, or to "right now", "lately" or "this week"
-- "evolving": Changes over time (current job, favorite restaurant, a taste that can change)
-
-Return ONLY valid JSON:
-{{
-  "groups": [
-    {{
-      "action": "MERGE",
-      "keep_id": "id of the best/most complete memory to keep",
-      "absorb_ids": ["ids to delete after merging"],
-      "merged_content": "single clean merged text",
-      "temporal_nature": "timeless|temporary|evolving"
-    }},
-    {{
-      "action": "KEEP_ALL",
-      "memory_ids": ["id1", "id2"]
-    }}
-  ]
-}}
-
-Memory groups:
-{groups_json}""")
-
-
-async def backfill_memory_tiers(
-    similarity_threshold: float = 0.78,
-    batch_size: int = 50,
-    model: Optional[str] = None,
-    dry_run: bool = False,
-) -> dict:
-    """
-    One-time migration: deduplicate all memories and set proper tiers.
-
-    Scans the entire memory store for near-duplicates, merges them via the background LLM,
-    sums reinforcement counts, and computes tiers.
-
-    Args:
-        similarity_threshold: Minimum similarity to consider as potential duplicate
-        batch_size: Number of memories to process per iteration
-        model: LLM model for merge decisions
-        dry_run: If True, report what would happen without making changes
-
-    Returns:
-        Summary dict with merge/promotion stats
-    """
-
-    summary = {
-        "total_memories": 0,
-        "duplicates_found": 0,
-        "merges_performed": 0,
-        "memories_deleted": 0,
-        "promotions": 0,
-        "haiku_calls": 0,
-        "errors": 0,
-        "dry_run": dry_run,
-    }
-
-    # Step 1: Load all memory IDs and embeddings
-    async with async_session() as session:
-        result = await session.execute(
-            select(MemoryModel)
-            .where(MemoryModel.embedding.isnot(None))
-            .order_by(MemoryModel.created_at.asc())
-        )
-        all_memories = list(result.scalars().all())
-
-    # Only live rows that are not the owner's take part (memory audit
-    # review, 2026-09-27): a merge rewrites one row and hard-deletes the
-    # rest, and what the owner said changes only with their own words — the
-    # rule consolidation's merge step keeps. A retired row could absorb a live one here, or have
-    # its text merged into one.
-    all_memories = [m for m in all_memories if _is_live(m) and not _is_owners_row(m)]
-    summary["total_memories"] = len(all_memories)
-    if len(all_memories) < 2:
-        print(f"[Tier Migration] Only {len(all_memories)} memories, nothing to dedup")
-        return summary
-
-    print(f"[Tier Migration] Scanning {len(all_memories)} memories for duplicates...")
-
-    # Step 2: For each memory, find similar ones via embedding search
-    # Track which memories have been absorbed so we skip them
-    absorbed = set()
-    merge_groups = []  # List of group dicts for LLM review
-
-    for i, mem in enumerate(all_memories):
-        if mem.id in absorbed:
-            continue
-
-        # Find similar memories using SQL vector search
-        similar = await find_similar_memories(
-            mem.content,
-            threshold=similarity_threshold,
-            limit=10,
-            live_only=True,
-        )
-
-        # Filter out self, already-absorbed and the owner's rows
-        candidates = [
-            (s_mem, sim) for s_mem, sim in similar
-            if s_mem.id != mem.id and s_mem.id not in absorbed and not _is_owners_row(s_mem)
-        ]
-
-        if not candidates:
-            continue
-
-        # Pure reinforcement for very high similarity (>= 0.92)
-        pure_reinforce = [(s, sim) for s, sim in candidates if sim >= 0.92]
-        llm_review = [(s, sim) for s, sim in candidates if sim < 0.92]
-
-        # Handle pure reinforcement without LLM
-        for s_mem, sim in pure_reinforce:
-            summary["duplicates_found"] += 1
-            if not dry_run:
-                new_count = (mem.reinforcement_count or 0) + (s_mem.reinforcement_count or 0) + 1
-                await update_memory(
-                    mem.id,
-                    reinforcement_count=new_count,
-                    tier=_compute_tier(new_count),
-                    importance=max(mem.importance or 0.5, s_mem.importance or 0.5),
-                )
-                await delete_memory(s_mem.id)
-                absorbed.add(s_mem.id)
-                summary["merges_performed"] += 1
-                summary["memories_deleted"] += 1
-                print(f"[Tier Migration] Pure reinforce: {s_mem.id[:8]}... -> {mem.id[:8]}... (sim={sim:.2f})")
-            else:
-                absorbed.add(s_mem.id)
-                print(f"[Tier Migration] [DRY RUN] Would reinforce: {s_mem.content[:50]}... into {mem.content[:50]}... (sim={sim:.2f})")
-
-        # Collect LLM-review candidates into groups for batch processing
-        if llm_review:
-            group_contents = [{"id": mem.id, "content": mem.content}]
-            for s_mem, sim in llm_review:
-                group_contents.append({"id": s_mem.id, "content": s_mem.content, "similarity": round(sim, 2)})
-            merge_groups.append(group_contents)
-
-        # Process LLM groups in batches
-        if len(merge_groups) >= batch_size or (i == len(all_memories) - 1 and merge_groups):
-            await _process_merge_groups(merge_groups, summary, model, dry_run, absorbed)
-            merge_groups = []
-
-    # Process any remaining groups
-    if merge_groups:
-        await _process_merge_groups(merge_groups, summary, model, dry_run, absorbed)
-
-    # Step 3: Auto-promote all memories based on final reinforcement counts
-    if not dry_run:
-        async with async_session() as session:
-            result = await session.execute(select(MemoryModel))
-            remaining = list(result.scalars().all())
-
-        for m in remaining:
-            expected = _compute_tier(m.reinforcement_count or 0)
-            current = m.tier or "observation"
-            if current != expected:
-                await update_memory(m.id, tier=expected)
-                summary["promotions"] += 1
-                print(f"[Tier Migration] Promoted: {m.id[:8]}... {current} -> {expected}")
-
-    print(f"[Tier Migration] Complete: {summary}")
-    return summary
-
-
-async def _process_merge_groups(
-    groups: list,
-    summary: dict,
-    model: str,
-    dry_run: bool,
-    absorbed: set,
-) -> None:
-    """Process a batch of merge groups via background LLM."""
-    llm = build_background_llm(max_tokens=4096)
-
-    prompt = DEDUP_CLASSIFY_PROMPT.format(
-        groups_json=json.dumps(groups, indent=2)
-    )
-
-    try:
-        response = await llm.ainvoke([
-            make_background_system_message(
-                "Classify groups of similar memories as MERGE or KEEP_ALL. Return valid JSON.",
-            ),
-            HumanMessage(content=prompt),
-        ])
-        summary["haiku_calls"] += 1
-
-        response_text = response.content
-        if isinstance(response_text, list):
-            response_text = " ".join(
-                block.get("text", "") if isinstance(block, dict) else str(block)
-                for block in response_text
-            )
-        response_text = response_text.strip()
-
-        result_data = extract_json_payload(
-            response_text, expected="object", subsystem="consolidation_conflict"
-        )
-        decisions = result_data.get("groups", [])
-
-        for decision in decisions:
-            action = decision.get("action", "KEEP_ALL")
-
-            if action == "MERGE":
-                keep_id = decision.get("keep_id")
-                absorb_ids = decision.get("absorb_ids", [])
-                merged_content = decision.get("merged_content")
-
-                if not keep_id or not absorb_ids or not merged_content:
-                    continue
-                # Only rows the model was shown together: any other id it
-                # names was deleted as it stood (2026-09-27).
-                if not any({keep_id, *absorb_ids} <= {m["id"] for m in g} for g in groups):
-                    continue
-
-                summary["duplicates_found"] += len(absorb_ids)
-
-                if dry_run:
-                    print(f"[Tier Migration] [DRY RUN] Would merge {len(absorb_ids)} memories into {keep_id[:8]}...")
-                    for aid in absorb_ids:
-                        absorbed.add(aid)
-                    continue
-
-                # Get current state of surviving memory
-                surviving = await get_memory_by_id(keep_id)
-                if not surviving:
-                    continue
-
-                # Sum reinforcement counts from all absorbed memories
-                total_reinforcement = surviving.reinforcement_count or 0
-                for aid in absorb_ids:
-                    absorbed_mem = await get_memory_by_id(aid)
-                    if absorbed_mem:
-                        total_reinforcement += (absorbed_mem.reinforcement_count or 0) + 1
-                        await delete_memory(aid)
-                        absorbed.add(aid)
-                        summary["memories_deleted"] += 1
-
-                new_tier = _compute_tier(total_reinforcement)
-                temporal = decision.get("temporal_nature")
-                update_kwargs = {
-                    "content": merged_content,
-                    "reinforcement_count": total_reinforcement,
-                    "tier": new_tier,
-                }
-                if temporal and temporal in ("timeless", "temporary", "evolving"):
-                    update_kwargs["temporal_nature"] = temporal
-
-                await update_memory(keep_id, **update_kwargs)
-                summary["merges_performed"] += 1
-                print(f"[Tier Migration] Merged {len(absorb_ids)} -> {keep_id[:8]}... (count={total_reinforcement}, tier={new_tier})")
-
-    except Exception as e:
-        print(f"[Tier Migration] Batch error: {e}")
-        summary["errors"] += 1
-
-
 async def retrieve_entity_memories(query: str, limit: int = 5) -> List[Memory]:
     """Retrieve memories linked to entities detected in the query.
 
     Fast substring match against known entities, then loads their linked memories.
-    Entity memories get a 0.1 score boost. Live rows only (2026-09-27):
+    Entity memories get a 0.1 score boost. Live rows only:
     ``get_memory_by_id`` returns a retired row too, and this path feeds
     every turn that names someone; the mentions are filtered before the
     limit, so retired ones do not crowd out the live.
     """
-    from services.entity_service import detect_entities_in_text, get_entity_memories
+    from services.entity_service import detect_entities_in_text, get_entity_memories, rank_detected
 
-    entities = await detect_entities_in_text(query)
+    entities = rank_detected(await detect_entities_in_text(query), query)
     if not entities:
         return []
 

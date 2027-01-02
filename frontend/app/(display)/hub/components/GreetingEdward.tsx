@@ -1,6 +1,6 @@
 "use client";
 
-// Edward in the hub's greeting card (2026-09-26).
+// Edward on the kitchen screen: in the dock, and full size in his own app.
 //
 // The hub's one live Edward. His mood comes from the same presence /screen
 // uses (display/hooks/useEdwardState.ts — real signals only) and his status
@@ -36,12 +36,18 @@ export function GreetingEdward({
   label,
   waveKey,
   size = 200,
+  live = true,
+  animated = true,
 }: {
   mood: Mood;
   label: string;
   /** Bump to wave (someone new tapped in). */
   waveKey: number;
   size?: number;
+  /** False while an app covers him: one live Edward on the screen. */
+  live?: boolean;
+  /** False = his picture, not yet his moving self. */
+  animated?: boolean;
 }) {
   const [wave, setWave] = useState<number | null>(null);
 
@@ -63,7 +69,9 @@ export function GreetingEdward({
     <EdwardAvatar
       size={size}
       mood={mood}
-      live
+      live={live}
+      animated={animated}
+      variant="full"
       aria-label={label}
       title={label}
       beat={wave === null ? null : "wave"}

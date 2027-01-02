@@ -1,11 +1,8 @@
 """iMessage attachments reach Edward.
 
-Why (2026-09-03, Ellis): a photo sent over iMessage arrived as a single
-U+FFFC glyph (or was dropped when the row had no text at all). Nothing
-joined chat.db's `attachment` table, so Edward could neither see nor act
-on images and files. Now every chat.db reader carries an `attachments`
-list, attachment-only rows survive with a readable placeholder, and the
-thread view names them so Edward can ask for one.
+Every chat.db reader carries an ``attachments`` list, attachment-only rows
+survive with a readable placeholder, and the thread view names them so Edward
+can ask for one.
 """
 
 import sqlite3
@@ -78,13 +75,13 @@ class TestPure:
         from services.media import hooks as media_hooks
 
         monkeypatch.delenv("EDWARD_MEDIA", raising=False)
-        atts = [{"rowid": 449321, "mime_type": "image/heic", "path": "/x/IMG_3533.HEIC", "name": "IMG_3533.HEIC"}]
+        atts = [{"rowid": 449321, "mime_type": "image/heic", "path": "/x/IMG_1.HEIC", "name": "IMG_1.HEIC"}]
         media_hooks.note_description("attachment:449321", "a screenshot of a Ticketmaster order")
         try:
             assert attachment_placeholder(atts) == (
-                '[image: IMG_3533.HEIC attachment:449321 - "a screenshot of a Ticketmaster order"]')
+                '[image: IMG_1.HEIC attachment:449321 - "a screenshot of a Ticketmaster order"]')
             monkeypatch.setenv("EDWARD_MEDIA", "off")
-            assert attachment_placeholder(atts) == "[image: IMG_3533.HEIC attachment:449321]"
+            assert attachment_placeholder(atts) == "[image: IMG_1.HEIC attachment:449321]"
         finally:
             with media_hooks._desc_lock:
                 media_hooks._descriptions.pop("attachment:449321", None)

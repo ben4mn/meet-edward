@@ -1,4 +1,4 @@
-// Per-conversation composer drafts (2026-09-26).
+// Per-conversation composer drafts.
 //
 // What the owner types in one thread stays with that thread: switch away and
 // back and the half-written message is still in the box. sessionStorage,

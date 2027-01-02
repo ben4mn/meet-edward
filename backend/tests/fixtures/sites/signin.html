@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign in</title></head>
+<body>
+<main>
+  <h1>Sign in to the shop</h1>
+  <form id="form">
+    <p><label>Email <input type="email" name="email" autocomplete="username"></label></p>
+    <p><label>Password <input type="password" name="password" autocomplete="current-password"></label></p>
+    <button type="button" id="show">Show password</button>
+    <button type="submit">Sign in</button>
+  </form>
+  <p id="done"></p>
+</main>
+<script>
+  // ?filled: both fields hold a login. ?saved: they get it at the first press,
+  // which is when Chrome lets a page have one it filled in.
+  const form = document.getElementById("form");
+  const fill = () => { form.email.value = "owner@example.com"; form.password.value = "fixture-pass-1"; };
+  if (location.search.includes("filled")) fill();
+  if (location.search.includes("saved")) addEventListener("mousedown", fill, { capture: true, once: true });
+  document.getElementById("show").addEventListener("click", () => { form.password.type = "text"; });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    form.hidden = form.email.value && form.password.value;
+    document.title = "Signed in";
+    document.getElementById("done").textContent = form.hidden ? "Signed in as " + form.email.value : "Email and password, please";
+  });
+</script>
+</body>
+</html>

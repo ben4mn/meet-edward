@@ -1,6 +1,6 @@
 """The noticer pass and the speaker (``EDWARD_PROACTIVITY=shadow|notice``).
 
-Why (proactivity-spec §2.4–§2.6, 2026-10-11): one cheap model call per
+Why: one cheap model call per
 inbound batch writes private noticings; a pure gate decides; an Opus
 ``speak`` wake verifies and says it once through ``reach_service``. A dead
 noticer must never look like a quiet day: a parse failure is ``failed``,
@@ -58,9 +58,6 @@ def _isolated(monkeypatch, tmp_path):
 
     monkeypatch.setenv("EDWARD_CHAT_DB", str(tmp_path / "no-chat.db"))   # never Ellis's chat.db
     monkeypatch.setenv("EDWARD_PROACTIVITY", "shadow")
-    monkeypatch.delenv("EDWARD_NOTICE_PUSH", raising=False)
-    monkeypatch.delenv("EDWARD_PUSH_BUDGET", raising=False)
-    monkeypatch.delenv("EDWARD_SPEAK_BUDGET", raising=False)
     monkeypatch.setattr(noticing_service, "_quota_word", lambda: "ok")
     monkeypatch.setattr(timezone_utils, "_tz", None)
     monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
@@ -230,7 +227,6 @@ async def test_the_spend_cap_defers_without_a_call(clean_db, llm, monkeypatch):
 def test_a_broken_quota_check_fails_closed(monkeypatch, capsys):
     from services import llm_spend
 
-    monkeypatch.setattr(llm_spend, "provider", lambda: llm_spend.ANTHROPIC)
 
     def broken():
         raise AttributeError("quota_state_cached moved")
@@ -238,14 +234,6 @@ def test_a_broken_quota_check_fails_closed(monkeypatch, capsys):
     monkeypatch.setattr(llm_spend, "quota_state_cached", broken)
     assert REAL_QUOTA_WORD() == "exhausted"
     assert "[notice] quota check broken" in capsys.readouterr().out
-
-
-def test_the_quota_word_reads_the_spend_cap_under_claude(monkeypatch):
-    from services import llm_spend
-
-    monkeypatch.setattr(llm_spend, "provider", lambda: llm_spend.ANTHROPIC)
-    monkeypatch.setattr(llm_spend, "quota_state_cached", lambda: "paced")
-    assert REAL_QUOTA_WORD() == "paced"
 
 
 # -------------------------------------------------------- the pre-filter --
@@ -359,8 +347,7 @@ async def test_invalid_items_are_dropped_and_counted(clean_db, llm):
 
 
 async def test_each_drop_is_logged_and_ledgered_by_rule_without_the_claim(clean_db, llm, capsys):
-    """notice_eval's family case read "invalid 1" and nothing said why
-    (2026-10-11): each drop names its rule in the log and the pass's ledger
+    """Each drop names its rule in the log and the pass's ledger
     row, never the claim."""
     await _event("e1", "Can you send the deck by 6?")
     llm["llm"] = FakeLLM(_reply(
@@ -390,6 +377,55 @@ async def test_a_repeat_of_an_open_noticing_is_not_a_second_row(clean_db, llm):
     rows = await _noticings()
     assert len(rows) == 1 and out["noticed"] == 0 and out["merged"] == 1
     assert {s["ref"] for s in json.loads(rows[0].sources_json)} == {"hb:e1", "hb:e2"}
+
+
+# -------------------------------------------- settled things stay settled --
+
+async def _raise_again_after(llm, status, **second):
+    """Notice hb:e1, settle that row as ``status``, then a second pass whose item (hb:e2 is its new
+    event) is ``second``."""
+    from sqlalchemy import update
+
+    from services.database import NoticingModel, async_session
+
+    await _event("e1", "Your curbside pickup is ready", ago_min=30)
+    llm["llm"] = FakeLLM(_reply(_item()))
+    await noticing_service.notice_pass(["e1"])
+    async with async_session() as s:
+        await s.execute(update(NoticingModel).values(status=status))
+        await s.commit()
+    await _event("e2", "ok thanks", ago_min=10)
+    llm["llm"] = FakeLLM(_reply(_item(**{"claim": "The pickup is still waiting.",
+                                         "dedupe_key": "pickup-again", **second})))
+    return await noticing_service.notice_pass(["e2"])
+
+
+@pytest.mark.parametrize("status", ["dropped", "answered", "spoken", "expired"])
+async def test_a_settled_thing_is_not_raised_again_on_the_same_lines(clean_db, llm, capsys, status):
+    out = await _raise_again_after(llm, status, sources=["hb:e1"])
+    assert len(await _noticings()) == 1
+    assert out["noticed"] == 0 and out["repeat"] == 1
+    led = [r for r in await _ledger() if r.source == "noticer"][-1]
+    assert json.loads(led.detail_json)["repeat"] == 1
+    printed = capsys.readouterr().out
+    assert f"[notice] pass {out['pass_id'][:8]} skipped a repeat" in printed
+    assert "still waiting" not in printed
+
+
+async def test_a_new_line_raises_a_settled_thing_again(clean_db, llm):
+    out = await _raise_again_after(llm, "dropped", sources=["hb:e1", "hb:e2"])
+    assert out["noticed"] == 1 and len(await _noticings()) == 2
+
+
+@pytest.mark.parametrize("status", ["silent", "failed"])
+async def test_a_silent_or_failed_noticing_does_not_suppress(clean_db, llm, status):
+    out = await _raise_again_after(llm, status, sources=["hb:e1"])
+    assert out["noticed"] == 1 and len(await _noticings()) == 2
+
+
+async def test_another_kind_on_the_same_line_is_raised(clean_db, llm):
+    out = await _raise_again_after(llm, "dropped", sources=["hb:e1"], kind="unanswered")
+    assert out["noticed"] == 1 and len(await _noticings()) == 2
 
 
 # --------------------------------------------------------- shadow, notice --
@@ -448,18 +484,18 @@ async def test_notice_calls_the_speak_wake_with_the_decision_derived_policy(clea
     call = fake.calls[0]
     assert call["reason"] == "speak"
     assert call["conversation_id"] == "edward-speak" and call["max_history_chars"] == 0
-    assert call["skip_extraction"] is True and call["system_prompt"] == noticing_service.SPEAK_SYSTEM_PROMPT
-    pol = noticing_service.speak_policy_kwargs("note", "chat-quinn", 180)
-    assert pol == {"source": "mind", "owner_asked": False, "may_push": False, "may_reach_people": False,
+    assert call["skip_extraction"] is False and call["system_prompt"] == noticing_service.SPEAK_SYSTEM_PROMPT
+    pol = noticing_service.speak_policy_kwargs("note", "chat-ba", 180)
+    assert pol == {"source": "mind", "owner_asked": False, "may_push": True, "may_reach_people": True,
                    "reply_to": (), "deadline_s": 150}
     assert "Quinn" in call["message"] and "hb:e1" in call["message"]
     row = (await _noticings())[0]
     assert row.status == "spoken" and row.channel == "note" and row.note_id and row.thought_id == "thought-1"
 
 
-def test_the_policy_for_a_thread_reaches_only_that_chat():
+def test_the_policy_for_a_thread_is_asked_in_that_chat():
     pol = noticing_service.speak_policy_kwargs("thread", "chat-trivia", 90)
-    assert pol["may_reach_people"] is True and pol["reply_to"] == ("chat-trivia",) and pol["may_push"] is False
+    assert pol["may_reach_people"] is True and pol["reply_to"] == ("chat-trivia",) and pol["may_push"] is True
     assert noticing_service.speak_policy_kwargs("push", "c", 180)["may_push"] is True
 
 
@@ -653,15 +689,28 @@ async def test_closed_waiting_or_non_ping_promises_are_left_alone(clean_db, llm)
     assert out["intentions"] == 0 and await _noticings() == []
 
 
+async def test_a_promise_whose_wake_is_held_for_credit_is_still_waiting(clean_db, llm):
+    """Its wake fires when credit is back; a follow-through noticing beside it would keep the promise
+    twice."""
+    from services.database import ScheduledEventModel, async_session
+
+    await _intention("held")
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    async with async_session() as s:
+        s.add(ScheduledEventModel(description="look again", status="paused", scheduled_at=now, next_fire_at=now,
+                                  event_metadata=json.dumps({"memory_id": "held"})))
+        await s.commit()
+    out = await noticing_service._sweep_intentions(datetime.now(timezone.utc))
+    assert out["intentions"] == 0 and await _noticings() == []
+
+
 async def test_off_mode_turns_no_promise_into_a_noticing(clean_db, llm, monkeypatch):
     monkeypatch.setenv("EDWARD_PROACTIVITY", "off")
     await _intention("i1")
     assert (await noticing_service._sweep_intentions(datetime.now(timezone.utc)))["intentions"] == 0
 
 
-async def test_two_noticings_in_one_chat_get_one_speak_turn_an_hour(clean_db, llm, monkeypatch):
-    # The slot is reserved at decision time, so a second decision in the same
-    # pass already sees the first speak turn.
+async def test_two_noticings_in_one_chat_both_speak_under_the_cap(clean_db, llm, monkeypatch):
     monkeypatch.setenv("EDWARD_PROACTIVITY", "notice")
     fake = FakeWake(note="LEFT: fine")
     monkeypatch.setattr(mind_service, "wake", fake)
@@ -671,9 +720,9 @@ async def test_two_noticings_in_one_chat_get_one_speak_turn_an_hour(clean_db, ll
                                                claim="Quinn's text asks for the budget sheet by 7 pm.")))
     await noticing_service.notice_pass(["e1", "e2"])
     await noticing_service.drain()
-    assert len(fake.calls) == 1
+    assert len(fake.calls) == 2                       # Both under the per-chat cap of 2
     statuses = sorted(r.status for r in await _noticings())
-    assert statuses == ["silent", "silent"]          # one spoke (and left it), one hit the per-chat limit
+    assert statuses == ["silent", "silent"]          # Both spoke and left it
 
 
 async def test_the_speaker_runs_in_the_background_of_the_gate(clean_db, llm, monkeypatch):
@@ -753,12 +802,50 @@ async def test_the_speak_pack_carries_the_ladders_advice(clean_db, llm, monkeypa
         await s.commit()
     await _event("e1", "Can you send the deck by 6?", ago_min=30)
     llm["llm"] = FakeLLM(_reply(_item(suggested="push", dedupe_key="deck-advice")))
-    monkeypatch.setenv("EDWARD_NOTICE_PUSH", "gate")
     await noticing_service.notice_pass(["e1"])
     await noticing_service.drain()
     message = fake.calls[0]["message"]
-    assert "No daily push limit." in message
-    assert "How Ellis has answered this kind of thing" in message and "work" in message
+    assert "Worth weighing" in message and "work" in message and "lately put it at" in message
+
+
+async def test_a_converted_rule_reaches_the_speaker_with_its_fact_and_is_on_the_ledger(clean_db, llm, monkeypatch):
+    from services import speak_gate
+    # Daytime, whatever the clock says: at night the gate adds its "night" fact and the rule reads
+    # "night+R4" (this test failed every 22:00–07:00).
+    monkeypatch.setattr(speak_gate, "_in_quiet", lambda now: False)
+    monkeypatch.setenv("EDWARD_PROACTIVITY", "notice")
+    monkeypatch.delenv("EDWARD_SPEAK_GATE", raising=False)
+    fake = FakeWake(note="Ellis has it. DROP: Ellis already answered Quinn there")
+    monkeypatch.setattr(mind_service, "wake", fake)
+    await _event("e1", "Can you send the deck by 6?", ago_min=30)
+    await _event("b1", "on it, sending by 5", from_me=True, ago_min=25)
+    llm["llm"] = FakeLLM(_reply(_item(dedupe_key="deck-r4")))
+    await noticing_service.notice_pass(["e1"])
+    await noticing_service.drain()
+    assert fake.calls, "the speaker was asked"
+    message = fake.calls[0]["message"]
+    assert "Worth weighing" in message and "Ellis replied in this chat 25 min ago" in message
+    row = (await _noticings())[0]
+    assert row.status == "dropped" and "Ellis already answered" in row.decision_reason
+    speak = (await _ledger("speak"))[-1]
+    detail = json.loads(speak.detail_json)
+    assert detail["rule"] == "R4" and "Ellis replied in this chat" in detail["advice"]
+    assert speak.outcome == "dropped"
+
+
+async def test_strict_keeps_owners_reply_a_silence(clean_db, llm, monkeypatch):
+    monkeypatch.setenv("EDWARD_PROACTIVITY", "notice")
+    monkeypatch.setenv("EDWARD_SPEAK_GATE", "strict")
+    fake = FakeWake()
+    monkeypatch.setattr(mind_service, "wake", fake)
+    await _event("e1", "Can you send the deck by 6?", ago_min=30)
+    await _event("b1", "on it, sending by 5", from_me=True, ago_min=25)
+    llm["llm"] = FakeLLM(_reply(_item(dedupe_key="deck-strict")))
+    await noticing_service.notice_pass(["e1"])
+    await noticing_service.drain()
+    assert fake.calls == []
+    row = (await _noticings())[0]
+    assert row.status == "silent" and "Ellis replied there" in row.decision_reason
 
 
 async def test_the_sweep_never_waits_on_a_retried_model_call(clean_db, llm, monkeypatch):
@@ -783,7 +870,7 @@ async def test_the_sweep_never_waits_on_a_retried_model_call(clean_db, llm, monk
 
 
 # ------------------------------------------------ nothing is left open --
-# Review 2026-10-11 (minor, verified): a noticing the gate set ``open`` whose
+# A noticing the gate set ``open`` whose
 # speak wake died with the process (every deploy is a SIGKILL kickstart), or
 # whose surface or gate raised, stayed ``open`` with no due_at: no sweep step
 # looked at it again, and for 72 h it absorbed every re-noticing of the same
@@ -938,3 +1025,66 @@ async def test_a_gate_that_keeps_raising_gives_up(clean_db, llm, monkeypatch):
     assert row.status == "failed" and row.due_at is None
     out = await noticing_service._sweep_due(datetime.now(timezone.utc) + timedelta(hours=1))
     assert out["due"] == 0
+
+
+def test_the_speaker_is_told_the_worth_weighing_line_is_his_to_weigh():
+    # R4/R6/R8/the relay rule hand facts over instead of silencing; the speaker prompt says whose call that
+    # is now.
+    from services.noticing_service import SPEAK_SYSTEM_PROMPT
+
+    flat = " ".join(SPEAK_SYSTEM_PROMPT.split())
+    assert 'The pack\'s "Worth weighing" line is what your code used to decide for you' in flat
+    assert "DROP when it settles the question" in flat
+
+
+# A line from another day carries its date.
+
+LIBERTY_NOW = datetime(2026, 12, 22, 7, 27, tzinfo=timezone.utc)
+
+
+async def _event_at(eid, text, when, **kw):
+    from services.database import HeartbeatEventModel, async_session
+
+    await _event(eid, text, **kw)
+    async with async_session() as s:
+        (await s.get(HeartbeatEventModel, eid)).created_at = _naive(when)
+        await s.commit()
+    return (await _events())[eid]
+
+
+def _pack_line(text, ref):
+    return next(line for line in text.splitlines() if line.startswith(f"- {ref} "))
+
+
+async def test_an_old_line_in_the_noticers_pack_shows_its_date_and_todays_only_the_time(clean_db):
+    kw = {"chat": "chat-lib", "chat_name": "Acme Insurance", "sender": "Acme Insurance"}
+    new = await _event_at("new", "Your code is one", LIBERTY_NOW - timedelta(minutes=1), **kw)
+    await _event_at("today", "Your code is two", LIBERTY_NOW - timedelta(minutes=20), **kw)
+    await _event_at("old", "Your code is three", datetime(2026, 11, 23, 15, 14, tzinfo=timezone.utc), **kw)
+    await _event_at("older", "Your code is four", datetime(2025, 11, 8, 15, 14, tzinfo=timezone.utc), **kw)
+    text, _ = await noticing_service.build_context([new], LIBERTY_NOW, {})
+    assert text.startswith("Now: Tuesday Dec 22, 2026 1:27 am (America/Chicago). ")   # How old "Mon Nov 23" is
+    assert _pack_line(text, "hb:new") == "- hb:new · Acme Insurance · Acme Insurance · 1:26 am"
+    assert _pack_line(text, "hb:today").startswith("- hb:today 1:07 am Acme Insurance: ")
+    assert _pack_line(text, "hb:old").startswith("- hb:old Mon Nov 23, 9:14 am Acme Insurance: ")
+    assert _pack_line(text, "hb:older").startswith("- hb:older Sat Nov 8, 2025, 9:14 am Acme Insurance: ")
+
+
+async def test_a_line_from_before_local_midnight_shows_yesterdays_date(clean_db):
+    now = datetime(2026, 12, 22, 6, 10, tzinfo=timezone.utc)
+    late = now - timedelta(minutes=20)
+    new = await _event_at("new", "still up?", late, chat="chat-m", chat_name="M", sender="M")
+    await _event_at("mine", "leaving now", late, chat="chat-c", chat_name="C", from_me=True)
+    text, _ = await noticing_service.build_context([new], now, {})
+    assert text.startswith("Now: Tuesday Dec 22, 2026 12:10 am ")
+    assert _pack_line(text, "hb:new") == "- hb:new · M · M · Mon Dec 21, 11:50 pm"
+    assert _pack_line(text, "hb:mine") == "- hb:mine · C · Mon Dec 21, 11:50 pm: leaving now"
+
+
+async def test_the_security_claim_dates_a_line_from_another_day(clean_db, llm, monkeypatch):
+    monkeypatch.setattr(noticing_service, "_utcnow", lambda: LIBERTY_NOW)
+    key = "sk-ant-api03-" + "Ab3dEf6hIj9kLm2nOp5q" * 4
+    await _event_at("k1", f"here {key}", LIBERTY_NOW - timedelta(hours=3), from_me=True)
+    await noticing_service.notice_pass(["k1"])
+    claim = next(n.claim for n in await _noticings() if n.kind == "security")
+    assert claim.startswith("Your Mon Dec 21, 10:27 pm message in Quinn contains")

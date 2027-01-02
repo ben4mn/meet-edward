@@ -22,8 +22,6 @@ from services.file_storage_service import (
     update_file_metadata,
     delete_file,
     StoredFile,
-    MAX_FILE_SIZE,
-    ALLOWED_MIME_TYPES,
 )
 
 router = APIRouter()

@@ -1,22 +1,4 @@
-"""The Apple Calendar read is shared, cached, and survives a bad minute
-(2026-09-25 production audit).
-
-``display_service.get_calendar`` had a 30 s cache, no single-flight and no
-memory of a failure. ``/screen`` polls the display signals twice every two
-seconds and each poll reads the calendar, so when apple-mcp was slow every
-poll started its own 10 s MCP call: 17 MCP timeouts in 35 minutes, each
-one reopening the MCP session under the other callers, and every wake's
-pack saying "Not readable this wake: calendar".
-
-Now:
-
-* one read at a time — callers that arrive during a read wait for it;
-* a good read is kept ``_CALENDAR_TTL_SECONDS`` (120–300 s);
-* a failed read is remembered ``_CALENDAR_FAILURE_TTL_SECONDS`` (60 s),
-  and for up to ``_CALENDAR_STALE_MAX_SECONDS`` (30 min) the last good
-  list for today is served, flagged ``stale``;
-* the signals poller never waits on the calendar (``get_calendar_nowait``).
-"""
+"""The Apple Calendar read is shared, cached, and survives a bad minute."""
 
 from __future__ import annotations
 

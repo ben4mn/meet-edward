@@ -1,11 +1,11 @@
-// Optimistic deletes with Undo (2026-09-26; design system §1.7: undo
-// instead of confirm). A deleted conversation leaves the list at once; the
-// API call waits out the Undo window; Undo brings the row back and nothing
-// is ever sent. The store is module-level so it outlives the drawer that
-// scheduled it (the drawer closes, the timer keeps running), and leaving
-// the page commits whatever is pending rather than losing it — on pagehide
-// and on visibilitychange → hidden, because iOS suspends and then kills a
-// backgrounded PWA without ever sending pagehide (2026-09-26 review).
+// Optimistic deletes with Undo (2026-09-26; design system §1.7: undo instead of
+// confirm). A deleted conversation leaves the list at once; the API call waits
+// out the Undo window; Undo brings the row back and nothing is ever sent. The
+// store is module-level so it outlives the drawer that scheduled it (the drawer
+// closes, the timer keeps running), and leaving the page commits whatever is
+// pending rather than losing it — on pagehide and on visibilitychange → hidden,
+// because iOS suspends and then kills a backgrounded PWA without ever sending
+// pagehide.
 //
 // When the window ends, the commit starts *before* subscribers hear the id
 // is no longer pending, in the same tick: a list that drops the row inside

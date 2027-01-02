@@ -1,5 +1,5 @@
 """scripts/verify_typedstream.py counts how chat.db's attributedBody blobs
-decode, and prints counts only — never a message (pings-media-spec §2.4)."""
+decode, and prints counts only — never a message."""
 
 from __future__ import annotations
 
@@ -28,6 +28,7 @@ def test_counts_only(tmp_path):
     secret = "@edward the gate code is 4417 and the long tail of this message keeps going " * 3
     db.add_message("chat1", secret, body_only=True)                       # 0x81, decodes LE
     db.add_message("chat1", "short and sweet", body_only=True)            # one-byte length
+    db.add_message("chat1", None, attributed=attributed_body(secret, mutable=True))  # The 0x95 frame, 0x81, LE
     db.add_message("chat1", "plain text column")                          # no body
     db.add_message("chat1", None, attributed=b"\x04\x0bstreamtyped junk")  # no NSString
     db.add_message("chat1", None, attributed=_big_endian_body(secret))    # a BE length: fails
@@ -35,11 +36,11 @@ def test_counts_only(tmp_path):
                          timeout=60)
     assert out.returncode == 0, out.stderr
     lines = dict(line.split(": ", 1) for line in out.stdout.strip().splitlines() if ": " in line)
-    assert lines["bodies"] == "4"
-    assert lines["prefix_0x81"] == "2"
-    assert lines["prefix_0x81_le_fits"] == "1"
+    assert lines["bodies"] == "5"
+    assert lines["prefix_0x81"] == "3"
+    assert lines["prefix_0x81_le_fits"] == "2"
     assert lines["prefix_0x81_be_fits"] == "1"
-    assert lines["decoded"] == "2"
+    assert lines["decoded"] == "3"
     assert lines["undecoded"] == "2"
     assert "4417" not in out.stdout and "gate" not in out.stdout and "sweet" not in out.stdout
 

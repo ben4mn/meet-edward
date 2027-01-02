@@ -1,20 +1,4 @@
-"""The scheduler's seeds after the proactivity rebuild (2026-10-11).
-
-Proactivity is noticing, not a schedule. The boot:
-
-* registers one wake-up tick, the silent ``nightly`` at 03:00 in Ellis's zone,
-  and cancels the 07:00 morning, 18:00 evening and Sunday-09:00 reflect
-  ticks (their live rows, idempotently);
-* keeps the ``*/15`` surfaces pulse (now a change-only code check) and adds
-  the ``*/5`` ``proactive_sweep`` (code only: the late-dose alert and the
-  noticing upkeep);
-* retires the surplus queue's ``*/10`` tick;
-* seeds the same rows whatever ``EDWARD_PROACTIVITY`` says, so the flag is
-  a pure runtime switch that never needs a reseed.
-
-A retired row that fires anyway (it was due before the boot cancelled it)
-is cancelled, never run as a wake or an ordinary event turn.
-"""
+"""Proactivity is noticing, not a schedule. The boot."""
 
 from __future__ import annotations
 
@@ -24,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from services import scheduler_service as sched
-from tests.area1_fakes import fake_module
+from tests.policy_fakes import fake_module
 
 
 @pytest.fixture(autouse=True)
@@ -46,9 +30,9 @@ def _event(meta: dict, eid: str = "ev-1"):
 # ------------------------------------------------------------------ pure --
 
 @pytest.mark.unit
-def test_the_ticks_are_the_nightly_and_the_days_free_time():
-    # Ellis's answer #4 (2026-10-11): one budgeted free-time run a day stays.
-    assert sched.WAKEUP_TICKS == (("nightly", "0 3 * * *"), ("free", "0 13 * * *"))
+def test_the_only_tick_is_the_nightly():
+    # He paces himself; the 13:00 free tick is retired (the wake floor in the sweep is the only guarantee).
+    assert sched.WAKEUP_TICKS == (("nightly", "0 3 * * *"),)
     assert sched.wake_reason_for_tick("nightly") == "nightly"
     assert sched.wake_reason_for_tick("free") == "free"
     for kind in ("morning", "evening", "reflect"):
@@ -186,7 +170,7 @@ async def test_a_self_wake_without_event_meta_support_still_runs(monkeypatch, co
 
 
 @pytest.mark.unit
-async def test_the_sweep_route_runs_care_watch_and_the_noticing_sweep(monkeypatch, completed, capsys):
+async def test_the_sweep_route_runs_care_watch_and_the_noticing_sweep(clean_db, monkeypatch, completed, capsys):
     import sys
     import types
 
@@ -202,9 +186,65 @@ async def test_the_sweep_route_runs_care_watch_and_the_noticing_sweep(monkeypatc
     fake.sweep = sweep
     fake_module(monkeypatch, "services.noticing_service", fake)
     monkeypatch.setattr(care_watch, "check", check)
+    from services import wake_floor
+
+    async def floor(now=None):
+        return {"decision": "recent"}
+
+    monkeypatch.setattr(wake_floor, "check", floor)
+    from services import skills_service
+
+    async def no_burst():
+        return False
+
+    monkeypatch.setattr(skills_service, "check_mass_disable_burst", no_burst)
+    from services.agents import watch as agents_watch
+
+    async def no_sessions(now=None):
+        return {"live": 0, "woke": 0, "pursuits": 0}
+
+    monkeypatch.setattr(agents_watch, "check", no_sessions)
+    from services import notes_service
+
+    async def no_answers(now=None):
+        return {"live": 0, "resolved": 0}
+
+    # Answered notes leave Today; stubbed so other tests' notes never count here.
+    monkeypatch.setattr(notes_service, "resolve_answered", no_answers)
+    from services import spend_watch
+
+    async def quiet_day(now=None):
+        return {"spent": 0.0}
+
+    monkeypatch.setattr(spend_watch, "check", quiet_day)
+    from services import story_service
+
+    monkeypatch.setattr(story_service, "file_soon", lambda: True)
     await sched._execute_event(_event({"type": "proactive_sweep"}))
     assert completed and json.loads(completed[0][1]) == {"care": {"alerts": 1, "checked": 3},
-                                                          "notice": {"due": 2, "outcomes": 1}, "snoozes": 0}
+                                                        # The skills guardrail
+                                                        "skills_guard": False,
+                                                        # His coding sessions' watch, none live here
+                                                        "agents": {"live": 0, "woke": 0, "pursuits": 0},
+                                                        "jobs": {},  # His long jobs, none open here
+                                                        # Phone calls whose webhook never came, none here
+                                                        "calls": {"due": 0, "stored": 0, "waiting": 0, "gave_up": 0},
+                                                        # Calls Ellis was never told about, none here
+                                                        "readouts": {"asked": 0, "said": 0},
+                                                        # What reached a task after Ellis stopped it
+                                                        "errands": {"ended": 0},
+                                                        "pursuits": {"due": 0, "closed": 0, "requested": False, "ended": [], "floor": 0},
+                                                        "notes": {"live": 0, "resolved": 0},
+                                                          # New records filed as stories, in a task of their
+                                                          # own
+                                                          "stories": True,
+                                                          "spend": {"spent": 0.0},
+                                                          "floor": {"decision": "recent"},
+                                                          "notice": {"due": 2, "outcomes": 1}, "snoozes": 0,
+                                                          # His scripts' outbox, empty here; a count per
+                                                          # command
+                                                          "spool": {"wake": 0, "log": 0, "note": 0, "wish": 0,
+                                                                    "credit": 0, "shipped": 0, "bad": 0, "failed": 0}}
     assert "[sweep] ok" in capsys.readouterr().out
     assert sched.last_sweep()["at"] is not None
 
@@ -220,6 +260,12 @@ async def test_the_sweep_survives_a_broken_care_check_and_no_noticing_service(mo
 
     fake_module(monkeypatch, "services.noticing_service", None)   # import raises ImportError
     monkeypatch.setattr(care_watch, "check", broken)
+    from services import wake_floor
+
+    async def floor(now=None):
+        return {"decision": "pending"}
+
+    monkeypatch.setattr(wake_floor, "check", floor)
     await sched._execute_event(_event({"type": "proactive_sweep"}))
     out = json.loads(completed[0][1])
     assert "hub board unreadable" in out["care_error"] and "notice" not in out
@@ -268,7 +314,7 @@ async def test_boot_seeds_the_nightly_and_the_sweep_and_cancels_the_old(clean_db
         assert by_id[eid].status == "cancelled", eid
     assert by_id["owner"].status == "pending", "Ellis's own 07:00 reminder is not a tick"
     live = {_seed_key(r) for r in rows if r.status == "pending" and r.id != "owner"}
-    assert live == {("wakeup_tick", "nightly", "0 3 * * *"), ("wakeup_tick", "free", "0 13 * * *"),
+    assert live == {("wakeup_tick", "nightly", "0 3 * * *"),
                     ("expression_pulse", None, "*/15 * * * *"), ("proactive_sweep", None, "*/5 * * * *")}
 
     # Idempotent: a second boot adds nothing.
@@ -283,7 +329,7 @@ async def test_the_seeds_are_the_same_in_every_mode(clean_db, monkeypatch, mode)
     monkeypatch.setenv("EDWARD_PROACTIVITY", mode)
     await sched._ensure_wakeup_events()
     live = sorted(_seed_key(r) for r in await _live_rows() if r.status == "pending")
-    assert live == sorted([("wakeup_tick", "nightly", "0 3 * * *"), ("wakeup_tick", "free", "0 13 * * *"),
+    assert live == sorted([("wakeup_tick", "nightly", "0 3 * * *"),
                            ("expression_pulse", None, "*/15 * * * *"), ("proactive_sweep", None, "*/5 * * * *")])
 
 

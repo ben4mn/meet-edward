@@ -55,6 +55,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import gc
+import os
 import time
 from contextlib import contextmanager
 from typing import FrozenSet, Iterator, Optional
@@ -79,10 +80,16 @@ GC_NUDGE_SECONDS = 1.0
 # state of things before 2026-09-27; a thread held forever by something
 # nobody frees is worse. Longer than any holder's own bound, so it never
 # cuts in on a turn still inside its deadline: the Sunday reflection's tick
-# (900 s turn + 45 s pack + 120 s margin = 1,065 s) and a streamed turn
-# (600 s of tools + its 300 s closing call). Pinned against those
-# constants in tests/test_thread_serialization.py.
-ACQUIRE_BACKSTOP_SECONDS = 20 * 60
+# (900 s turn + 45 s pack + 120 s margin = 1,065 s) and a streamed turn.
+# 2026-10-23 raised the streaming wall (``tool_deadlines.STREAM_TURN_MAX_
+# SECONDS``) 600 -> 3600, so a streamed turn can now run that plus its
+# 300 s closing call (~3,900 s) — the old 20-minute backstop would have
+# released a thread lock mid-turn. We read the same env the loop reads, so
+# the two stay in sync, and keep a 15-minute margin above the longest turn.
+# Pinned against those constants in tests/test_thread_serialization.py.
+_STREAM_TURN_MAX_SECONDS = float(os.getenv("EDWARD_STREAM_TURN_MAX_S", "3600"))
+_CLOSING_CALL_SECONDS = 300  # tool_deadlines.LLM_CALL_TIMEOUT_SECONDS
+ACQUIRE_BACKSTOP_SECONDS = _STREAM_TURN_MAX_SECONDS + _CLOSING_CALL_SECONDS + 15 * 60
 
 _held: contextvars.ContextVar[FrozenSet[str]] = contextvars.ContextVar("edward_held_threads", default=frozenset())
 

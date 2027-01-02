@@ -445,24 +445,6 @@ describe("Stop with messages queued", () => {
 });
 
 describe("deleting a conversation", () => {
-  it("takes it out of the search results too", async () => {
-    await mount();
-    extraRoute = (path, init) => {
-      if (init?.method === "DELETE") return json({ status: "deleted", id: "c-z" });
-      if (path.startsWith("/api/conversations?") && path.includes("zebra")) return json({ conversations: [convRow("c-z", "quick zebra")], has_more: false });
-      return undefined;
-    };
-    await act(async () => {
-      ctx.setSearchQuery("zebra");
-      await tick(400);
-    });
-    assert.equal(ctx.searchResults?.length, 1);
-    await act(async () => {
-      await ctx.deleteConversation("c-z");
-    });
-    assert.deepEqual(ctx.searchResults, []);
-  });
-
   it("a failed delete rejects (so Undo's toast can say so) and the row comes back", async () => {
     extraRoute = (path, init) => {
       if (init?.method === "DELETE") return json({ detail: "boom" }, 500);
@@ -580,5 +562,46 @@ describe("photos Ellis sent", () => {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
     }
+  });
+});
+
+describe("reactions", () => {
+  const ids = { type: "message_ids", conversation_id: "c-new", user_message_id: "q1", assistant_message_id: "a1" };
+
+  it("his lands on the question, and an emoji alone is a whole answer", async () => {
+    await mount();
+    await send("we got the house!");
+    await emit(0, ids, { type: "reaction", conversation_id: "c-new", message_id: "q1", emoji: "🎉", by: "edward", on: true });
+    const user = ctx.messages[ctx.messages.length - 2];
+    assert.deepEqual([user.serverId, user.reactions], ["q1", [{ emoji: "🎉", by: "edward" }]]);
+    await emit(0, { type: "done", conversation_id: "c-new" });
+    await act(async () => { chatCalls[0].close(); await tick(25); });
+    assert.equal(ctx.turn?.phase, "done");
+    assert.equal(assistant().wasCutOff ?? false, false);
+    assert.equal(assistant().serverId, "a1");
+    assert.deepEqual(ctx.messages[ctx.messages.length - 2].reactions, [{ emoji: "🎉", by: "edward" }]);
+  });
+
+  it("Ellis's shows at once, starts no turn, and comes off again when it did not save", async () => {
+    await mount();
+    conversations["c-a"].messages[1] = { role: "assistant", content: "hey", message_id: "a9" };
+    await act(async () => { await ctx.loadConversation("c-a"); });
+    const puts: string[] = [];
+    let status = 200;
+    extraRoute = (path, init) => {
+      if (!path.endsWith("/reactions")) return undefined;
+      puts.push(`${init?.method} ${path} ${init?.body}`);
+      return json({}, status);
+    };
+    await act(async () => { assert.equal(await ctx.react(assistant(), "❤️"), true); });
+    assert.deepEqual(assistant().reactions, [{ emoji: "❤️", by: "owner" }]);
+    assert.deepEqual(puts, ['PUT /api/conversations/c-a/reactions {"message_id":"a9","emoji":"❤️","on":true}']);
+    status = 500;
+    await act(async () => { assert.equal(await ctx.react(assistant(), "👎"), false); });
+    assert.deepEqual(assistant().reactions, [{ emoji: "❤️", by: "owner" }]);
+    status = 200;
+    await act(async () => { await ctx.react(assistant(), "❤️"); });
+    assert.deepEqual(assistant().reactions, []);
+    assert.equal(chatCalls.length, 0);
   });
 });

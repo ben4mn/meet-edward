@@ -75,11 +75,11 @@ async function ensureWorklet(ctx: AudioContext): Promise<boolean> {
 export function useMicStream(options: UseMicStreamOptions): UseMicStreamReturn {
   const { targetSampleRate = 16000 } = options;
   const [isActive, setIsActive] = useState(false);
-  // Open or opening: a new deploy's reload waits (lib/buildReload.ts).
-  // Whoever is talking to Edward hands-free — on /hub/ask nobody touches
-  // the screen — sends no tap for minutes, and a reload ended the
-  // conversation mid-sentence (2026-09-27 review). Set before the grant, so
-  // a stop-then-start (the phone waking) never leaves a gap.
+  // Open or opening: a new deploy's reload waits (lib/buildReload.ts). Whoever
+  // is talking to Edward hands-free — on /hub/ask nobody touches the screen —
+  // sends no tap for minutes, and a reload ended the conversation mid-sentence.
+  // Set before the grant, so a stop-then-start (the phone waking) never leaves a
+  // gap.
   const [open, setOpen] = useState(false);
   useBuildReloadHold(open);
 

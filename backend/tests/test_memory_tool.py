@@ -1,4 +1,4 @@
-"""``memory`` — one tool for memories and documents (tools-spec §3.11).
+"""``memory`` — one tool for memories and documents.
 
 Each action wraps today's implementation. The rails: no hard delete from
 Edward's own turns (``remember_forget`` is not reachable — 23 wake calls in
@@ -38,7 +38,7 @@ class Recorder:
 def tools(monkeypatch):
     names = ["remember", "remember_update", "close_intention", "remember_search", "update_memory_confidence",
              "how_do_i_know", "forget_about", "read_document", "save_document", "edit_document",
-             "search_documents", "list_documents", "remember_forget", "delete_document"]
+             "search_documents", "list_documents"]
     recs = SimpleNamespace(**{n: Recorder() for n in names})
     for n in names:
         monkeypatch.setattr(legacy, n, getattr(recs, n))
@@ -131,7 +131,6 @@ class TestNothingIsDeleted:
                 await run(WAKE, action=action, query="x", content="x", id="m1", outcome="o", title="t")
             except ToolFailure:
                 pass
-        assert tools.remember_forget.calls == [] and tools.delete_document.calls == []
 
     async def test_forget_runs_only_in_owners_own_conversation(self, tools):
         for policy in (WAKE, P.TurnPolicy(source="ping"), P.TurnPolicy(source="scheduled_event", owner_asked=True),
@@ -184,3 +183,24 @@ class TestOwnersRowsOnTheDatabase:
             await MEM.memory_impl(action="doc_edit", id=doc.id, append="note: rain")
         got = await get_document_by_id(doc.id)
         assert got.content == "mood: busy\nnext: walk\nnote: rain"
+
+    async def test_doc_edit_on_repeated_text_shows_the_lines_and_takes_an_occurrence(self, clean_db):
+        """The text to replace must be there once; the lines are named."""
+        from services.document_service import Document, get_document_by_id, save_document
+
+        doc = await save_document(Document(id=None, title="Edward: state",
+                                           content="## Today\n- open: none\n## Tomorrow\n- open: none\n- walk",
+                                           tags="state"))
+        with P.policy_scope(WAKE):
+            with pytest.raises(ToolFailure) as exc:
+                await MEM.memory_impl(action="doc_edit", id=doc.id, old="- open: none", new="- open: Ian")
+            msg = str(exc.value)
+            assert "2 times" in msg and "occurrence" in msg
+            assert "line 2: - open: none" in msg and "line 4: - open: none" in msg
+            out = await MEM.memory_impl(action="doc_edit", id=doc.id, old="- open: none", new="- open: Ian",
+                                        occurrence=2)
+            assert out.startswith("Document updated")
+            with pytest.raises(ToolFailure, match="occurrence"):
+                await MEM.memory_impl(action="doc_edit", id=doc.id, old="- open: none", new="x", occurrence=3)
+        got = await get_document_by_id(doc.id)
+        assert got.content == "## Today\n- open: none\n## Tomorrow\n- open: Ian\n- walk"

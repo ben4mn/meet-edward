@@ -1,9 +1,9 @@
-// The stage on /screen (2026-09-28), drawn: the pieces where the scene put
-// them, one live Edward, his words beside him, his thinking only while a turn
-// runs, the why receipt bottom-left, and night. Round 2: when no turn runs
-// his mind drifts through his recent thoughts (labelled as past, quieter than
-// live), thought bubbles rise once, he wanders now and then, the lane keeps
-// clear of the compose bar, and Ellis at the desk gets the normal stage.
+// The stage on /screen, drawn: the pieces where the scene put them, one live
+// Edward, his words beside him, his thinking only while a turn runs, the why
+// receipt bottom-left, and night. Round 2: when no turn runs his mind drifts
+// through his recent thoughts (labelled as past, quieter than live), thought
+// bubbles rise once, he walks only when he chooses to, the lane keeps clear of
+// the compose bar, and Ellis at the desk gets the normal stage.
 
 import { afterEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
@@ -11,6 +11,7 @@ import React from "react";
 import { act, cleanup, render } from "@testing-library/react";
 
 import { Stage } from "../app/(display)/display/components/Stage.tsx";
+import { setMoving, walkTo } from "../lib/clay/moves.ts";
 import type { ScreenPresence } from "../app/(display)/display/lib/screenPresence.ts";
 import { stageFromSnapshot, type StagePiece, type StageView } from "../app/(display)/display/lib/stageModel.ts";
 import type { RecentThought, ScreenLive } from "../app/(display)/display/lib/thinkingModel.ts";
@@ -146,8 +147,52 @@ describe("Stage", () => {
     const note = container.querySelector('[data-piece="thought"]') as HTMLElement;
     assert.equal(note.dataset.dimmed, "true", "the note under the lane fades back");
     const later = container.querySelector('[data-piece="later"]') as HTMLElement;
-    assert.notEqual(later.dataset.dimmed, "true", "the list across the stage does not");
+    assert.notEqual(later.dataset.dimmed, "true", "the list across the stage does not fade out");
+    assert.equal(later.dataset.aside, "true", "but it steps back: his thoughts are the main thing");
     assert.equal(container.querySelector("[data-edward-status] > span:last-child")?.textContent, "Thinking");
+  });
+
+  it("nothing steps back when he is not thinking; a running timer never does", () => {
+    const quiet = render(<Stage {...props()} />);
+    assert.equal(quiet.container.querySelectorAll("[data-aside]").length, 0);
+    cleanup();
+    const v = view();
+    const timer = p("pasta", "timer", 17, 7, 6, 4, { title: "Pasta", started_at: ago(60), ends_at: new Date(NOW + 60_000).toISOString() });
+    v.scene = { ...v.scene, pieces: [...PIECES, timer] };
+    const { container } = render(<Stage {...props({ view: v, live: THINKING })} />);
+    assert.equal((container.querySelector('[data-piece="pasta"]') as HTMLElement).dataset.aside, undefined);
+  });
+
+  it("when a turn ends its thoughts stay up as Just thought, and his line stops saying Thinking", () => {
+    const { container, rerender } = render(<Stage {...props({ live: THINKING })} />);
+    const line = [...container.querySelectorAll(".st-thought-line")].find((x) => /Parker asked/.test(x.textContent ?? ""));
+    const ended: ScreenLive = {
+      thinking: null, now: "",
+      folded: [{ text: "I shouldn't answer for him.", about: "messages", at: ago(1), tools: 1, turn: "t1", lines: THINKING.thinking!.lines }],
+    };
+    rerender(<Stage {...props({ live: ended })} />);
+    const lane = container.querySelector("[data-lane=thinking]") as HTMLElement;
+    assert.equal(lane.dataset.settled, "true");
+    assert.match(lane.textContent ?? "", /^Just thought5:51 pm/);
+    assert.ok(lane.contains(line!), "the same line, not a new one fading in");
+    assert.equal(lane.querySelector(".st-pip, .st-caret"), null, "nothing live about it");
+    assert.equal(container.querySelector("[data-edward-status] > span:last-child")?.textContent, "Resting");
+  });
+
+  it("thoughts that arrive together come up one at a time", () => {
+    mock.timers.enable({ apis: ["setTimeout", "Date"], now: NOW });
+    try {
+      const start: ScreenLive = { ...THINKING, thinking: { ...THINKING.thinking!, lines: [], receipts: [] } };
+      const { container, rerender } = render(<Stage {...props({ live: start })} />);
+      const lines = () => [...container.querySelectorAll(".st-thought-line")].map((x) => x.textContent);
+      assert.deepEqual(lines(), ["Reading your messages…"]);
+      rerender(<Stage {...props({ live: THINKING })} />);
+      assert.deepEqual(lines(), ["Parker asked about Saturday."]);
+      act(() => mock.timers.tick(3_000));
+      assert.deepEqual(lines(), ["Parker asked about Saturday.", "I shouldn't answer for him."]);
+    } finally {
+      mock.timers.reset();
+    }
   });
 
   it("while his thinking fills the lane, the lane is his receipt: no why line under it", () => {
@@ -163,6 +208,17 @@ describe("Stage", () => {
     assert.equal(root.dataset.compact, "true");
     assert.ok(container.querySelector("[data-lane=speech]"));
     assert.equal(container.querySelectorAll('[data-piece][data-dimmed="true"]').length, 0);
+  });
+
+  it("while Ellis's ask holds, his small box narrows rather than cover what Ellis asked for", () => {
+    const asked = { at: ago(120), until: new Date(NOW + 600_000).toISOString() };
+    const v = view({ asked });
+    const card = p("today", "note", 16, 7, 7, 4, { body: "Mine." });
+    v.scene = { ...v.scene, pieces: [card], me: { ...v.scene.me, rect: { x: 4, y: 7, w: 4, h: 5 } } };
+    const { container } = render(<Stage {...props({ view: v, live: THINKING })} />);
+    const lane = container.querySelector("[data-lane=thinking]") as HTMLElement;
+    assert.equal(lane.style.left, "33.3333%");
+    assert.equal(lane.style.width, "33.3333%", "cells 8 to 16, up to the card");
   });
 
   it("the dot beside his line is his light while he thinks, whatever waits", () => {
@@ -233,8 +289,7 @@ describe("Stage", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// On his mind (round 2)
+// On his mind
 // ---------------------------------------------------------------------------
 
 /** A rand that returns the given values in turn, then repeats the last. */
@@ -414,14 +469,35 @@ describe("Stage — around the compose bar's reply card", () => {
   });
 });
 
-describe("Stage — wandering", () => {
+const roam = { id: "r1", moves: [], loop: false, roam: true, age_s: 0, left_s: 900 };
+
+describe("Stage — walking when he chooses to", () => {
+  afterEach(() => setMoving(null));
+
   const OPEN: StagePiece[] = [p("title", "words", 1, 1, 14, 2, { text: "A quiet Monday afternoon." })];
   const open = (x: number) => {
     const v = view();
     return { ...v, scene: { ...v.scene, pieces: OPEN, me: { ...v.scene.me, rect: { x, y: 7, w: 4, h: 5 } } } };
   };
 
-  it("every one to four minutes he walks somewhere else on the floor, and his lane is laid out from there", () => {
+  it("left alone he never walks; a place he names is one walk there, and it says how long", () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const { container } = render(<Stage {...props({ view: open(4), rand: seq(0.99), wanderEnabled: true })} />);
+      const edward = () => container.querySelector("[data-stage-edward]") as HTMLElement;
+      act(() => mock.timers.tick(3_600_000));
+      assert.equal(edward().style.left, "16.6667%", "an hour, not a step");
+      let ms = 0;
+      act(() => void (ms = walkTo("right")));
+      assert.equal(ms, 8_000);
+      assert.equal(edward().style.left, "58.3333%");
+      assert.equal(walkTo("right"), 0, "he is there");
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("strolling, he walks somewhere else on the floor, and his lane is laid out from there", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const { container } = render(<Stage {...props({ view: open(4), live: MIND, rand: seq(0.99), wanderEnabled: true })} />);
@@ -429,15 +505,14 @@ describe("Stage — wandering", () => {
       const root = () => container.querySelector("[data-stage]") as HTMLElement;
       assert.equal(edward().style.left, "16.6667%");
       assert.equal(root().dataset.laneSide, "right");
-      act(() => mock.timers.tick(59_000));
-      assert.equal(edward().style.left, "16.6667%", "not before a minute");
-      act(() => mock.timers.tick(180_000));
-      assert.equal(edward().style.left, "83.3333%", "the far end of the free floor");
+      act(() => setMoving(roam));
+      act(() => mock.timers.tick(1_500));
+      assert.equal(edward().style.left, "58.3333%", "the far end of the free floor, short of the type field");
       assert.equal(edward().dataset.walk, "walk", "the floor is clear: he walks");
-      assert.match(edward().getAttribute("style") ?? "", /--st-walk-ms:\s*4000ms/);
+      assert.match(edward().getAttribute("style") ?? "", /--st-walk-ms:\s*8000ms/); // 0.8 s a cell
       assert.equal(root().dataset.laneSide, "left", "his lane follows him");
       assert.equal(container.querySelector("[data-lane=mind]"), null, "his mind waits while he walks");
-      act(() => mock.timers.tick(4_000));
+      act(() => mock.timers.tick(10_000));
       assert.ok(container.querySelector("[data-lane=mind]"), "and comes back beside him when he arrives");
     } finally {
       mock.timers.reset();
@@ -448,7 +523,8 @@ describe("Stage — wandering", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const { container, rerender } = render(<Stage {...props({ view: open(4), rand: seq(0.99), wanderEnabled: true })} />);
-      act(() => mock.timers.tick(240_000));
+      act(() => setMoving(roam));
+      act(() => mock.timers.tick(1_500));
       const edward = () => container.querySelector("[data-stage-edward]") as HTMLElement;
       assert.notEqual(edward().style.left, "16.6667%");
       rerender(<Stage {...props({ view: open(6), rand: seq(0.99), wanderEnabled: true })} />);
@@ -465,13 +541,14 @@ describe("Stage — wandering", () => {
     try {
       const { container, rerender } = render(<Stage {...props({ view: open(4), rand: seq(0.99), wanderEnabled: true })} />);
       const edward = () => container.querySelector("[data-stage-edward]") as HTMLElement;
-      act(() => mock.timers.tick(240_000));
-      assert.equal(edward().style.left, "83.3333%", "he wandered to x 20");
+      act(() => setMoving(roam));
+      act(() => mock.timers.tick(1_500));
+      assert.equal(edward().style.left, "58.3333%", "he wandered to x 14");
       const next = open(4);
       next.scene = {
         ...next.scene,
         updated_at: "2026-09-28T22:40:00+00:00",
-        pieces: [...OPEN, p("note", "note", 18, 5, 6, 6, { body: "Where he was standing." })],
+        pieces: [...OPEN, p("note", "note", 14, 5, 6, 6, { body: "Where he was standing." })],
       };
       rerender(<Stage {...props({ view: next, rand: seq(0.99), wanderEnabled: true })} />);
       assert.equal(edward().style.left, "16.6667%", "back on the scene's spot");

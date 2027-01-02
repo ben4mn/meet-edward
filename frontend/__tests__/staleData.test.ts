@@ -1,6 +1,6 @@
-// R/G red for the panel staleness helper. A panel that hasn't gotten
-// a fresh poll in 2.5× its expected interval shows a faint badge so
-// the user knows the data isn't live.
+// For the panel staleness helper. A panel that hasn't gotten a fresh poll in
+// 2.5× its expected interval shows a faint badge so the user knows the data
+// isn't live.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

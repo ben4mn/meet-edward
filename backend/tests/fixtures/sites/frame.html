@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Claim form</title></head>
+<body>
+<h3 id="where"></h3>
+<p>Your claim goes in here.</p>
+<p><input id="name" placeholder="Full name">
+  <select id="kind"><option value="">What happened?</option><option value="lost">Lost</option><option value="late">Late</option></select></p>
+<p><button type="button" id="proof">Attach proof</button><input type="file" id="file" multiple style="display:none">
+  <button type="button" id="send">Send claim</button></p>
+<pre id="got"></pre>
+<script>
+  // One small form, embedded by frames.html and outer.html from several origins.
+  // Like many a form it asks "Leave site?" once something is typed in it.
+  const $ = (id) => document.getElementById(id);
+  addEventListener("beforeunload", (e) => { if ($("name").value) e.preventDefault(); });
+  $("where").textContent = "The " + (new URLSearchParams(location.search).get("name") || "plain") + " form";
+  $("proof").addEventListener("click", () => $("file").click());
+  $("send").addEventListener("click", () => {
+    const files = [...$("file").files].map((f) => f.name).join(" and ");
+    $("got").textContent = "Claim sent: " + [$("name").value, $("kind").value, files].filter(Boolean).join(", ");
+  });
+</script>
+</body>
+</html>

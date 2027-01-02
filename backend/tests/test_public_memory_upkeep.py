@@ -2,15 +2,11 @@
 
 The public build has no owner, pets or family baked in: the decay pass holds
 rows that name the household's pets and people (``EDWARD_SENSITIVE_NAMES``
-plus ``EDWARD_HOUSEHOLD`` other than the owner), the reminder-echo rule and
-the forget refusal know the owner by ``EDWARD_OWNER_NAME``, and the
-instruction horizon covers every instruction unless
-``EDWARD_INSTRUCTION_HORIZON_SINCE`` exempts a migrated install's backlog.
+plus ``EDWARD_HOUSEHOLD`` other than the owner), and the forget refusal
+knows the owner by ``EDWARD_OWNER_NAME``.
 """
 
 from __future__ import annotations
-
-from datetime import datetime, timezone
 
 import pytest
 
@@ -58,36 +54,6 @@ def test_an_unset_household_adds_no_names(monkeypatch):
     monkeypatch.delenv("EDWARD_HOUSEHOLD", raising=False)
     assert sensitive_names() == ()
     assert is_sensitive("Remind me to buy milk") is False, "the household fallback ('Me') is never a name"
-
-
-@pytest.mark.unit
-def test_a_reminder_echo_names_the_configured_owner(monkeypatch):
-    from services.memory_decay_service import is_reminder_echo
-
-    monkeypatch.setenv("EDWARD_OWNER_NAME", "Ellis")
-    assert is_reminder_echo("Edward should remind Ellis about the dentist") is True
-    assert is_reminder_echo("Edward reminded the owner about the dentist") is True
-    monkeypatch.setenv("EDWARD_OWNER_NAME", "Sam")
-    assert is_reminder_echo("Edward should remind Sam about the dentist") is True
-    assert is_reminder_echo("Edward should remind Ellis about the dentist") is False
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("raw,expected", [
-    (None, datetime(1970, 1, 1, tzinfo=timezone.utc)),
-    ("", datetime(1970, 1, 1, tzinfo=timezone.utc)),
-    ("2026-09-28", datetime(2026, 9, 28, tzinfo=timezone.utc)),
-    ("2026-09-28T06:00:00Z", datetime(2026, 9, 28, 6, tzinfo=timezone.utc)),
-    ("not a date", datetime(1970, 1, 1, tzinfo=timezone.utc)),
-])
-def test_the_instruction_horizon_start_is_configurable(monkeypatch, raw, expected):
-    from services.memory_decay_service import _instruction_horizon_since
-
-    if raw is None:
-        monkeypatch.delenv("EDWARD_INSTRUCTION_HORIZON_SINCE", raising=False)
-    else:
-        monkeypatch.setenv("EDWARD_INSTRUCTION_HORIZON_SINCE", raw)
-    assert _instruction_horizon_since() == expected
 
 
 @pytest.mark.unit

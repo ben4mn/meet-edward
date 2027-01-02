@@ -72,9 +72,11 @@ export function HealthStrip({ lines: given }: { lines?: Record<RoomId, RoomLine>
                 <Icon aria-hidden />
               </span>
               <span className="min-w-0 flex-1 lg:w-full">
-                <span className="flex items-baseline gap-2">
+                <span className="flex flex-wrap items-baseline gap-x-2">
                   <span className="text-callout text-text-primary">{room.label}</span>
-                  <span className="min-w-0 truncate text-footnote text-text-muted lg:hidden">{room.question}</span>
+                  {/* Wraps under the name rather than "The machine and the …"
+                      in the open Duo's narrower column. */}
+                  <span className="min-w-0 text-footnote text-text-muted lg:hidden">{room.question}</span>
                 </span>
                 <span className="mt-0.5 hidden text-footnote text-text-muted lg:block">{room.question}</span>
                 <span className="mt-1 flex items-start gap-2 text-footnote text-text-secondary lg:mt-3">

@@ -1,5 +1,4 @@
-"""Follow-through: a promise made in a ping is kept in that chat
-(proactivity spec §2.3(a), G10; 2026-10-11).
+"""Follow-through: a promise made in a ping is kept in that chat.
 
 The two-way relay is the pattern worth keeping: Edward is asked in a group,
 says he'll look, and comes back to the group with the answer. In code:
@@ -23,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.area1_fakes import hide_pings, install_pings_hooks, install_turn_policy
+from tests.policy_fakes import hide_pings, install_pings_hooks, install_turn_policy
 from tests.test_mind_service import _S, _const, _pack
 
 NOW = datetime(2026, 10, 7, 23, 58, tzinfo=timezone.utc)
@@ -77,7 +76,7 @@ async def test_an_event_made_while_answering_a_ping_carries_the_chat(clean_db, m
         hooks.CURRENT_PING.reset(token)
     meta = json.loads(ev.event_metadata)
     assert meta["ping"] == {"ping_id": 41, "chat_identifier": "chat-trivia", "chat_guid": "any;+;chat-trivia",
-                            "is_group": True, "conversation_id": "ping-41"}
+                            "is_group": True, "conversation_id": "ping-41", "third_party": True}
     assert meta["why"] == "skis under $150" and meta["type"] == "mind_wake"
 
 
@@ -100,11 +99,14 @@ def test_ping_stamp_is_pure_and_keeps_an_existing_one():
     from services.scheduled_events_service import ping_stamp
 
     ctx = {"ping_id": 7, "chat_identifier": "c", "chat_guid": None, "is_group": False, "conversation_id": "ping-7",
-           "sends": [1], "tools": [], "must_answer": True}
+           "sends": [1], "tools": [], "must_answer": True, "third_party": True}
     assert ping_stamp(ctx) == {"ping_id": 7, "chat_identifier": "c", "chat_guid": None, "is_group": False,
-                               "conversation_id": "ping-7"}
+                               "conversation_id": "ping-7", "third_party": True}
     assert ping_stamp(None) is None
     assert ping_stamp({"ping_id": 7}) is None, "no chat, nothing to follow through in"
+    # Somebody who rang from a withheld number has no chat, and is still not Ellis
+    nobody = ping_stamp({"third_party": True, "chat_identifier": None, "conversation_id": "call-1"})
+    assert nobody["third_party"] is True and nobody["chat_identifier"] is None
 
 
 # ------------------------------------------------ follow_through_for --
@@ -176,7 +178,6 @@ async def test_a_self_wake_with_a_ping_may_reply_in_that_chat(monkeypatch):
     p = calls[0]["policy"]
     assert p.may_reach_people and p.may_push and not p.owner_asked
     assert p.reply_to == ("chat-trivia", "any;+;chat-trivia")
-    assert "send_imessage" in calls[0]["allowed_tools"] or "send_message" in calls[0]["allowed_tools"]
 
 
 @pytest.mark.unit
@@ -197,7 +198,7 @@ async def test_requested_by_owner_makes_it_his_ask(monkeypatch):
 
 
 @pytest.mark.unit
-async def test_a_self_wake_without_a_ping_reaches_only_owner(monkeypatch):
+async def test_a_self_wake_without_a_ping_replies_nowhere(monkeypatch):
     import services.mind_service as ms
 
     install_turn_policy(monkeypatch)
@@ -212,7 +213,6 @@ async def test_a_self_wake_without_a_ping_reaches_only_owner(monkeypatch):
     await ms.wake("self", extra="check the oven timer", event_meta={"type": "mind_wake", "why": "oven"})
     p = calls[0]["policy"]
     assert not p.may_reach_people and p.may_push and p.reply_to == ()
-    assert not {"send_imessage", "send_message"} & set(calls[0]["allowed_tools"])
 
 
 @pytest.mark.unit
@@ -315,9 +315,9 @@ async def test_follow_through_context_reads_the_chat_and_its_pings(monkeypatch):
     assert ctx["why"].startswith("tell the group")
 
 
-# ------------------------------------------- the reply check (AREA 2) --
+# ------------------------------------------- the reply check --
 #
-# Review 2026-10-11: AREA 2's tool loop nudges any turn whose policy has a
+# The tool loop nudges any turn whose policy has a
 # ``reply_to`` and that ends with no send there ("You were asked in <chat>
 # and haven't replied there. Reply with send_message…"), unless the
 # policy's final text answers (``final_text_is_reply``). A follow-through

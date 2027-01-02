@@ -9,7 +9,7 @@ Refs:
 - a local path — resolved with ``realpath`` and opened only under the
   owner's home, the temp dirs, ``/Volumes`` or file storage, never inside a
   credential store (``.ssh``, ``Keychains``, ``.codex``, a ``.env``…). Edward
-  has broad read access by design (2026-10-11); a viewer that only opens
+  has broad read access by design; a viewer that only opens
   pictures, PDFs, videos and sounds needs no wider deny list than that.
 - anything else (a URL; ``media:<id>`` until the store lands) ->
   ``MediaView(error="unsupported: …")``, and ``look`` uses its own path.
@@ -60,7 +60,7 @@ def _allowed_roots() -> Tuple[Path, ...]:
 
 def _denied(real: Path) -> Optional[str]:
     parts = set(real.parts)
-    if parts & _DENIED_PARTS or real.name in _DENIED_NAMES or real.name.startswith(".env"):
+    if (parts & _DENIED_PARTS or real.name in _DENIED_NAMES or real.name.startswith(".env")):
         return f"{real.name} is in a place for keys and passwords — not something I open"
     return None
 
@@ -106,6 +106,16 @@ async def _resolve(ref: str) -> Tuple[Optional[Path], str, Optional[str], Option
         p = Path(ref).expanduser()
         return p, p.name, None, None, False
     return None, "", None, f"unsupported: {ref[:80] or 'an empty ref'}", False
+
+
+async def locate(ref: str) -> Tuple[Optional[Path], str, Optional[str]]:
+    """Where what a chat or the app gave him (``attachment:<id>``,
+    ``file:<id>``) is on this Mac: (path, its name, what is wrong). For a page
+    that wants the file, and for his shell."""
+    path, name, _mime, error, _trusted = await _resolve(ref)
+    if path is not None and not path.is_file():
+        return None, name, NOT_DOWNLOADED
+    return path, name, error
 
 
 def _open(path: Path, *, trusted: bool) -> Tuple[Optional[int], Optional[Path], Optional[str]]:
@@ -176,6 +186,9 @@ def _image_view(fd: int, size: int, ref: str, name: str, suffix: str, max_images
                          error=f"that image is {human_size(size)} — too big to open")
     data = _read_fd(fd, IMAGE_MAX_BYTES + 1)
     images = []
+    # What somebody sent is bounded; a file opened by its path is shown whole.
+    edge = convert.MAX_EDGE if re.match(r"(?:attachment|media|file|https?):", ref) else convert.FULL_EDGE
+    note = ""
     try:
         from services.media import mediatool
         if suffix == ".gif" and max_images > 1 and mediatool.available():
@@ -183,14 +196,21 @@ def _image_view(fd: int, size: int, ref: str, name: str, suffix: str, max_images
     except ImportError:
         pass
     if not images:
-        jpeg = convert.jpeg_bytes_to_jpeg(data, suffix=suffix)
+        jpeg = convert.jpeg_bytes_to_jpeg(data, suffix=suffix, max_edge=edge)
         images = [jpeg] if jpeg else []
+        if jpeg and max(convert.jpeg_size(jpeg)[0] or 0, convert.jpeg_size(jpeg)[1] or 0) >= edge:
+            with tempfile.TemporaryDirectory(prefix="edward-media-") as td:
+                whole = Path(td) / f"in{suffix}"
+                whole.write_bytes(data)
+                note = convert.shrunk_note(*convert.image_size(whole), edge)
     if not images:
         return MediaView(kind="image", text=_header(ref, "image", name, size),
                          error="I couldn't convert that image")
     text = _header(ref, "image", name, size)
     if len(images) > 1:
         text += f" (an animation: {len(images)} frames)"
+    if note:
+        text += f"\n{note}"
     return MediaView(kind="image", images=images[:max_images], text=text)
 
 

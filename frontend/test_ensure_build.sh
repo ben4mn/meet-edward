@@ -386,6 +386,29 @@ check "no saved worker -> public/ left as it is, and says so" \
 check "the rollback's leftovers are never committed" \
     "$(cd "$HERE" && git check-ignore .next.prev/x .next.rollback/x .next.bad/x .next-staging/x | wc -l | tr -d ' ')" "4"
 
+echo "a release never builds in place:"
+# A release (~/edward-releases/releases/<name>, RELEASE.json at its root)
+# carries its own finished build; its files carry the commit's time and
+# anything newer (next-pwa's public/, a tsconfig rewrite) must not rebuild it.
+RL="$TMP/release"; mkdir -p "$RL/frontend/app" "$RL/frontend/.next"; echo '{}' > "$RL/RELEASE.json"
+echo x > "$RL/frontend/app/page.tsx"; echo "REL" > "$RL/frontend/.next/BUILD_ID"
+sleep 1; echo y > "$RL/frontend/app/page.tsx"
+: > "$TMP/npm.calls"
+cat > "$STUBS/npm" <<'EOF2'
+#!/bin/bash
+echo "npm $*" >> "$NPM_CALLS_FILE"
+exit 0
+EOF2
+chmod +x "$STUBS/npm"
+OUT="$(PATH="$STUBS:$PATH" NPM_CALLS_FILE="$TMP/npm.calls" ensure_build "$RL/frontend" 2>&1)"; RC=$?
+check "a release with its BUILD_ID serves it, newer files or not" "$RC" "0"
+check "-> no build ran" "$(wc -l < "$TMP/npm.calls" | tr -d ' ')" "0"
+check "-> it says it is a release" "$(grep -c 'a release: serving its own build' <<<"$OUT")" "1"
+rm -f "$RL/frontend/.next/BUILD_ID"
+OUT="$(PATH="$STUBS:$PATH" NPM_CALLS_FILE="$TMP/npm.calls" ensure_build "$RL/frontend" 2>&1)"; RC=$?
+check "a release without its build fails" "$RC" "1"
+check "-> still no build" "$(wc -l < "$TMP/npm.calls" | tr -d ' ')" "0"
+
 echo
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

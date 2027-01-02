@@ -1,4 +1,4 @@
-"""Edward fetches only the public internet (2026-10-11).
+"""Edward fetches only the public internet.
 
 A link someone texts Edward is untrusted. Fetched naively it can point at
 this Mac: Postgres (:5432, :5433), the backend (:8000), the frontend

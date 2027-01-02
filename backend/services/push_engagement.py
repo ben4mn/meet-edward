@@ -1,11 +1,8 @@
 """Push engagement — did the owner act on what we pushed?
 
-Two writers remain (mind rebuild Phase 8): ``mark_event_acted_on`` (the
+Two writers remain: ``mark_event_acted_on`` (the
 push-outcome detector) and ``mark_recent_pushes_acted`` (a chat message
-within half an hour of a push counts as acting on it). The per-entity
-affinity table and the relationship-thread refresh that used to hang off
-them are gone with the engine layer; what a person would remember is in
-``memories``.
+within half an hour of a push counts as acting on it).
 """
 
 from __future__ import annotations

@@ -1,5 +1,7 @@
+"""The owner's chat over SSE: send, Stop, a reply that outlives the app, the greeting."""
+
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 import asyncio
 import contextvars
 import json
@@ -9,16 +11,16 @@ from typing import Optional
 
 from langchain_core.messages import HumanMessage
 
-from models import ChatRequest
-from services.graph import get_graph, stream_with_memory, stream_with_memory_events, chat_with_memory, EventType
+from services.graph import get_graph, stream_with_memory_events, chat_with_memory
 from services.settings_service import get_settings
 from services.owner import owner_name, owner_text
+from services import answer_ui, chat_detached
 from services.conversation_service import (
     create_conversation,
     conversation_exists,
+    owner_said,
     increment_message_count,
 )
-from services.memory_service import retrieve_memories
 from services.voice_service import get_voice_service
 from services.voice.memo import (
     compose_memo_message,
@@ -30,14 +32,6 @@ router = APIRouter()
 
 # Max file size for chat uploads (10 MB)
 CHAT_UPLOAD_MAX_SIZE = 10 * 1024 * 1024
-
-# Allowed MIME types for chat attachments
-CHAT_ATTACHMENT_MIME_TYPES = {
-    "image/png", "image/jpeg", "image/gif", "image/webp",
-    "application/pdf",
-    "text/plain", "text/csv", "application/json",
-}
-
 
 OPEN_ENTRY_REFUSAL = "Edward is still writing this entry — open it again in a moment."
 
@@ -112,7 +106,7 @@ async def _parse_chat_request(request: Request):
                 # Store file in persistent storage
                 file_id = None
                 try:
-                    from services.file_storage_service import store_file, ALLOWED_MIME_TYPES
+                    from services.file_storage_service import store_file
                     # Temporarily add chat attachment types to allowed list if needed
                     stored = await store_file(
                         file_data=file_data,
@@ -166,11 +160,245 @@ async def _parse_chat_request(request: Request):
         return body.get("message", ""), body.get("conversation_id"), []
 
 
+async def _turn_options(request: Request):
+    """(detachable, client_message_id) from a parsed chat request: a JSON
+    field or form field ``detachable`` (or the ``X-Edward-Detachable: 1``
+    header), and ``client_message_id`` — the client's id for this message,
+    so a retry follows the turn it already started instead of running it
+    twice. The body is already read (Starlette keeps it)."""
+    def truthy(value) -> bool:
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+
+    raw_detach = request.headers.get("x-edward-detachable")
+    raw_id = request.headers.get("x-edward-client-message-id")
+    try:
+        if "multipart/form-data" in request.headers.get("content-type", ""):
+            form = await request.form()
+            raw_detach = form.get("detachable") or raw_detach
+            raw_id = form.get("client_message_id") or raw_id
+        else:
+            body = await request.json()
+            if isinstance(body, dict):
+                raw_detach = body.get("detachable", raw_detach)
+                raw_id = body.get("client_message_id") or raw_id
+    except Exception:  # noqa: BLE001 — no options is the old behaviour
+        pass
+    return (truthy(raw_detach) if raw_detach is not None else False), chat_detached.clean_client_id(raw_id)
+
+
+async def _open_turn(message: str, conversation_id: Optional[str], attachments):
+    """What every streamed chat turn does before it runs: the conversation
+    row (a new one titled by the message), the message as the model sees
+    it, and the owner's engagement mark. Returns (conversation_id,
+    message_for_model, settings, graph)."""
+    settings = await get_settings()
+    graph = await get_graph()
+
+    # A client may hand us an id that has no row yet (voice mode
+    # allocates the id up front and only creates the row on the first
+    # spoken turn). Treat that like a new conversation so the message
+    # shows up in the sidebar instead of vanishing.
+    is_new_conversation = conversation_id is None or not await conversation_exists(conversation_id)
+    _refuse_open_entry(conversation_id, is_new_conversation)
+    conversation_id = conversation_id or str(uuid.uuid4())
+
+    # Create or update conversation record
+    if is_new_conversation:
+        # Use first 50 chars of message as title
+        title = (message or "Image upload")[:50].strip()
+        if len(title) > 50:
+            title += "..."
+        await create_conversation(conversation_id, title)
+    else:
+        await increment_message_count(conversation_id)
+        # The owner writing in a chat a question waits in answers it (and the
+        # cards of 2026-12-21; never raises).
+        from services import question_service
+
+        await question_service.heard_in_chat(conversation_id, message)
+    await owner_said(conversation_id, message)
+
+    message_for_model = await _message_with_artifact_context(
+        conversation_id=conversation_id,
+        message=message,
+        attachments=attachments if attachments else None,
+    )
+
+    # D3 — user is actively chatting. Fire-and-forget mark recent
+    # pushes as acted so the dispatcher's base-rate prompt reflects
+    # engagement. Failures are swallowed.
+    try:
+        from services.push_engagement import mark_recent_pushes_acted
+        asyncio.create_task(mark_recent_pushes_acted(within_minutes=30))
+    except Exception:
+        pass
+    return conversation_id, message_for_model, settings, graph
+
+
+def _memo_event(conversation_id: str, message: str, attachments) -> Optional[dict]:
+    """Voice memo: the user bubble was posted with an empty message; tell
+    the UI what was actually said, and where the audio lives, before
+    Edward starts answering."""
+    memo_attachments = [a for a in (attachments or []) if a.get("kind") == "voice_memo"]
+    if not memo_attachments:
+        return None
+    return {
+        "type": "user_message",
+        "conversation_id": conversation_id,
+        "content": message,
+        "attachments": [
+            {
+                "file_id": a.get("file_id"),
+                "filename": a.get("filename"),
+                "mime_type": a.get("mime_type"),
+                "size": a.get("size", 0),
+                "transcript": a.get("transcript", ""),
+            }
+            for a in memo_attachments
+        ],
+    }
+
+
+SSE_HEADERS = {
+    # no-transform stops upstream proxies from rewriting the
+    # body; X-Accel-Buffering: no tells cloudflared / Next.js
+    # rewrites not to coalesce per-token frames into one big
+    # chunk at the end (the bug fix this header lands).
+    "Cache-Control": "no-cache, no-transform",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
+
+
+def _start_detached_turn(*, conversation_id, message, message_for_model, settings, graph, attachments,
+                         client_message_id, origin, draws_ui=False):
+    """Run the turn as its own task (``services/chat_detached.py``): a
+    stream only follows it, so the owner leaving the app does not end it."""
+    async def events():
+        from services.graph.tools import set_current_conversation_id
+
+        # This runs in the turn task's own context: every step sees it.
+        set_current_conversation_id(conversation_id)
+        memo = _memo_event(conversation_id, message, attachments)
+        if memo is not None:
+            yield memo
+        async for event in _wrap_chat_stream(
+            message=message_for_model,
+            conversation_id=conversation_id,
+            system_prompt=settings.system_prompt,
+            model=settings.model,
+            temperature=settings.temperature,
+            graph=graph,
+            attachments=attachments if attachments else None,
+            debug_streaming=getattr(settings, "debug_streaming", False),
+            draws_ui=draws_ui,
+        ):
+            yield event
+
+    return chat_detached.start_run(conversation_id, events, client_message_id=client_message_id, origin=origin)
+
+
+def _follow_response(run, after: int = 0) -> StreamingResponse:
+    """An SSE stream that follows ``run`` from ``after``: the same events,
+    each with its ``seq``, and a ``: heartbeat`` every 10 s idle. Closing it
+    leaves the turn running."""
+    async def generate():
+        async for event in run.follow(after=after, heartbeat_s=10.0):
+            yield ": heartbeat\n\n" if event is None else f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers=SSE_HEADERS)
+
+
+def _accepted(run) -> dict:
+    cid = run.conversation_id
+    return {
+        "conversation_id": cid,
+        "turn_id": run.id,
+        "client_message_id": run.client_message_id,
+        "stream": f"/api/chat/{cid}/stream",
+        "processing": f"/api/chat/{cid}/processing",
+        "stop": f"/api/chat/{cid}/stop",
+    }
+
+
 @router.get("/chat/{conversation_id}/processing")
 async def is_processing(conversation_id: str):
-    """Check if a conversation is currently being streamed/processed."""
+    """Check if a conversation is currently being streamed/processed.
+
+    ``detached`` is true while a turn runs as its own task (one a client
+    marked detachable, or ``POST /chat/detached``); ``seq`` is the last
+    event it has, for ``GET /chat/{id}/stream?after=``."""
     from services.heartbeat.heartbeat_service import _active_chats
-    return {"processing": conversation_id in _active_chats}
+
+    detached = chat_detached.is_running(conversation_id)
+    run = chat_detached.current(conversation_id) if detached else None
+    return {
+        "processing": conversation_id in _active_chats or detached,
+        "detached": detached,
+        "seq": run.last_seq if run is not None else 0,
+    }
+
+
+@router.post("/chat/{conversation_id}/stop")
+async def stop_turn(conversation_id: str):
+    """The owner's Stop for a turn that outlives its stream: cancel it now. (A
+    stream that is not detachable is stopped by closing it, as before.)
+
+    The key may also be the message's ``client_message_id``: a new chat
+    stopped before its first event has no id the phone knows yet."""
+    if await chat_detached.stop(conversation_id):
+        return {"stopped": True}
+    run = chat_detached.find_by_client_id(chat_detached.clean_client_id(conversation_id))
+    if run is not None and run.running:
+        return {"stopped": await chat_detached.stop(run.conversation_id)}
+    return {"stopped": False}
+
+
+@router.get("/chat/{conversation_id}/stream")
+async def resume_stream(conversation_id: str, after: int = 0):
+    """Re-attach to a running (or just finished) detached turn: its events
+    with ``seq > after``, then the live ones until ``done``. 404 when the
+    thread has none — the answer, if any, is in the conversation."""
+    run = chat_detached.current(conversation_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No turn is running in this conversation.")
+    if run.trimmed_past(after):
+        # The log no longer starts where the client left off: read the thread.
+        raise HTTPException(status_code=410, detail="That part of the turn is no longer kept.")
+    return _follow_response(run, after=max(0, after))
+
+
+@router.post("/chat/detached", status_code=202)
+async def chat_detached_turn(request: Request):
+    """Start the owner's turn with no stream at all — a notification reply, the
+    share sheet, Siri. Same body as ``POST /chat`` (JSON or multipart with
+    files) plus ``client_message_id`` (a retry with the same id starts
+    nothing). Answers 202 at once; the turn runs as a tracked task, and
+    with nobody following it at the end the owner gets one push to the thread."""
+    message, conversation_id, attachments = await _parse_chat_request(request)
+    if not message and not attachments:
+        raise HTTPException(status_code=400, detail="Message or files required")
+    _detachable, client_message_id = await _turn_options(request)
+
+    # A retry of this message — already started, or being opened right now
+    # by a request still in its awaits — follows that turn.
+    existing, claimed = await chat_detached.claim(client_message_id)
+    if existing is not None:
+        status = "already_running" if existing.running else "finished"
+        return JSONResponse(status_code=202, content={**_accepted(existing), "status": status})
+
+    try:
+        conversation_id, message_for_model, settings, graph = await _open_turn(
+            message, conversation_id, attachments)
+        run = _start_detached_turn(
+            conversation_id=conversation_id, message=message, message_for_model=message_for_model,
+            settings=settings, graph=graph, attachments=attachments, client_message_id=client_message_id,
+            origin="detached", draws_ui=answer_ui.drawn_by(request.headers),
+        )
+    finally:
+        if claimed:
+            chat_detached.release(client_message_id)
+    return JSONResponse(status_code=202, content={**_accepted(run), "status": "running"})
 
 
 @router.post("/chat")
@@ -178,6 +406,11 @@ async def chat(request: Request):
     """Send a message to Edward and get a streaming response.
 
     Accepts either JSON body or multipart/form-data with file attachments.
+
+    A request marked detachable (``detachable`` / ``X-Edward-Detachable``)
+    gets a stream that only follows the turn: dropping it does not stop the
+    turn (``POST /chat/{id}/stop`` does). Unmarked, closing the stream is
+    Stop, as it always was.
     """
     try:
         message, conversation_id, attachments = await _parse_chat_request(request)
@@ -185,42 +418,31 @@ async def chat(request: Request):
         if not message and not attachments:
             raise HTTPException(status_code=400, detail="Message or files required")
 
-        settings = await get_settings()
-        graph = await get_graph()
+        detachable, client_message_id = await _turn_options(request)
+        draws_ui = answer_ui.drawn_by(request.headers)
+        claimed = False
+        if detachable:
+            # A resend of a message whose turn is already running (or just
+            # ran, or is being opened by a request still in its awaits):
+            # follow that turn, never run it twice.
+            existing, claimed = await chat_detached.claim(client_message_id)
+            if existing is not None and existing.conversation_id == (conversation_id or existing.conversation_id):
+                return _follow_response(existing, after=0)
 
-        # A client may hand us an id that has no row yet (voice mode
-        # allocates the id up front and only creates the row on the first
-        # spoken turn). Treat that like a new conversation so the message
-        # shows up in the sidebar instead of vanishing.
-        is_new_conversation = conversation_id is None or not await conversation_exists(conversation_id)
-        _refuse_open_entry(conversation_id, is_new_conversation)
-        conversation_id = conversation_id or str(uuid.uuid4())
-
-        # Create or update conversation record
-        if is_new_conversation:
-            # Use first 50 chars of message as title
-            title = (message or "Image upload")[:50].strip()
-            if len(title) > 50:
-                title += "..."
-            await create_conversation(conversation_id, title)
-        else:
-            await increment_message_count(conversation_id)
-
-        message_for_model = await _message_with_artifact_context(
-            conversation_id=conversation_id,
-            message=message,
-            attachments=attachments if attachments else None,
-        )
-
-        # D3 — user is actively chatting. Fire-and-forget mark recent
-        # pushes as acted so the dispatcher's base-rate prompt reflects
-        # engagement. Failures are swallowed.
         try:
-            import asyncio as _asyncio
-            from services.push_engagement import mark_recent_pushes_acted
-            _asyncio.create_task(mark_recent_pushes_acted(within_minutes=30))
-        except Exception:
-            pass
+            conversation_id, message_for_model, settings, graph = await _open_turn(
+                message, conversation_id, attachments)
+
+            if detachable:
+                run = _start_detached_turn(
+                    conversation_id=conversation_id, message=message, message_for_model=message_for_model,
+                    settings=settings, graph=graph, attachments=attachments,
+                    client_message_id=client_message_id, origin="stream", draws_ui=draws_ui,
+                )
+                return _follow_response(run, after=0)
+        finally:
+            if claimed:
+                chat_detached.release(client_message_id)
 
         async def generate():
             # Register active chat so heartbeat defers triage
@@ -236,26 +458,9 @@ async def chat(request: Request):
             set_current_conversation_id(conversation_id)
             register_active_chat(conversation_id)
             try:
-                # Voice memo: the user bubble was posted with an empty
-                # message; tell the UI what was actually said, and where
-                # the audio lives, before Edward starts answering.
-                memo_attachments = [a for a in (attachments or []) if a.get("kind") == "voice_memo"]
-                if memo_attachments:
-                    yield "data: " + json.dumps({
-                        "type": "user_message",
-                        "conversation_id": conversation_id,
-                        "content": message,
-                        "attachments": [
-                            {
-                                "file_id": a.get("file_id"),
-                                "filename": a.get("filename"),
-                                "mime_type": a.get("mime_type"),
-                                "size": a.get("size", 0),
-                                "transcript": a.get("transcript", ""),
-                            }
-                            for a in memo_attachments
-                        ],
-                    }) + "\n\n"
+                memo = _memo_event(conversation_id, message, attachments)
+                if memo is not None:
+                    yield "data: " + json.dumps(memo) + "\n\n"
                 # N9: wrap with heartbeats so quiet stretches between
                 # LLM calls don't trip cloudflared/Next.js read timeouts.
                 # Real events stream untouched; idle gaps get an
@@ -268,27 +473,15 @@ async def chat(request: Request):
                     temperature=settings.temperature,
                     graph=graph,
                     attachments=attachments if attachments else None,
-                    provider=settings.provider,
                     debug_streaming=getattr(settings, "debug_streaming", False),
+                    draws_ui=draws_ui,
                 )
                 async for chunk in _yield_with_heartbeats(inner, heartbeat_interval=10.0):
                     yield chunk
             finally:
                 unregister_active_chat(conversation_id)
 
-        return StreamingResponse(
-            generate(),
-            media_type="text/event-stream",
-            headers={
-                # no-transform stops upstream proxies from rewriting the
-                # body; X-Accel-Buffering: no tells cloudflared / Next.js
-                # rewrites not to coalesce per-token frames into one big
-                # chunk at the end (the bug fix this header lands).
-                "Cache-Control": "no-cache, no-transform",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            }
-        )
+        return StreamingResponse(generate(), media_type="text/event-stream", headers=SSE_HEADERS)
 
     except HTTPException:
         raise
@@ -323,6 +516,7 @@ async def chat_simple(request: Request):
             await create_conversation(conversation_id, title)
         else:
             await increment_message_count(conversation_id)
+        await owner_said(conversation_id, message)
 
         message_for_model = await _message_with_artifact_context(
             conversation_id=conversation_id,
@@ -339,7 +533,6 @@ async def chat_simple(request: Request):
             temperature=settings.temperature,
             graph=graph,
             attachments=attachments if attachments else None,
-            provider=settings.provider,
         )
 
         return {
@@ -452,16 +645,8 @@ async def _build_greeting_context() -> str:
             print(f"Greeting recent branch failed: {e}")
             return []
 
-    async def _loops_branch():
-        try:
-            from services.open_loop_service import get_active_open_loops
-            return await get_active_open_loops(limit=3)
-        except Exception as e:
-            print(f"Greeting loops branch failed: {e}")
-            return []
-
-    facts, prefs, recent, loops = await asyncio.gather(
-        _facts_branch(), _prefs_branch(), _recent_branch(), _loops_branch()
+    facts, prefs, recent = await asyncio.gather(
+        _facts_branch(), _prefs_branch(), _recent_branch()
     )
 
     try:
@@ -481,9 +666,6 @@ async def _build_greeting_context() -> str:
                 _add(random.choice(fresh))
             else:
                 _add(random.choice(recent))
-        if loops:
-            loop = random.choice(loops)
-            context_items.append(f"Unresolved: {loop.description}")
     except Exception as e:
         print(f"Greeting context assemble failed: {e}")
 
@@ -604,7 +786,12 @@ async def _astream_fresh_greeting():
     # "triage" tier: the greeting is on the screen the moment the app opens;
     # it must not queue behind bulk enrichment (it did: "Greeting stream
     # failed: ... background LLM call deferred", 2026-09-09).
-    llm = build_background_llm(temperature=0.7, max_tokens=100, priority="triage")
+    # It is the owner's though no turn names it: with the Claude credit out the
+    # backup writes it, as it does their chat (2026-12-23). The model is picked
+    # here, so the mark covers the build only, never a yield.
+    from services.llm_spend import owners_turn_scope
+    with owners_turn_scope():
+        llm = build_background_llm(max_tokens=100, priority="triage")
 
     from services.timezone_utils import now_local
     prompt = GREETING_PROMPT.format(
@@ -613,7 +800,7 @@ async def _astream_fresh_greeting():
     )
 
     async for chunk in llm.astream([HumanMessage(content=prompt)]):
-        # Codex/OpenAI chunks have .content; flatten list/dict shapes.
+        # Chunks have .content; flatten list/dict shapes.
         content = getattr(chunk, "content", None)
         if isinstance(content, str) and content:
             yield content
@@ -782,7 +969,7 @@ async def _format_chat_error_explanation(
     try:
         from services.llm_utils import build_background_llm
         # The owner is waiting on this line; never defer it behind enrichment.
-        llm = build_background_llm(temperature=0.7, max_tokens=200, priority="triage")
+        llm = build_background_llm(max_tokens=200, priority="triage")
         resp = await llm.ainvoke([HumanMessage(content=explainer_prompt)])
         content = resp.content
         if isinstance(content, list):
@@ -814,8 +1001,8 @@ async def _wrap_chat_stream(
     temperature: float,
     graph,
     attachments,
-    provider: str,
     debug_streaming: bool = False,
+    draws_ui: bool = False,
 ):
     """N7: wrap stream_with_memory_events so an unhandled exception
     inside it surfaces as an LLM-voiced CONTENT event + a DONE event,
@@ -839,8 +1026,8 @@ async def _wrap_chat_stream(
             temperature=temperature,
             graph=graph,
             attachments=attachments,
-            provider=provider,
             debug_streaming=debug_streaming,
+            draws_ui=draws_ui,
         ):
             if isinstance(event, dict):
                 if event.get("type") == "content" and event.get("content"):
@@ -849,16 +1036,19 @@ async def _wrap_chat_stream(
                     last_tool_name = event["tool_name"]
             yield event
     except BaseException as e:
-        if isinstance(e, GeneratorExit) or (isinstance(e, asyncio.CancelledError) and e.args == (CLIENT_GONE,)):
-            # Not a crash: closed by the consumer, or the owner left
-            # (``_yield_with_heartbeats``). Nobody would read an explanation,
-            # writing one is a Codex call, and yielding after GeneratorExit
+        if isinstance(e, GeneratorExit) or (
+            isinstance(e, asyncio.CancelledError) and e.args in ((CLIENT_GONE,), (chat_detached.STOPPED,))
+        ):
+            # Not a crash: closed by the consumer, the owner left
+            # (``_yield_with_heartbeats``) or pressed Stop on a turn that
+            # outlives its stream (``chat_detached.stop``). Nobody would read an explanation,
+            # writing one is a model call, and yielding after GeneratorExit
             # raises "async generator ignored GeneratorExit" (review of
             # batch B, 2026-09-27).
             raise
         # B6: catch BaseException not just Exception. CancelledError
         # propagates through the chat task when an unrelated sibling
-        # (MCP session holder, consolidation worker) crashes inside an
+        # (the MCP session holder) crashes inside an
         # anyio TaskGroup — without this catch the SSE stream closes
         # with no content event and the frontend shows the canned
         # 'encountered an error'. We swallow it gracefully by emitting
@@ -941,7 +1131,7 @@ async def _stream_greeting(fresh: bool = False):
 
 @router.get("/greeting/stream")
 async def stream_greeting(fresh: bool = False):
-    """SSE endpoint — emits one chunk per Codex delta on cache miss,
+    """SSE endpoint — emits one chunk per model delta on cache miss,
     or a single chunk with the cached text on hit. Frontend consumes
     via fetchGreetingStream and appends deltas as they arrive."""
     return StreamingResponse(

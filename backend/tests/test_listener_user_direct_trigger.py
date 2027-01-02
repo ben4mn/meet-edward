@@ -1,17 +1,4 @@
-"""Immediate triage for direct pings (2026-07-07 heartbeat latency work).
-
-Before this change only a literal ``@edward`` triggered an immediate triage
-cycle — an ordinary direct ping waited for the scheduled cycle (up to
-``triage_interval_seconds`` = 15 minutes). Now:
-
-- A message the owner sends in their own self-chat (``imessage_owner_handles``)
-  is a direct command channel: it triggers immediate triage AND is treated as
-  an implicit mention instead of being dismissed as outbound (the mind path's
-  ``identity_filter`` keeps an ``owner_direct`` event; the legacy pre-filter
-  that once did this is gone).
-- Any inbound 1:1 message triggers a debounced immediate cycle (gated by
-  ``imessage_event_triggered_triage``) so ordinary texts don't wait 15 min.
-"""
+"""Immediate triage for direct pings."""
 
 import time
 from unittest.mock import AsyncMock, Mock
@@ -95,7 +82,7 @@ def _patch_poll(monkeypatch, store_result, messages=None):
     )
     import services.heartbeat.heartbeat_service as hb
 
-    # 2026-09-02: the listener no longer awaits the cycle inline (a long
+    # The listener no longer awaits the cycle inline (a long
     # cycle stalled the poll loop). It *requests* one; the runner in
     # heartbeat_service coalesces and runs it. Same triggering contract.
     trigger = Mock()

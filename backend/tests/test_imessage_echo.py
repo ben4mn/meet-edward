@@ -1,7 +1,7 @@
-"""Edward's own sends coming back are recognised structurally (pings-media-spec §2.3).
+"""Edward's own sends coming back are recognised structurally.
 
 Edward sends from Ellis's Apple ID, so each send comes back to the listener
-as an is_from_me row — the same shape as Ellis typing on his phone. R10:
+as an is_from_me row — the same shape as Ellis typing on their phone. R10:
 text-based echo detection failed and Edward answered himself. Now the
 listener checks, first match wins: the chat.db ROWID the transport read
 back (``rowid``), an unresolved send to this chat with the same text
@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests.fixtures.fake_chatdb import attributed_body
 from tests.fixtures.listener_env import OWNER, ListenerEnv, raw
 
 pytestmark = pytest.mark.integration
@@ -114,6 +115,18 @@ async def test_a_signed_from_me_row_is_an_echo(env):
     assert await env.pings() == []
 
 
+async def test_a_signed_row_in_the_mutable_frame_is_an_echo(env):
+    """His own long texts come back framed under an NSMutableAttributedString; stored as two junk
+    characters they carried no signature and read as Ellis's."""
+    text = "Two things on @edward's list.\n\n" + "- the vet moved Thursday to 9:15\n" * 9 + "\n- Edward 🤖"
+    rowid = env.db.add_message(GROUP, None, is_from_me=True, attributed=attributed_body(text, mutable=True))
+    await env.poll()
+    event = await env.event(rowid)
+    assert raw(event)["full_text"] == " ".join(text.split())
+    assert raw(event)["edward_echo"] == "signature" and event.triage_status == "dismissed"
+    assert await env.pings() == []
+
+
 async def test_a_signed_caption_with_an_attachment_is_an_echo(env):
     """The listener appends attachment placeholders after the caption; the
     echo checks read the caption, or the placeholder hides the signature."""
@@ -148,7 +161,7 @@ async def test_owners_message_in_the_same_chat_5_seconds_later_is_not_an_echo(en
 
 
 async def test_the_self_chat_round_trip_does_not_answer_itself(env):
-    """End to end on the listener's side: Ellis asks in his self-chat, Edward's
+    """End to end on the listener's side: Ellis asks in their self-chat, Edward's
     reply (unsigned, the hardest case) is sent through the transport's
     bookkeeping and comes back as a from-me row, and is not a ping; Ellis's
     follow-up is."""

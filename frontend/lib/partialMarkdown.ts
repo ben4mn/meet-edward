@@ -1,4 +1,4 @@
-// A markdown table still being written (2026-09-26 review).
+// A markdown table still being written.
 //
 // While Edward streams, a table's header row arrives before its separator
 // row, and until the separator is complete (one "---" cell per header cell)

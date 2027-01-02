@@ -1,14 +1,4 @@
-"""The stage lane after the proactivity rebuild (2026-10-11).
-
-* Free time, research and the nightly ``reflect_lite`` job were the surplus
-  queue's; the queue is gone, so ``surplus`` ledger rows are no longer read
-  for the lane (an old row in the last 12 hours is simply not shown).
-* A ``speak`` wake is about something Edward noticed in Ellis's messages. Its
-  claim must never reach the Mac mini screen, which anyone in the room
-  can read: its reasoning lines are not shown while it runs, and its
-  closing — live or from the ledger — is one fixed line.
-* The ``nightly`` reflection's closing shows like any wake's.
-"""
+"""What the stage lane may show of a wake."""
 
 from __future__ import annotations
 
@@ -17,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import screen_thoughts
+from services import screen_thoughts, wake_state
 
 NOW = datetime(2026, 10, 11, 21, 30, tzinfo=timezone.utc)
 
@@ -53,11 +43,11 @@ def test_a_speak_closing_is_one_fixed_line():
 
 
 @pytest.mark.unit
-def test_speak_closings_collapse_to_one_line_and_a_dropped_one_still_says_nothing():
+def test_speak_closings_say_only_whether_it_needed_him():
     rows = [_row("mind", "speak", "acted", "Left Ellis a note about Quinn's referral link.", 9),
             _row("mind", "speak", "left_alone", "DROP: Ellis already replied to Quinn at 3:10 pm.", 4)]
     out = screen_thoughts.recent_lines(rows, now=NOW)
-    assert [ln["text"] for ln in out] == [screen_thoughts.SPEAK_LINE]
+    assert [ln["text"] for ln in out] == [screen_thoughts.SPEAK_LINE, wake_state.SPEAK_QUIET_LINE]
     assert "Quinn" not in str(out)
 
 

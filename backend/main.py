@@ -1,5 +1,3 @@
-import asyncio
-import os
 from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv(Path(__file__).parent.parent / ".env")
@@ -8,7 +6,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
-from routers import presence, chat, settings, debug, memories, conversations, webhooks, skills, events, auth, push, voice, voice_ws, documents, files, widget, databases, heartbeat, custom_mcp, consolidation, orchestrator, email, usage, alexa, proactive, gmail, memory_graph, display, journal, hub, photo_door, today, screen, browser_ext, wishlist, signals, health_report, mind, spend, approvals, notes
+from routers import (
+    agents, alexa, app_layer, approvals, auth, browser_ext, calls, chat, conversations, custom_mcp, databases,
+    debug, desktop, devices, display, documents, email, events, files, flow, gmail, health_report, heartbeat,
+    hub, journal, made, memories, mind, notes, photo_door, presence, proactive, pursuits, push,
+    questions, screen, settings, signals, skills, spend, today, usage, voice, voice_ws, webhooks, widget, wishlist,
+)
 from services.database import init_db, DATABASE_URL
 from services.graph import initialize_graph
 
@@ -36,11 +39,12 @@ async def lifespan(app: FastAPI):
     # fallback). settings_service also calls set_user_tz on every save.
     try:
         from services.settings_service import get_settings
-        from services.timezone_utils import set_user_tz
+        from services.timezone_utils import set_home_city, set_user_tz
         _settings = await get_settings()
         if getattr(_settings, "timezone", None):
             set_user_tz(_settings.timezone)
             print(f"[startup] timezone seeded: {_settings.timezone}")
+        set_home_city(getattr(_settings, "home_city", None))
     except Exception as e:
         print(f"Timezone seed error (using fallback): {e}")
 
@@ -56,41 +60,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Embedding model preload error: {e}")
 
-    # Resume the Codex rate gate's meter (the account's usage window as the
-    # last Codex response reported it) so background pacing does not start
-    # blind after a bounce, and wire persistence + stale-meter refresh.
-    # Must run before any background loop starts. Only the Codex fallback
-    # has that meter: under the Claude API (the default provider) there is
-    # nothing to restore or fetch, and spend is paced by llm_spend's cap.
-    from services.claude_routing import llm_provider
-    if llm_provider() == "codex":
-        try:
-            from services.llm_rate_gate import get_llm_rate_gate
-            from services.llm_rate_gate_store import persist_gate, restore_gate_from_db
-            from services.codex_usage_service import refresh_gate_meter
-
-            _gate = get_llm_rate_gate()
-            await restore_gate_from_db(_gate)
-            _gate.on_state_change = lambda _state: asyncio.create_task(persist_gate(_gate))
-            _gate.refresh_meter = refresh_gate_meter
-            if _gate.meter is None:
-                try:
-                    await asyncio.wait_for(refresh_gate_meter(), timeout=8)
-                except Exception as e:  # noqa: BLE001
-                    print(f"[startup] Codex usage meter not fetched (non-fatal): {e}")
-            _status = _gate.status()
-            _primary = _status["windows"].get("primary")
-            print(
-                "[startup] Codex rate gate: "
-                + (f"{_primary['used_percent']:.0f}% of the {_primary['window_minutes'] // 60}h window used"
-                   if _primary else "no meter yet")
-                + f"; background {'allowed' if _status['background_allowed'] else 'deferred'} — {_status['background_reason']}"
-            )
-        except Exception as e:
-            print(f"Rate gate restore error (non-fatal): {e}")
-    else:
-        print(f"[startup] LLM provider: {llm_provider()} (no Codex rate-gate meter to restore)")
-
     # Ensure file storage directory exists
     from services.file_storage_service import ensure_storage_dir
     ensure_storage_dir()
@@ -102,7 +71,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Skills initialization error: {e}")
 
-    # Initialize MCP clients (optional, won't fail if unavailable)
+    # Initialize MCP clients (optional, won't fail if unavailable).
     try:
         from services.mcp_client import initialize_whatsapp_mcp, sweep_orphaned_mcp_servers
         # Servers a SIGKILLed predecessor left behind (re-parented to launchd).
@@ -147,6 +116,26 @@ async def lifespan(app: FastAPI):
         await computer.startup()
     except Exception as e:
         print(f"Computer initialization error: {e}")
+    # His own loops: the worked examples and the `edward` CLI
+    # in his home, one line in his playbook — once, never over his changes.
+    try:
+        from services import loops_seed
+        await loops_seed.seed_all()
+    except Exception as e:
+        print(f"Loops seed error: {e}")
+    # His sandboxed shell's `agents` and `edward` ask through files.
+    try:
+        from services import shell_bridge
+        shell_bridge.start()
+    except Exception as e:
+        print(f"Shell bridge error: {e}")
+
+    # The words he runs on: his own versions, before any turn (2026-12-29).
+    try:
+        from services import own_rules
+        await own_rules.sweep()
+    except Exception as e:
+        print(f"Own rules error: {e}")
 
     # Start the scheduled events scheduler
     try:
@@ -155,7 +144,7 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Scheduler initialization error: {e}")
 
-    # Start the heartbeat system (iMessage listener + triage loop)
+    # Start the heartbeat system (the iMessage and mail listeners)
     try:
         from services.heartbeat import start_heartbeat
         await start_heartbeat()
@@ -184,27 +173,6 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Browser hands initialization error: {e}")
 
-    # Start the memory consolidation service. Stagger the heavy background
-    # loops with distinct startup offsets so they don't all fire their first
-    # cycle at boot and stampede the Codex rate gate (the gate paces them
-    # regardless, but phase-offsets spread the work cleanly over time).
-    try:
-        from services.consolidation_service import start_consolidation
-        await start_consolidation(startup_delay=60)
-    except Exception as e:
-        print(f"Consolidation initialization error: {e}")
-
-    # Initialize orchestrator (recover crashed tasks)
-    try:
-        from services.orchestrator_service import start_orchestrator
-        await start_orchestrator()
-    except Exception as e:
-        print(f"Orchestrator initialization error: {e}")
-
-    # Graph memory (Graphiti/Kuzu) now runs as a separate launchd-managed
-    # worker (<EDWARD_LAUNCHD_PREFIX>.graph-worker, host_config.launchd_label)
-    # — nothing to start in-process.
-
     # G4: pre-warm the greeting cache so the first chat-page load after
     # boot is instant. Fire-and-forget — never blocks startup.
     try:
@@ -214,26 +182,35 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Greeting pre-warm scheduling failed (non-fatal): {e}")
 
+    # Live Activities: what was on the owner's lock screen is this process's memory,
+    # so a restart orphans it. End those cards and clear their tokens —
+    # fire-and-forget (startup never waits on Apple), nothing with the flag off.
+    try:
+        from services import live_activity
+        live_activity.sweep_after_restart_soon()
+    except Exception as e:
+        print(f"Live Activity sweep scheduling failed (non-fatal): {e}")
+
+    # What the backend is doing when everything stands still (2026-12-21).
+    try:
+        from services import loop_watch
+        loop_watch.start()
+    except Exception as e:
+        print(f"Loop watch error: {e}")
+
     yield
 
     # Shutdown
+    from services import loop_watch
+    loop_watch.stop()
+    from services import shell_bridge
+    await shell_bridge.stop()
+
     try:
         from services import computer
         await computer.shutdown()
     except Exception as e:
         print(f"Computer shutdown error: {e}")
-
-    try:
-        from services.orchestrator_service import stop_orchestrator
-        await stop_orchestrator()
-    except Exception as e:
-        print(f"Orchestrator shutdown error: {e}")
-
-    try:
-        from services.consolidation_service import stop_consolidation
-        await stop_consolidation()
-    except Exception as e:
-        print(f"Consolidation shutdown error: {e}")
 
     try:
         from services.pings import hooks as pings_hooks
@@ -281,12 +258,10 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         print(f"Headless browser shutdown error: {e}")
 
-    # Graph memory worker is launchd-managed — no in-process teardown.
-
 app = FastAPI(
     title="Edward API",
     description="Backend API for Edward AI Assistant",
-    version="0.1.0",
+    version="2.0.0",
     lifespan=lifespan
 )
 
@@ -324,6 +299,8 @@ app.add_middleware(AuthMiddleware)
 # Include routers
 app.include_router(chat.router, prefix="/api", tags=["chat"])
 app.include_router(presence.router, prefix="/api", tags=["presence"])
+app.include_router(devices.router, prefix="/api", tags=["presence"])
+app.include_router(desktop.router, prefix="/api", tags=["presence"])  # Edward for Mac
 app.include_router(settings.router, prefix="/api", tags=["settings"])
 app.include_router(debug.router, prefix="/api", tags=["debug"])
 app.include_router(memories.router, prefix="/api", tags=["memories"])
@@ -338,18 +315,20 @@ app.include_router(voice_ws.router, prefix="/api", tags=["voice-ws"])
 app.include_router(documents.router, prefix="/api", tags=["documents"])
 app.include_router(files.router, prefix="/api", tags=["files"])
 app.include_router(widget.router, prefix="/api", tags=["widget"])
+app.include_router(app_layer.router, prefix="/api", tags=["app"])
+app.include_router(made.router, prefix="/api", tags=["made"])
+# What he is working at over days (2026-11-08).
+app.include_router(pursuits.router, prefix="/api", tags=["pursuits"])
+app.include_router(calls.router, prefix="/api", tags=["calls"])  # the calls Edward placed
 app.include_router(databases.router, prefix="/api", tags=["databases"])
 app.include_router(heartbeat.router, prefix="/api", tags=["heartbeat"])
 app.include_router(custom_mcp.router, prefix="/api", tags=["custom-mcp"])
-app.include_router(consolidation.router, prefix="/api", tags=["consolidation"])
-app.include_router(orchestrator.router, prefix="/api", tags=["orchestrator"])
 app.include_router(email.router, prefix="/api", tags=["email"])
 app.include_router(usage.router, prefix="/api", tags=["usage"])
 app.include_router(alexa.router, prefix="/api", tags=["alexa"])
 app.include_router(proactive.router, prefix="/api", tags=["proactive"])
 app.include_router(gmail.router, prefix="/api", tags=["gmail"])
 app.include_router(journal.router, prefix="/api", tags=["journal"])
-app.include_router(memory_graph.router, tags=["memory-graph"])
 app.include_router(display.router, prefix="/api", tags=["display"])
 app.include_router(hub.router, prefix="/api", tags=["hub"])
 app.include_router(photo_door.router, prefix="/api", tags=["photo-door"])
@@ -358,11 +337,14 @@ app.include_router(browser_ext.router, prefix="/api", tags=["browser-ext"])
 app.include_router(today.router, prefix="/api", tags=["today"])
 app.include_router(wishlist.router, prefix="/api", tags=["wishlist"])
 app.include_router(mind.router, prefix="/api", tags=["mind"])
+app.include_router(flow.router, prefix="/api", tags=["flow"])
 app.include_router(signals.router, prefix="/api", tags=["signals"])
 app.include_router(health_report.router, prefix="/api", tags=["health"])
 app.include_router(spend.router, prefix="/api", tags=["health"])
 app.include_router(approvals.router, prefix="/api", tags=["approvals"])
 app.include_router(notes.router, prefix="/api", tags=["notes"])
+app.include_router(questions.router, prefix="/api", tags=["notes"])  # the owner answers a card
+app.include_router(agents.router, prefix="/api", tags=["agents"])
 
 @app.get("/")
 async def root():

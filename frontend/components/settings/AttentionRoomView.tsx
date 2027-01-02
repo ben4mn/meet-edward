@@ -1,8 +1,8 @@
 "use client";
 
-// The Attention room's live view: what waits on the owner (sends held for
-// their approval), what Edward is watching for (his open intentions, with
-// when he'll next look), and what reached the owner's phone lately. Each source
+// The Attention room's live view: what waits on the owner (sends held for his
+// approval and Today's other needs — WaitingOnYou), what Edward is watching for (his open intentions, with when
+// he'll next look), and what reached the owner's phone lately. Each source
 // degrades on its own; a list that cannot be read says so in his voice.
 
 import React, { useEffect, useState } from "react";
@@ -10,7 +10,7 @@ import { BellRing, Target } from "lucide-react";
 import { formatRelative } from "@/lib/time";
 import { Card, EmptyState, Row, Skeleton } from "@/components/ui";
 import { PageSection } from "./SettingsPageFrame";
-import { HeldSends } from "./HeldSends";
+import { WaitingOnYou } from "./WaitingOnYou";
 import { getPushLog, type PushLogRow } from "./edwardTabApi";
 import { useEdwardTabStatus } from "./useEdwardTabStatus";
 
@@ -43,8 +43,8 @@ export function AttentionRoomView() {
 
   return (
     <>
-      <PageSection label="Waiting on you">
-        <HeldSends />
+      <PageSection label="Waiting on you" action="Today" actionHref="/today">
+        <WaitingOnYou />
       </PageSection>
 
       <PageSection label="Watching for" action="In Thoughts" actionHref="/settings/thoughts">

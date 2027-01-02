@@ -1,4 +1,4 @@
-"""The trust boundary's loose ends (plan Phase 6, 2026-09-24).
+"""The trust boundary's loose ends.
 
 A send held for Ellis's approval did not deliver anything, so the ledger must
 not count it as delivered; and the Twilio reply is sent by the webhook

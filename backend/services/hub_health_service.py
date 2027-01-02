@@ -124,7 +124,7 @@ STATUS_FILE = Path.home() / ".edward-health" / "status.json"
 
 # Edward's LaunchAgents under this host's prefix (``EDWARD_LAUNCHD_PREFIX``),
 # plus a tunnel in front of him when ``EDWARD_TUNNEL_LABEL`` names one.
-AGENT_SERVICES = ["backend", "frontend", "graph-worker", "healthcheck", "backup"]
+AGENT_SERVICES = ["backend", "frontend", "healthcheck", "backup"]
 # Run on a schedule, not KeepAlive: not running with a clean exit is fine.
 PERIODIC_SERVICES = ("healthcheck", "backup")
 
@@ -136,7 +136,7 @@ def agent_labels() -> List[str]:
     labels = [launchd_label(s) for s in AGENT_SERVICES]
     tunnel = tunnel_label()
     if tunnel:
-        labels.insert(3, tunnel)
+        labels.insert(2, tunnel)
     return labels
 
 

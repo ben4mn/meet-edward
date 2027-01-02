@@ -1,6 +1,6 @@
-// Settings → Attention → Notifications (2026-09-26): one headline sentence,
-// a "This device" switch, the diagnostics folded behind "Troubleshoot", and
-// the last pushes from the ledger with whether Ellis opened them.
+// Settings → Attention → Notifications: one headline sentence, a "This device"
+// switch, the diagnostics folded behind "Troubleshoot", and the last pushes from
+// the ledger with whether Ellis opened them.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

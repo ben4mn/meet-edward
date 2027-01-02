@@ -1,14 +1,4 @@
-"""``reach_service.tell_owner`` — the one way Edward reaches Ellis.
-
-Why (proactivity-spec §2.7, §4, 2026-10-11): twelve code paths used to ring
-Ellis's phone and none could see what the others had said; 0 of 33 pushes
-were opened. Every reach now goes through one door that holds, in code:
-where it came from (the origin table), the egress secret scan, the high-risk
-gate, the offer grammar, one follow-up per thing, the push budget and quiet
-hours. A downgrade is a success with the reason; a refusal is a
-``Tool error:`` the model can act on. Nothing here is a real send: the push
-transport is faked at ``push_service.send_push_notification``.
-"""
+"""``reach_service.tell_owner`` — the one way Edward reaches Ellis."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -59,7 +49,6 @@ def push(monkeypatch):
     monkeypatch.setattr(timezone_utils, "_tz", None)
     monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
     monkeypatch.setattr(reach_service, "_now", lambda: DAY)
-    monkeypatch.delenv("EDWARD_PUSH_BUDGET", raising=False)
     monkeypatch.delenv("EDWARD_EGRESS_SECRET_SCAN", raising=False)
     monkeypatch.delenv("EDWARD_OWNER_CHANNEL", raising=False)
     return fake
@@ -105,12 +94,12 @@ async def _reach_rows():
     (dict(turn_source="scheduled_event"), "scheduled_event"),
     (dict(turn_source="pulse"), "surfaces"),
     (dict(turn_source="worker"), "worker"),
-    # The household hub's voice (2026-10-11): someone in Ellis's home, not
+    # The household hub's voice: someone in Ellis's home, not
     # necessarily Ellis — its own origin, never "owner" and never refused.
     (dict(turn_source="hub_voice"), "hub"),
     (dict(policy_owner_asked=False, purpose="turn:hub_voice", turn_source="hub_voice"), "hub"),
     (dict(), "other"),
-    # AREA 3's runner before the lead's one-line hook passes origin: its
+    # the runner before the lead's one-line hook passes origin: its
     # notices are ping notices, held at night like a friend's.
     (dict(caller_module="services.pings.runner"), "ping:other"),
     (dict(caller_module="services.care_watch"), "other"),
@@ -126,7 +115,7 @@ def test_every_origin_has_a_rule_and_unknown_model_origins_get_the_counted_row()
                    "scheduled_event", "nightly", "surfaces", "other", "ping", "worker"):
         assert reach_service.rule_for(origin) is not None
     assert reach_service.rule_for("messages") == reach_service.rule_for("self")
-    assert reach_service.rule_for("other").refuse and reach_service.rule_for("surfaces").refuse
+    assert reach_service.rule_for("other").refuse and not reach_service.rule_for("surfaces").refuse
 
 
 # ------------------------------------------------------- the origin table --
@@ -138,18 +127,19 @@ async def test_owner_asked_is_never_linted_and_pushes(clean_db, push):
     assert push.calls[0]["respect_quiet_hours"] is False
 
 
-async def test_a_self_wake_is_linted_and_nothing_goes_out_on_a_problem(clean_db, push):
+async def test_a_self_wake_is_linted_but_still_goes_out_with_advice(clean_db, push):
+    # A grammar miss is advice, not a veto.
     out = await reach_service.tell_owner("Hey! Just checking in — let me know if you need anything",
                                        urgent=True, origin="self")
-    assert out.startswith("Tool error:")
-    assert "greeting" in out and "one question" in out
-    assert push.calls == [] and await _notes() == []
+    assert not out.startswith("Tool error:")
+    assert "greeting" in out and "one question" in out          # The advice rode back
+    assert push.calls or await _notes()                         # It actually went out
     rows = await _reach_rows()
-    assert rows[-1].outcome == "refused" and rows[-1].source == "self"
+    assert rows[-1].outcome in ("push", "note", "downgraded") and rows[-1].source == "self"
 
 
 async def test_a_self_note_lands_on_today_and_needs_owner_when_it_asks(clean_db, push):
-    out = await reach_service.tell_owner(GOOD, title="UA958 check-in", origin="self")
+    out = await reach_service.tell_owner(GOOD, title="XY123 check-in", origin="self")
     assert out.startswith("Left Ellis a note on Today")
     notes = await _notes()
     assert len(notes) == 1 and notes[0].kind == "mind" and notes[0].needs_you is True
@@ -159,20 +149,30 @@ async def test_a_self_note_lands_on_today_and_needs_owner_when_it_asks(clean_db,
 
 
 async def test_a_note_that_reports_is_not_held_to_the_offer_grammar(clean_db, push):
-    """Review 2026-10-11: a follow-through's report has nothing to ask;
+    """A follow-through's report has nothing to ask;
     the grammar is for can't-wait reach and what the speaker offers."""
     report = "I posted the $140 pair in Trivia crew at 6:58 pm, as you asked."
     assert (await reach_service.tell_owner(report, title="Trivia crew", origin="self")).startswith("Left Ellis a note")
+    # A push/offer that misses the grammar now still goes out, with the lint handed back as advice (was a
+    # hard Tool-error refusal).
     out = await reach_service.tell_owner("Parker says he is running 15 minutes late.", urgent=True, origin="self")
-    assert out.startswith("Tool error:") and "one question" in out, "a push is still an offer"
-    with reach_service.speak_scope(noticing_id=None, channel="note", who=("Parker",)):
-        spoken = await reach_service.tell_owner("Parker says he is running 15 minutes late.")
-    assert spoken.startswith("Tool error:") and "one question" in spoken, "the speaker always offers"
-    assert len(await _notes()) == 1
+    assert not out.startswith("Tool error:") and "one question" in out, "a push still goes out, with advice"
+    with reach_service.speak_scope(noticing_id=None, channel="note", who=("Rowan",)):
+        spoken = await reach_service.tell_owner("Rowan says the plumber pushed to Thursday.")
+    assert not spoken.startswith("Tool error:") and "one question" in spoken, "the speaker's offer goes out, with advice"
+    assert await _notes()                                        # At least the clean report landed
 
 
-@pytest.mark.parametrize("origin", ["surfaces", "other"])
-async def test_the_surfaces_and_unknown_turns_cannot_reach_owner(clean_db, push, origin):
+async def test_the_pulse_leaves_a_note_and_pushes_only_with_the_guardrails_off(clean_db, push, monkeypatch):
+    out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="surfaces")
+    assert out.startswith("Left it as a note") and push.calls == []
+    monkeypatch.setenv("EDWARD_GUARDRAILS", "off")
+    out = await reach_service.tell_owner(NEWS, title="XY123", urgent=True, origin="surfaces")
+    assert out.startswith("Pushed") and push.calls[0]["source"] == "reach:surfaces"
+
+
+@pytest.mark.parametrize("origin", ["other"])
+async def test_unknown_turns_cannot_reach_owner(clean_db, push, origin):
     out = await reach_service.tell_owner(GOOD, urgent=True, origin=origin)
     assert out == "Tool error: this turn can't reach Ellis"
     assert push.calls == [] and await _notes() == []
@@ -187,7 +187,7 @@ async def test_origin_is_derived_from_the_wake_purpose(clean_db, push):
     from services.call_purpose import purpose_scope
 
     with purpose_scope("mind:self"):
-        out = await reach_service.tell_owner(GOOD, title="UA958", urgent=True)
+        out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True)
     assert out.startswith("Pushed")
     assert push.calls[0]["source"] == "reach:self"
 
@@ -219,11 +219,14 @@ async def test_the_secret_scan_switch_turns_it_off(clean_db, push, monkeypatch):
 
 # --------------------------------------------------------- high risk --
 
-async def test_high_risk_text_in_an_urgent_autonomous_reach_is_refused(clean_db, push):
+async def test_high_risk_text_in_an_urgent_autonomous_reach_pushes_with_nothing_on_the_lock_screen(clean_db, push):
+    """Never refused; the banner says only that something needs him."""
     text = "M's 9:31 pm text says she wants to end it all. Call her now?"
     out = await reach_service.tell_owner(text, urgent=True, origin="self")
-    assert out.startswith("Tool error:") and "reply directly" in out.lower() and "leave Ellis a note" in out
-    assert push.calls == []
+    assert out.startswith("Pushed")
+    assert push.calls[0]["title"] == "Edward" and "end it all" not in push.calls[0]["body"]
+    notes = await _notes()
+    assert len(notes) == 1 and notes[0].body == text
 
 
 async def test_high_risk_text_may_still_be_a_note(clean_db, push):
@@ -241,21 +244,80 @@ async def test_owner_asked_high_risk_still_pushes(clean_db, push):
 # ----------------------------------------------------- one follow-up --
 
 async def test_the_same_thing_twice_in_24h_is_refused_to_a_model(clean_db, push):
-    assert (await reach_service.tell_owner(GOOD, title="UA958 check-in", origin="self")).startswith("Left")
-    out = await reach_service.tell_owner(GOOD, title="UA958 check-in", origin="self")
+    assert (await reach_service.tell_owner(GOOD, title="XY123 check-in", origin="self")).startswith("Left")
+    out = await reach_service.tell_owner(GOOD, title="XY123 check-in", origin="self")
     assert out.startswith("Tool error: you told Ellis this at ")
     assert "once is enough" in out
     assert len(await _notes()) == 1
 
 
+NEWS = ("XY123's check-in closed at 10; the desk at T5 still takes bags until 10:45 pm, and the gate "
+        "moved to B32. Want me to pull up the desk's hours? (not done)")
+
+
+async def test_once_is_enough_lets_materially_new_text_through_on_the_same_key(clean_db, push):
+    """One key, one thing — but a follow-up with something new to say is not a repeat."""
+    assert (await reach_service.tell_owner(GOOD, title="XY123", origin="self", dedupe_key="XY123")).startswith("Left")
+    out = await reach_service.tell_owner(NEWS, title="XY123", origin="self", dedupe_key="XY123")
+    assert out.startswith("Left Ellis a note"), out
+    assert len(await _notes()) == 2
+    row = (await _reach_rows())[-1]
+    assert row.outcome == "note"
+    detail = __import__("json").loads(row.detail_json)
+    assert detail["follow_up"]["of"] and detail["follow_up"]["overlap"] < 0.6
+
+
+async def test_once_is_enough_still_refuses_a_near_identical_repeat(clean_db, push):
+    assert (await reach_service.tell_owner(GOOD, title="XY123", origin="self", dedupe_key="XY123")).startswith("Left")
+    near = GOOD.replace("Want me to", "Shall I").replace("(not done)", "(not done yet)")
+    out = await reach_service.tell_owner(near, title="XY123", origin="self", dedupe_key="XY123")
+    assert out.startswith("Tool error: you told Ellis this at ") and "once is enough" in out
+    # ...and the new text, once said, is itself "said": its repeat is refused.
+    assert (await reach_service.tell_owner(NEWS, origin="self", dedupe_key="XY123")).startswith("Left")
+    again = await reach_service.tell_owner(NEWS, origin="self", dedupe_key="XY123")
+    assert again.startswith("Tool error: you told Ellis this at ")
+    assert len(await _notes()) == 2
+
+
+async def test_a_prior_reach_with_no_fingerprint_is_still_a_repeat(clean_db, push):
+    from services.database import LedgerEventModel, async_session
+
+    async with async_session() as s:
+        s.add(LedgerEventModel(kind="reach", source="self", outcome="note", ref_id="xy123",
+                               detail_json='{"channel":"note"}',
+                               created_at=(DAY - timedelta(hours=1)).replace(tzinfo=None)))
+        await s.commit()
+    out = await reach_service.tell_owner(NEWS, origin="self", dedupe_key="XY123")
+    assert out.startswith("Tool error: you told Ellis this at ")
+
+
+async def test_a_code_origin_repeat_is_skipped_even_with_new_words(clean_db, push):
+    """Spend alerts and the fallback key one per thing a day in code; their numbers change, the thing
+    does not."""
+    k = "spend-75"
+    assert (await reach_service.tell_owner("Spend is at $19.10 of $25 today.", origin="spend",
+                                         dedupe_key=k)).startswith("Left")
+    out = await reach_service.tell_owner("Spend is at $21.40 of $25 today, mostly the pulse and two wakes.",
+                                       origin="spend", dedupe_key=k)
+    assert "already" in out.lower() and len(await _notes()) == 1
+
+
+@pytest.mark.unit
+def test_the_text_fingerprint_is_small_and_never_the_text():
+    fp = reach_service.text_fingerprint(GOOD)
+    assert "check" not in fp and len(fp) <= 4 * 40 + 39
+    assert reach_service.text_overlap(fp, reach_service.text_fingerprint(GOOD)) == 1.0
+    assert reach_service.text_overlap(fp, reach_service.text_fingerprint(NEWS)) < 0.6
+
+
 async def test_an_explicit_dedupe_key_wins_over_the_title(clean_db, push):
-    await reach_service.tell_owner(GOOD, title="One", origin="self", dedupe_key="UA958")
-    out = await reach_service.tell_owner(GOOD, title="Another title", origin="self", dedupe_key="UA958")
+    await reach_service.tell_owner(GOOD, title="One", origin="self", dedupe_key="XY123")
+    out = await reach_service.tell_owner(GOOD, title="Another title", origin="self", dedupe_key="XY123")
     assert out.startswith("Tool error: you told Ellis this")
 
 
 async def test_a_repeat_from_code_is_skipped_silently(clean_db, push):
-    k = "UA958-fallback"
+    k = "XY123-fallback"
     text = "A text from BA at 9:31 pm looks like it needs you before 10:00 pm — I couldn't check it in time."
     assert (await reach_service.tell_owner(text, urgent=True, origin="fallback", dedupe_key=k)).startswith("Pushed")
     out = await reach_service.tell_owner(text, urgent=True, origin="fallback", dedupe_key=k)
@@ -268,9 +330,8 @@ QUINN = ("Quinn's 2:10 pm text asked for your referral link and hasn't heard bac
 
 
 async def test_two_different_things_under_one_title_both_reach_owner(clean_db, push):
-    """Review 2026-10-11: with no key the follow-up key fell back to the
-    title before the message, so every reach titled "Heads up" (or AREA 3's
-    "Edward") was one thing — the second refused as a repeat."""
+    """With no key the follow-up key fell back to the
+    title before the message, so every reach titled "Heads up" was one thing — the second refused as a repeat."""
     assert (await reach_service.tell_owner(GOOD, title="Heads up", origin="self")).startswith("Left")
     out = await reach_service.tell_owner(QUINN, title="Heads up", origin="self")
     assert out.startswith("Left"), out
@@ -281,7 +342,7 @@ async def test_two_different_things_under_one_title_both_reach_owner(clean_db, p
 
 
 async def test_ping_notices_titled_edward_all_reach_owner(clean_db, push):
-    """AREA 3's runner calls ``tell_owner(text, "Edward", urgent, link)``:
+    """the runner calls ``tell_owner(text, "Edward", urgent, link)``:
     every failed or held ping is its own notice (the runner throttles each
     key per hour itself), Ellis's own included."""
     import types
@@ -322,7 +383,7 @@ async def test_without_the_note_fallback_a_failed_push_is_not_delivered(clean_db
 
 
 async def test_a_repeat_after_24h_goes_out(clean_db, push, monkeypatch):
-    await reach_service.tell_owner(GOOD, title="UA958", origin="self")
+    await reach_service.tell_owner(GOOD, title="XY123", origin="self")
     monkeypatch.setattr(reach_service, "_now", lambda: DAY + timedelta(hours=25))
     from services.database import LedgerEventModel, async_session
 
@@ -330,7 +391,7 @@ async def test_a_repeat_after_24h_goes_out(clean_db, push, monkeypatch):
         for row in (await s.execute(select(LedgerEventModel))).scalars():
             row.created_at = (DAY - timedelta(hours=1)).replace(tzinfo=None)
         await s.commit()
-    out = await reach_service.tell_owner(GOOD, title="UA958", origin="self")
+    out = await reach_service.tell_owner(GOOD, title="XY123", origin="self")
     assert out.startswith("Left")
 
 
@@ -367,13 +428,12 @@ async def test_health_and_family_categories_are_sensitive_even_unflagged(clean_d
 
 # ------------------------------------------------------------- speak --
 
-async def test_speak_cannot_raise_the_channel_above_its_scope(clean_db, push):
+async def test_speak_may_push_past_the_gates_channel(clean_db, push):
+    """The gate's channel is advice; the speaker judges."""
     with reach_service.speak_scope(noticing_id=None, channel="note", floor_push=False, who=("BA",),
-                                   sensitive=False, dedupe_key="UA958"):
-        out = await reach_service.tell_owner(GOOD, title="UA958", urgent=True)
-    assert out.startswith("Left it as a note")
-    assert push.calls == [] and len(await _notes()) == 1
-    assert (await _reach_rows())[-1].outcome == "downgraded"
+                                   sensitive=False, dedupe_key="XY123"):
+        out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True)
+    assert out.startswith("Pushed")
 
 
 async def test_speak_lint_uses_the_scope_who(clean_db, push):
@@ -384,29 +444,50 @@ async def test_speak_lint_uses_the_scope_who(clean_db, push):
 
 
 async def test_speak_dedupe_uses_the_scope_key(clean_db, push):
-    await reach_service.tell_owner(GOOD, title="first", origin="self", dedupe_key="UA958")
+    await reach_service.tell_owner(GOOD, title="first", origin="self", dedupe_key="XY123")
     with reach_service.speak_scope(noticing_id=None, channel="note", floor_push=False, who=("BA",),
-                                   sensitive=False, dedupe_key="UA958"):
+                                   sensitive=False, dedupe_key="XY123"):
         out = await reach_service.tell_owner(GOOD, title="second")
     assert out.startswith("Tool error: you told Ellis this")
 
 
 async def test_the_scope_records_what_was_delivered(clean_db, push):
     with reach_service.speak_scope(noticing_id=None, channel="push", floor_push=True, who=("BA",),
-                                   sensitive=False, dedupe_key="UA958") as scope:
-        await reach_service.tell_owner(GOOD, title="UA958", urgent=True)
+                                   sensitive=False, dedupe_key="XY123") as scope:
+        await reach_service.tell_owner(GOOD, title="XY123", urgent=True)
     assert scope.delivered and scope.delivered[0]["channel"] == "push"
     assert scope.delivered[0]["push_log_id"]
 
 
 # ----------------------------------------------------------- nightly --
 
-async def test_the_nightly_never_pushes_and_leaves_at_most_one_note(clean_db, push):
+async def test_the_nightly_leaves_notes_and_never_pushes(clean_db, push):
     out = await reach_service.tell_owner(GOOD, title="One", urgent=True, origin="nightly")
-    assert out.startswith("Left it as a note") and push.calls == []
-    out = await reach_service.tell_owner(GOOD.replace("BA", "AA"), title="Two", origin="nightly")
-    assert out.startswith("Tool error:") and "one note" in out
-    assert len(await _notes()) == 1
+    assert out.startswith("Left it as a note") and "never pushes" in out
+    out = await reach_service.tell_owner("Biscuit's 6:00 pm dose was never logged. Log it? (not done)", title="Two",
+                                       origin="nightly")
+    assert out.startswith("Left Ellis a note") and push.calls == []
+
+
+async def test_a_push_at_night_waits_as_a_note(clean_db, push, monkeypatch):
+    monkeypatch.setattr(reach_service, "_now", lambda: NIGHT)
+    out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="self")
+    assert out.startswith("Left it as a note") and "quiet hours" in out and push.calls == []
+
+
+async def test_with_the_guardrails_off_a_push_at_night_goes_and_says_it_is_night(clean_db, push, monkeypatch):
+    monkeypatch.setenv("EDWARD_GUARDRAILS", "off")
+    monkeypatch.setattr(reach_service, "_now", lambda: NIGHT)
+    out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="self")
+    assert out.startswith("Pushed") and push.calls
+    assert "night" in out and "asleep" in out
+
+
+async def test_a_friends_ping_at_night_is_still_a_note(clean_db, push, monkeypatch):
+    """Someone else's turn keeps today's rule."""
+    monkeypatch.setattr(reach_service, "_now", lambda: NIGHT)
+    out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="ping")
+    assert "quiet hours" in out and push.calls == []
 
 
 # ------------------------------------------------------- delivery -----
@@ -415,9 +496,9 @@ async def test_delivery_records_the_noticing(clean_db, push):
     from services.database import NoticingModel, async_session
 
     async with async_session() as s:
-        s.add(NoticingModel(id="n-1", kind="conflict", category="travel", claim="UA958", status="open"))
+        s.add(NoticingModel(id="n-1", kind="conflict", category="travel", claim="XY123", status="open"))
         await s.commit()
-    await reach_service.tell_owner(GOOD, title="UA958", urgent=True, origin="fallback", noticing_id="n-1")
+    await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="fallback", noticing_id="n-1")
     async with async_session() as s:
         n = (await s.execute(select(NoticingModel).where(NoticingModel.id == "n-1"))).scalar_one()
     assert n.surfaced_at is not None and n.channel == "push" and n.push_log_id
@@ -441,20 +522,20 @@ async def test_the_link_defaults_to_the_journal_entry_inside_a_wake(clean_db, pu
 
     entry = thought_journal.begin_entry()
     try:
-        await reach_service.tell_owner(GOOD, title="UA958", urgent=True, origin="self")
+        await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="self")
     finally:
         thought_journal.clear_entry()
     assert push.calls[0]["url"] == f"/chat?c={entry}"
 
 
 async def test_an_explicit_link_is_kept(clean_db, push):
-    await reach_service.tell_owner(GOOD, title="UA958", urgent=True, origin="self", link="/hub/pets")
+    await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="self", link="/hub/pets")
     assert push.calls[0]["url"] == "/hub/pets"
 
 
 async def test_a_push_that_reaches_no_device_becomes_a_note(clean_db, push):
     push.sent = 0
-    out = await reach_service.tell_owner(GOOD, title="UA958", urgent=True, origin="self")
+    out = await reach_service.tell_owner(GOOD, title="XY123", urgent=True, origin="self")
     assert out.startswith("Left it as a note") and "reached no device" in out
     assert len(await _notes()) == 1
 
@@ -497,7 +578,7 @@ async def test_the_ping_runner_without_an_origin_is_a_ping_notice(clean_db, push
 
 
 # ------------------------------------------------- the household hub --
-# The hub's voice (``hub_voice``, 2026-10-11) is someone in Ellis's home, not
+# The hub's voice is someone in Ellis's home, not
 # necessarily Ellis. It may not text him — ``send_message`` refuses and says
 # tell_owner — so tell_owner has to reach him, under the rules of a reach Ellis did
 # not ask for: quiet hours, one follow-up, the secret scan, the high-risk gate.
@@ -514,8 +595,7 @@ class _HubTurn:
         from services import turn_ledger
         from services.toolset import policy as P
 
-        rec = turn_ledger.TurnRecord.start(conversation_id="hub-voice-1", source="hub_voice", model=None,
-                                           provider=None)
+        rec = turn_ledger.TurnRecord.start(conversation_id="hub-voice-1", source="hub_voice", model=None)
         self._turn = turn_ledger._current.set(rec)
         self._policy = P.set_policy(P.default_policy("hub_voice"))
         return rec
@@ -534,7 +614,7 @@ def test_the_hub_has_a_row_that_reaches_owner_under_the_autonomous_rules():
     rule = reach_service.rule_for("hub")
     assert rule is reach_service.RULES["hub"]
     assert not rule.refuse and rule.may_push
-    assert rule.quiet == "note" and rule.counts and rule.dedupe and not rule.code
+    assert rule.quiet == "exempt" and rule.dedupe and not rule.code
 
 
 async def test_someone_at_the_hub_can_leave_owner_a_note(clean_db, push):
@@ -556,8 +636,11 @@ async def test_a_push_from_the_hub_at_night_waits_as_a_note(clean_db, push, monk
     monkeypatch.setattr(reach_service, "_now", lambda: NIGHT)
     with _HubTurn():
         out = await reach_service.tell_owner(HUB_SAYS, urgent=True)
-    assert "quiet hours" in out and push.calls == []
-    assert [(r.source, r.outcome) for r in await _reach_rows()] == [("hub", "downgraded")]
+    assert out.startswith("Left it as a note") and push.calls == []
+    monkeypatch.setattr(reach_service, "_now", lambda: DAY)
+    with _HubTurn():
+        out = await reach_service.tell_owner(HUB_SAYS + " It happened again at 2.", urgent=True)
+    assert out.startswith(("Pushed", "Tool error: you told Ellis this"))
 
 
 async def test_the_hub_never_puts_a_secret_on_the_lock_screen(clean_db, push):
@@ -591,3 +674,28 @@ async def test_the_tool_the_send_refusal_points_to_works_from_the_hub(clean_db, 
     assert note.startswith("Left Ellis a note"), note
     assert pushed.startswith("Pushed"), pushed
     assert [(r.source, r.outcome) for r in await _reach_rows()] == [("hub", "note"), ("hub", "push")]
+
+
+# ------------------------------------------------------------ too long --
+
+TRIP_PUSH = ("Oslo trip starts on your calendar Sun Nov 15. I searched your mail and found no flight, "
+               "hotel or transfer confirmation, and I have no flight times. Weather: 30-41F, cloudy, windy Monday, "
+               "light rain possible Thu Nov 19. Oslo is hours ahead of you. Saved as \"Trip prep: "
+               "Oslo\". Are you flying today? If so, send me the times.")
+
+
+async def test_a_long_push_shows_its_head_and_keeps_the_rest_in_a_note(clean_db, push):
+    """A push longer than the lock screen shows is cut."""
+    out = await reach_service.tell_owner(TRIP_PUSH, title="Oslo prep", urgent=True, origin="owner")
+    assert out.startswith("Pushed")
+    body = push.calls[0]["body"]
+    assert len(body) <= 180 and body.startswith("Oslo trip starts on your calendar Sun Nov 15.")
+    assert body.endswith("…") or body.endswith(".")
+    notes = await _notes()
+    assert len(notes) == 1 and notes[0].body == TRIP_PUSH
+
+
+async def test_a_short_push_leaves_no_note(clean_db, push):
+    await reach_service.tell_owner("XY123 check-in closes 10 pm. Check in now? (not done)", title="XY123",
+                                 urgent=True, origin="owner")
+    assert push.calls[0]["body"].startswith("XY123") and await _notes() == []

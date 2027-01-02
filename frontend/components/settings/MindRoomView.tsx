@@ -48,13 +48,13 @@ export function MindRoomView() {
 
   return (
     <>
-      <PageSection label="On his mind">
+      <PageSection label="On my mind">
         <Card className="p-4">
           <StateExcerpt doc={data?.stateDoc ?? null} loading={!data} failed={data?.stateDocFailed} sentences={4} />
         </Card>
       </PageSection>
 
-      <PageSection label="Lately" action="All his thoughts" actionHref="/settings/thoughts">
+      <PageSection label="Lately" action="All my thoughts" actionHref="/settings/thoughts">
         <Card className="px-3 py-0">
           {!mindNow && !data ? (
             <div className="py-4">
@@ -74,7 +74,7 @@ export function MindRoomView() {
             !mindNow.waking && <EmptyState>I haven&apos;t woken on my own this week.</EmptyState>
           ) : data ? (
             // The tab's status came back but mind/now did not: a failure is
-            // said, never shown as a quiet week (review 2026-09-26).
+            // said, never shown as a quiet week.
             <Notice tone="warn" className="my-3">
               {"I can't reach my mind right now — trying again."}
             </Notice>

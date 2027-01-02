@@ -1,4 +1,4 @@
-// R/G TDD red for Bucket D (mobile nav).
+// The mobile nav.
 //
 // The ThumbDock needs active-state highlighting based on the current
 // pathname, since it now lives in ClientLayout and renders on every
@@ -105,22 +105,65 @@ describe("barActions (the presence bar's one contextual slot)", () => {
   });
 });
 
-// The Edward tab's pip: a small emerald dot when he wants Ellis — an unread
-// thought or a send held for approval — with a label that says which.
-import { edwardTabBadge } from "../components/layout/navItems.ts";
+// The Today tab's pip: a small emerald dot only when something truly waits on
+// Ellis — a held send, an approval, a need on Today (Ellis's phone showed a red
+// 68 for unread receipts while nothing waited on him). On the tab those things
+// are on, never on Edward's.
+import { todayTabBadge, edwardTabBreathes, dockChatLabel } from "../components/layout/navItems.ts";
 
-describe("edwardTabBadge", () => {
+describe("todayTabBadge", () => {
   it("is quiet when nothing waits", () => {
-    assert.deepEqual(edwardTabBadge({ unreadThoughts: 0, approvalsWaiting: 0 }), { show: false, label: "Edward" });
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 0, approvalsWaiting: 0, needsWaiting: 0 }), { show: false, label: "Today" });
   });
-  it("names new thoughts", () => {
-    assert.deepEqual(edwardTabBadge({ unreadThoughts: 1, approvalsWaiting: 0 }), { show: true, label: "Edward, 1 new thought" });
-    assert.deepEqual(edwardTabBadge({ unreadThoughts: 3, approvalsWaiting: 0 }), { show: true, label: "Edward, 3 new thoughts" });
+  it("never shows for unread thoughts alone — a receipt is not a demand", () => {
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 68, approvalsWaiting: 0, needsWaiting: 0 }), { show: false, label: "Today" });
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 68, approvalsWaiting: 0 }), { show: false, label: "Today" });
   });
-  it("puts approvals first", () => {
-    assert.deepEqual(edwardTabBadge({ unreadThoughts: 2, approvalsWaiting: 1 }), {
+  it("shows for what Today asks of him", () => {
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 0, approvalsWaiting: 0, needsWaiting: 1 }), {
       show: true,
-      label: "Edward, 1 waiting for your approval, 2 new thoughts",
+      label: "Today, 1 thing waiting on you",
     });
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 5, approvalsWaiting: 0, needsWaiting: 3 }), {
+      show: true,
+      label: "Today, 3 things waiting on you",
+    });
+  });
+  it("says what is held, and counts a held send once (it is a Today need too)", () => {
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 2, approvalsWaiting: 1, needsWaiting: 1 }), {
+      show: true,
+      label: "Today, 1 thing waiting for your approval",
+    });
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 0, approvalsWaiting: 1, needsWaiting: 4 }), {
+      show: true,
+      label: "Today, 4 things waiting on you, 1 for your approval",
+    });
+  });
+  it("reads approvals alone when Today's count is unknown", () => {
+    assert.deepEqual(todayTabBadge({ unreadThoughts: 0, approvalsWaiting: 2, needsWaiting: null }), {
+      show: true,
+      label: "Today, 2 things waiting for your approval",
+    });
+  });
+});
+
+describe("edwardTabBreathes", () => {
+  it("breathes while a wake runs, from any tab without its own live Edward", () => {
+    assert.equal(edwardTabBreathes({ pathname: "/chat", waking: true, online: true }), true);
+    assert.equal(edwardTabBreathes({ pathname: "/chat?c=x", waking: true, online: true }), true);
+  });
+  it("still when nothing runs, offline, or where the page already shows him live", () => {
+    assert.equal(edwardTabBreathes({ pathname: "/chat", waking: false, online: true }), false);
+    assert.equal(edwardTabBreathes({ pathname: "/chat", waking: true, online: false }), false);
+    assert.equal(edwardTabBreathes({ pathname: "/today", waking: true, online: true }), false, "Today's hero is him");
+    assert.equal(edwardTabBreathes({ pathname: "/settings", waking: true, online: true }), false, "the Edward tab's hero is him");
+    assert.equal(edwardTabBreathes({ pathname: "/settings/room/mind", waking: true, online: true }), false);
+  });
+});
+
+describe("dockChatLabel", () => {
+  it("the tab is always called Chat; on /chat its tap still starts a new one, said to a screen reader", () => {
+    assert.deepEqual(dockChatLabel("/today"), { label: "Chat", aria: "Chat" });
+    assert.deepEqual(dockChatLabel("/chat"), { label: "Chat", aria: "New chat" });
   });
 });

@@ -6,7 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { dateOverline, heroBeat, heroSubline, keepTogether, shortClock, softLine } from "../components/today/heroModel.ts";
+import { glanceLine, heroBeat, keepTogether, shortClock } from "../components/today/heroModel.ts";
 import type { TodayPresence } from "../components/today/todayModel.ts";
 import { EMPTY_MIND_NOW, type MindNow } from "../lib/mindNowApi.ts";
 
@@ -43,92 +43,29 @@ describe("shortClock", () => {
   });
 });
 
-describe("softLine", () => {
-  it("lower-cases an ordinary opening word and drops the full stop", () => {
-    assert.equal(softLine("Left Theo's thread alone."), "left Theo's thread alone");
-    assert.equal(softLine("Nothing changed that matters."), "nothing changed that matters");
-  });
-  it("keeps a name, I, or an acronym as written", () => {
-    assert.equal(softLine("Parker asked about Saturday."), "Parker asked about Saturday");
-    assert.equal(softLine("I left it."), "I left it");
-    assert.equal(softLine("ORD flight moved."), "ORD flight moved");
-  });
-  it("keeps it short", () => {
-    const long = "Replied to Parker about the flight and then checked the calendar for Saturday and the weather too.";
-    const s = softLine(long);
-    assert.ok(s.length <= 60, s);
-    assert.ok(s.endsWith("…"));
-  });
-});
+describe("glanceLine", () => {
+  const base = { presence: { ...presence({}, ["imessage", "email", "gmail"]), spent_today_usd: 1.837 }, mindNow: null, mood: "idle" as const, status: "Resting" };
 
-describe("heroSubline", () => {
-  const base = { presence: presence(), mindNow: null, wakes: 6, mood: "idle" as const, status: "Resting", now, tz };
-
-  it("counts his wakes, says what the last one did and when he looks next", () => {
-    assert.deepEqual(heroSubline(base), ["6 wakes", "last: left Theo's thread alone", "next look tomorrow 7:00 am"]);
+  it("says what he listens to, once each, and what today cost", () => {
+    assert.deepEqual(glanceLine(base), ["Listening to messages and mail", "$1.84 spent today"]);
   });
-
-  it("an acted look is named by what he did (the newest 'Edward did' row), not his whole closing line", () => {
-    const p = presence({ last_outcome: "acted", last_wake_at: "2026-09-26T22:20:00Z", last_line: "Jordan asked about dinner; drafted a reply and held it for Ellis." });
-    const actions = [
-      { id: "a1", kind: "action", title: "Drafted a reply to Jordan", detail: "", at: "2026-09-26T22:10:00Z", href: "/chat?c=t" },
-      { id: "a0", kind: "action", title: "Pushed you: dog food", detail: "", at: "2026-09-26T19:00:00Z", href: "/chat?c=u" },
-    ];
-    assert.equal(heroSubline({ ...base, presence: p, actions })[1], "last: drafted a reply to Jordan");
-    // No action near that look: the first clause of his line, kept short.
-    assert.equal(heroSubline({ ...base, presence: p, actions: [actions[1]] })[1], "last: Jordan asked about dinner");
+  it("never claims to listen when he does not, and says nothing it does not know", () => {
+    assert.deepEqual(glanceLine({ ...base, presence: presence({}, []) }), ["Not reading messages"]);
+    assert.deepEqual(glanceLine({ ...base, presence: presence({}, null) }), []);
+    assert.deepEqual(glanceLine({ ...base, presence: null }), []);
   });
-
-  it("prefers the live mind/now over the feed", () => {
-    const m = mind({
-      last: { at: "2026-09-26T23:25:00Z", reason: "mention", outcome: "acted", line: "Replied to Parker about the flight.", thought_id: "t" },
-      next_wake_at: "2026-09-27T00:08:00Z",
-    });
-    assert.deepEqual(heroSubline({ ...base, mindNow: m }), ["6 wakes", "last: replied to Parker about the flight", "next look in 38 min"]);
+  it("what is wrong comes first, whatever the mood", () => {
+    const m = mind({ hands: { connected: false, down_for_s: 600 }, quota: { exhausted: true, resets_at: null } });
+    for (const mood of ["idle", "attention"] as const) {
+      assert.deepEqual(glanceLine({ ...base, mindNow: m, mood }).slice(0, 2), ["My hands in your Chrome are down", "Resting, my credit is out"]);
+    }
+    assert.equal(glanceLine({ ...base, mindNow: mind({ hands: { connected: null, down_for_s: null } }) }).some((x) => /Chrome/.test(x)), false);
   });
-
-  it("while he is thinking, says so first (its own separator a dash) and drops the last and next look", () => {
-    const m = mind({ waking: { reason: "morning", started_at: "2026-09-26T23:29:40Z", conversation_id: "edward-mind" } });
-    assert.deepEqual(heroSubline({ ...base, mindNow: m, mood: "think", status: "Thinking · morning wake" }), [
-      "Thinking — morning wake",
-      "6 wakes",
-    ]);
+  it("offline claims nothing about now", () => {
+    assert.deepEqual(glanceLine({ ...base, mood: "offline", status: "Offline" }), ["Offline"]);
   });
-
-  it("any status with its own dot reads as one clause", () => {
-    assert.equal(heroSubline({ ...base, mood: "attention", status: "Wants you · 1 new thought" })[0], "Wants you — 1 new thought");
-  });
-
-  it("never shows an error: a failed look is just a look that didn't finish", () => {
-    const p = presence({ last_outcome: "failed", last_line: "ValueError: Codex API error (HTTP 503)" });
-    assert.deepEqual(heroSubline({ ...base, presence: p }), ["6 wakes", "last look didn't finish", "next look tomorrow 7:00 am"]);
-  });
-
-  it("a look skipped for quota says why, plainly", () => {
-    const p = presence({ last_outcome: "skipped", last_line: "Codex quota exhausted" });
-    assert.equal(heroSubline({ ...base, presence: p })[1], "skipped a look (quota spent)");
-  });
-
-  it("a quiet look without a closing line", () => {
-    const p = presence({ last_line: null });
-    assert.equal(heroSubline({ ...base, presence: p })[1], "last: left things alone");
-  });
-
-  it("says when he is not reading messages, and nothing when it is unknown", () => {
-    assert.equal(heroSubline({ ...base, presence: presence({}, []) })[0], "Not reading messages");
-    assert.deepEqual(heroSubline({ ...base, presence: presence({}, null), wakes: 0 }), [
-      "last: left Theo's thread alone",
-      "next look tomorrow 7:00 am",
-    ]);
-  });
-
-  it("says nothing it does not know", () => {
-    assert.deepEqual(heroSubline({ ...base, presence: null, wakes: null }), []);
-  });
-
-  it("one wake is singular; a past next-wake is left out", () => {
-    const p = presence({ next_wake_at: "2026-09-26T20:00:00Z" });
-    assert.deepEqual(heroSubline({ ...base, presence: p, wakes: 1 }), ["1 wake", "last: left Theo's thread alone"]);
+  it("a part's words stay together", () => {
+    assert.equal(keepTogether("$1.84 spent today"), "$1.84\u00a0spent\u00a0today");
   });
 });
 
@@ -143,13 +80,6 @@ describe("heroBeat", () => {
   });
   it("plays every beat after the page opened", () => {
     assert.equal(heroBeat({ beat: "acted", key: 4, at: mounted + 5_000 }, mounted), "acted");
-  });
-});
-
-describe("dateOverline", () => {
-  it("weekday, month and day in his zone", () => {
-    assert.equal(dateOverline(now, tz), "Saturday, September 26");
-    assert.equal(dateOverline(new Date("2026-09-27T04:30:00Z"), tz), "Saturday, September 26");
   });
 });
 
@@ -168,43 +98,6 @@ describe("isContinuation", () => {
     assert.equal(isContinuation("Evening, ", "Evening, Ellis."), true);
     assert.equal(isContinuation("", "Evening"), true);
     assert.equal(isContinuation("Morning, Ellis.", "Evening, Ellis."), false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Review 2026-09-26 (hands-down-invisible, quota-rest-contradicts-next-look):
-// "never 'fine' when his hands are down", and a spent week is not also
-// "next look in 38 min".
-// ---------------------------------------------------------------------------
-describe("heroSubline: what is wrong is said whatever the mood", () => {
-  const base = { presence: presence(), mindNow: null, wakes: 6, mood: "idle" as const, status: "Resting", now, tz };
-  const handsDown = mind({ hands: { connected: false, down_for_s: 600 }, last: null, next_wake_at: "2026-09-27T00:08:00Z" });
-  it("says his hands in Chrome are down while he rests …", () => {
-    assert.equal(heroSubline({ ...base, mindNow: handsDown })[0], "My hands in your Chrome are down");
-  });
-  it("… and while something waits on Ellis", () => {
-    const parts = heroSubline({ ...base, mindNow: handsDown, mood: "attention", status: "Waiting on your approval" });
-    assert.deepEqual(parts.slice(0, 2), ["Waiting on your approval", "My hands in your Chrome are down"]);
-  });
-  it("says nothing about Chrome when the link is up or unknown", () => {
-    for (const connected of [true, null]) {
-      const parts = heroSubline({ ...base, mindNow: mind({ hands: { connected, down_for_s: null } }) });
-      assert.equal(parts.some((p) => /Chrome/.test(p)), false);
-    }
-  });
-  it("a spent week has no next look: the looks resume when the quota does", () => {
-    const spent = mind({
-      quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-28T03:59:00Z" },
-      next_wake_at: "2026-09-27T00:08:00Z",
-      last: null,
-    });
-    const parts = heroSubline({ ...base, mindNow: spent, mood: "resting", status: "Resting until tomorrow 10:59 pm" });
-    assert.equal(parts.some((p) => p.startsWith("next look")), false, parts.join(" · "));
-    assert.equal(parts[0], "Resting until tomorrow 10:59 pm");
-    // Attention outranks resting, so the status does not say it: the subline does.
-    const busy = heroSubline({ ...base, mindNow: spent, mood: "attention", status: "Waiting on your approval" });
-    assert.equal(busy.includes("looks resume tomorrow 10:59 pm"), true, busy.join(" · "));
-    assert.equal(busy.some((p) => p.startsWith("next look")), false);
   });
 });
 
@@ -236,39 +129,3 @@ describe("greetingWithout", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Integration pass 2026-09-26: one clock format ("7:34 pm", the backend's
-// too), a subline part never wraps a lone "min", and an offline Edward
-// makes no claim about now.
-// ---------------------------------------------------------------------------
-describe("heroSubline: the integration pass", () => {
-  const base = { presence: presence(), mindNow: null, wakes: 6, mood: "idle" as const, status: "Resting", now, tz };
-  const handsDown = mind({ hands: { connected: false, down_for_s: 600 }, last: null, next_wake_at: "2026-09-27T00:08:00Z" });
-
-  it("keepTogether joins a part's words with non-breaking spaces", () => {
-    assert.equal(keepTogether("next look in 38 min"), "next\u00a0look\u00a0in\u00a038\u00a0min");
-    assert.equal(keepTogether(""), "");
-  });
-
-  it("the status part does not repeat 'Chrome link down' beside the full sentence about his hands", () => {
-    const parts = heroSubline({
-      ...base,
-      mindNow: handsDown,
-      mood: "attention",
-      status: "Waiting on your approval · Chrome link down",
-    });
-    assert.deepEqual(parts.slice(0, 2), ["Waiting on your approval", "My hands in your Chrome are down"]);
-    assert.equal(parts.filter((p) => /Chrome/.test(p)).length, 1, parts.join(" · "));
-  });
-
-  it("offline: says it, keeps what is past, and claims nothing about now (review: offline-sheet-claims)", () => {
-    const m = mind({
-      hands: { connected: false, down_for_s: 600 },
-      quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-28T03:59:00Z" },
-      next_wake_at: "2026-09-27T00:08:00Z",
-      last: { at: "2026-09-26T23:25:00Z", reason: "mention", outcome: "acted", line: "Replied to Parker about the flight.", thought_id: "t" },
-    });
-    const parts = heroSubline({ ...base, presence: presence({}, []), mindNow: m, mood: "offline", status: "Offline" });
-    assert.deepEqual(parts, ["Offline", "6 wakes", "last: replied to Parker about the flight"]);
-  });
-});

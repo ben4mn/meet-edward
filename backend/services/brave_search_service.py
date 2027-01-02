@@ -163,6 +163,3 @@ async def fetch_page(url: str, max_chars: int = FETCH_MAX_CHARS) -> str:
     return content
 
 
-async def fetch_page_content(url: str, max_chars: int = 4000) -> str:
-    """The legacy tool's fetch (``EDWARD_TOOLSET=legacy``): ``fetch_page``."""
-    return await fetch_page(url, max_chars=max_chars)

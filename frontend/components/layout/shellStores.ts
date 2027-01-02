@@ -1,7 +1,7 @@
 "use client";
 
 // Tiny module-level stores for the shell's global overlays, so the presence
-// bar, the desktop header, the keyboard layer, the avatar menu and the You
+// bar, the desktop column, the keyboard layer, the avatar menu and the You
 // card can open the same palette / sign-out confirm without prop plumbing.
 
 import { useSyncExternalStore } from "react";

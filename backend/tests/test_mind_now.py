@@ -1,16 +1,4 @@
-"""Edward's own live state — ``services/wake_state.py`` and ``GET /api/mind/now``
-(2026-09-25).
-
-The design system says Edward's animation is a claim, so it must be true:
-"never 'working' when nothing runs; never 'fine' when his hands are down".
-The PWA's live Edward reads one cheap endpoint for it: whether a wake (or
-the surfaces pulse's turn) is running right now, what his last wakes did,
-when he wakes next, what waits on Ellis (held approvals, unread thoughts),
-the quota meter and his hands in Chrome. Not ``/api/presence`` — that is
-Ellis's device beacons.
-
-Every source is isolated: one that fails degrades to null or 0, never a 500.
-"""
+"""Edward's own live state — ``services/wake_state.py`` and ``GET /api/mind/now``."""
 
 from __future__ import annotations
 
@@ -109,7 +97,7 @@ async def test_a_wake_and_the_pulse_turn_say_they_are_waking(monkeypatch):
     monkeypatch.setattr(ms, "_record_now", _const(1))
     ms.reset_state()
     await ms.wake("evening")
-    await ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces", tools=("update_widget",),
+    await ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces",
                   system_prompt="S", turn_source="pulse", skip_extraction=True, record=False)
     ms.reset_state()
     assert [(w["reason"], w["conversation_id"]) for w in seen] == [("evening", "edward-mind"),
@@ -190,9 +178,11 @@ def test_compose_now_is_the_documented_shape():
         ],
         "next_wake_at": "2026-09-26T12:00:00Z",
         "approvals_waiting": 2,
+        "needs_waiting": None,
         "unread_thoughts": 3,
-        "quota": {"used_percent": 41.0, "exhausted": False, "resets_at": "2026-09-26T02:30:00Z", "period": "week"},
-        "hands": {"connected": False, "down_for_s": 95},
+        "unread_thought_ids": [],
+        "quota": {"used_percent": 41.0, "exhausted": False, "resets_at": "2026-09-26T02:30:00Z", "period": "day"},
+        "hands": {"connected": False, "down_for_s": 95}, "wearing": None, "moving": None,
     }
 
 
@@ -204,27 +194,10 @@ def test_compose_now_with_nothing_readable():
                                  unread_thoughts=None, quota=None, hands=None)
     assert out == {
         "now": "2026-09-25T21:30:00Z", "waking": None, "last": None, "recent": [], "next_wake_at": None,
-        "approvals_waiting": 0, "unread_thoughts": 0,
-        "quota": {"used_percent": None, "exhausted": False, "resets_at": None, "period": "week"},
-        "hands": {"connected": None, "down_for_s": None},
+        "approvals_waiting": 0, "needs_waiting": None, "unread_thoughts": 0, "unread_thought_ids": [],
+        "quota": {"used_percent": None, "exhausted": False, "resets_at": None, "period": "day"},
+        "hands": {"connected": None, "down_for_s": None}, "wearing": None, "moving": None,
     }
-
-
-@pytest.mark.unit
-def test_quota_view_from_the_meter():
-    from services import wake_state
-    from services.llm_rate_gate import QuotaMeter, QuotaWindow
-
-    now = NOW.timestamp()
-    meter = QuotaMeter(windows={"primary": QuotaWindow(41.0, 7 * 86400, 5 * 3600 + 600)}, sampled_at=now - 600)
-    assert wake_state.quota_view(meter, now) == {"used_percent": 41.0, "exhausted": False,
-                                                 "resets_at": NOW + timedelta(hours=5)}
-    capped = QuotaMeter(windows={"primary": QuotaWindow(100.0, 7 * 86400, 3600)}, limit_reached=True, sampled_at=now)
-    assert wake_state.quota_view(capped, now)["exhausted"] is True
-    stale = QuotaMeter(windows={"primary": QuotaWindow(88.0, 7 * 86400, 60)}, sampled_at=now - 3600)
-    assert wake_state.quota_view(stale, now) == {"used_percent": None, "exhausted": False, "resets_at": None}, \
-        "the window reset since the sample: the old reading is not the truth"
-    assert wake_state.quota_view(None, now) == {"used_percent": None, "exhausted": False, "resets_at": None}
 
 
 @pytest.mark.unit
@@ -300,8 +273,8 @@ async def test_the_route_reads_every_source(clean_db, monkeypatch):
         wake_state.end(token)
     assert r.status_code == 200, r.text
     body = r.json()
-    assert set(body) == {"now", "waking", "last", "recent", "next_wake_at", "approvals_waiting", "unread_thoughts",
-                         "quota", "hands"}
+    assert set(body) == {"now", "waking", "last", "recent", "next_wake_at", "approvals_waiting", "needs_waiting",
+                         "unread_thoughts", "unread_thought_ids", "quota", "hands", "wearing", "moving"}
     assert body["now"].endswith("Z")
     assert body["waking"]["reason"] == "mention" and body["waking"]["started_at"].endswith("Z")
     assert body["last"]["reason"] == "messages" and body["last"]["line"] == "Banter."

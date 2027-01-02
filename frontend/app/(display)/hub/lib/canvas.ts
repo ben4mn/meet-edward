@@ -1,6 +1,6 @@
 /** Pure helpers for the hub canvas — Edward's expression surface. Tested in __tests__/canvas.test.ts. */
 
-export type CanvasKind = "image" | "video" | "alert" | "text" | "html";
+export type CanvasKind = "image" | "video" | "alert" | "text" | "html" | "web";
 
 export interface CanvasContent {
   kind: CanvasKind;
@@ -13,7 +13,7 @@ export interface CanvasContent {
   shown_by: string;
 }
 
-export type Renderer = "img" | "iframe-video" | "video" | "alert" | "text" | "iframe-html";
+export type Renderer = "img" | "iframe-video" | "video" | "alert" | "text" | "iframe-html" | "iframe-web";
 
 export function rendererFor(c: CanvasContent): Renderer {
   switch (c.kind) {
@@ -27,6 +27,8 @@ export function rendererFor(c: CanvasContent): Renderer {
       return "text";
     case "html":
       return "iframe-html";
+    case "web":
+      return "iframe-web";
   }
 }
 

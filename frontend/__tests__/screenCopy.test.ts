@@ -1,4 +1,4 @@
-// Words on Edward's screen (2026-09-26).
+// Words on Edward's screen.
 //
 // - An alert's time is "42m ago", never a raw ISO string (the fixture and any
 //   future backend change leaked "2026-09-26T23:08:27.312645Z" onto the wall).
@@ -8,7 +8,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { alertTimeLabel, watchingLabel, workersLabel } from "../app/(display)/display/lib/screenCopy.ts";
+import { alertTimeLabel, watchingLabel } from "../app/(display)/display/lib/screenCopy.ts";
 
 const NOW = new Date("2026-09-26T23:50:00Z");
 
@@ -24,15 +24,6 @@ describe("alertTimeLabel", () => {
 
   it("empty stays empty", () => {
     assert.equal(alertTimeLabel("", NOW), "");
-  });
-});
-
-describe("workersLabel", () => {
-  it("counts properly", () => {
-    assert.equal(workersLabel(0), "no workers");
-    assert.equal(workersLabel(1), "1 worker");
-    assert.equal(workersLabel(3), "3 workers");
-    assert.equal(workersLabel(null), "—");
   });
 });
 

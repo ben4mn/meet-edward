@@ -1,8 +1,8 @@
-"""The ``remember`` tool — mind rebuild Phase 1.
+"""The ``remember`` tool.
 
 Until now Edward could not create a memory from inside a turn; creation
 was post-turn extraction only, and extraction ignored what he said. The
-wake (Phase 2) writes what it decides here, so the tool comes first.
+wake writes what it decides here, so the tool comes first.
 """
 
 from __future__ import annotations
@@ -10,19 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
-
-def test_remember_is_a_memory_tool_with_a_manual_entry():
-    from services.graph.tools import MEMORY_TOOLS, get_memory_tools_description, remember
-
-    assert remember in MEMORY_TOOLS
-    manual = get_memory_tools_description()
-    assert "remember(" in manual
-    for word in ("intention", "decided", "thought"):
-        assert word in manual
-
-    registry = (Path(__file__).resolve().parents[1] / "services" / "tool_registry.py").read_text()
-    assert '"remember"' in registry, "the manual section is gated by tool name; remember must be in the list"
 
 
 async def test_remember_rejects_bad_vocabulary():
@@ -106,12 +93,12 @@ async def test_remember_dedups_by_similarity(clean_db):
         count = (await s.execute(select(func.count(MemoryModel.id)))).scalar()
     assert count == 1
     row = await get_memory_by_id(ids.pop())
-    assert row.reinforcement_count == 2 and row.tier == "belief"
+    assert row.reinforcement_count == 2
 
 
 @pytest.mark.integration
 async def test_a_zoneless_valid_until_means_the_same_to_remember_and_remember_update(clean_db, monkeypatch):
-    """Review of batch A1, 2026-09-27: remember read "2026-10-01T09:00:00"
+    """Remember read "2026-10-01T09:00:00"
     as UTC (4 am in Springfield), remember_update — like wake_me and
     schedule_event — as Ellis's local time (9 am): the same string, two
     horizons five hours apart, and the manual gave remember no zone rule."""
@@ -140,11 +127,9 @@ async def test_a_zoneless_valid_until_means_the_same_to_remember_and_remember_up
     assert (await get_memory_by_id(second)).valid_until == expected
 
 
-def test_the_manual_gives_remember_the_same_zone_rule():
-    from services.graph.tools import get_memory_tools_description, remember
+def test_remember_never_asks_for_utc():
+    from services.graph.tools import remember
 
-    line = next(l for l in get_memory_tools_description().split("\n\n") if "**remember(" in l)
-    assert "no zone = Ellis's local time" in line
     assert "ISO-8601 UTC" not in (remember.description or "")
 
 
@@ -156,7 +141,7 @@ async def test_remember_rejects_a_past_valid_until():
 
 
 # ---------------------------------------------------------------------------
-# Intention hygiene — the same rules extraction applies (2026-09-26).
+# Intention hygiene — the same rules extraction applies.
 # ``coerce_extracted_fields`` learned them on 2026-09-25; the tool wrote its
 # own fields and skipped them, so a wake could still store "what I did" as an
 # open intention, or a plan with no horizon that sat in "Open intentions"
@@ -183,7 +168,7 @@ def _in_turn(source):
     """Run inside a turn of ``source`` (what the wake sets for its turn)."""
     from services import turn_ledger
 
-    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source=source, model="m", provider="openai")
+    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source=source, model="m")
     return turn_ledger._current.set(rec)
 
 
@@ -200,25 +185,21 @@ async def test_what_he_did_is_stored_as_a_record_never_an_intention(monkeypatch)
     assert m.temporal_nature == default_temporal_nature("context", origin="did")
 
 
-async def test_a_mind_intention_without_a_horizon_lapses_after_72_hours(monkeypatch):
-    from datetime import datetime, timedelta
-
+async def test_a_mind_intention_without_a_horizon_stays_open(monkeypatch):
+    """An intention lives until ``close_intention`` or a named end; the reply says nothing about a
+    lapse."""
     from services import turn_ledger
     from services.graph.tools import remember
-    from services.memory_service import MIND_INTENTION_DEFAULT_HOURS
 
     stored = _capture_store(monkeypatch)
     token = _in_turn("mind")
     try:
-        before = datetime.utcnow()
-        await remember.ainvoke({"content": "Watch whether Parker confirms Friday", "memory_type": "intention"})
-        after = datetime.utcnow()
+        out = await remember.ainvoke({"content": "Watch whether Parker confirms Friday", "memory_type": "intention"})
     finally:
         turn_ledger._current.reset(token)
     [m] = stored
-    horizon = timedelta(hours=MIND_INTENTION_DEFAULT_HOURS)
-    assert m.valid_until is not None and m.valid_until.tzinfo is None, "naive UTC, like extraction"
-    assert before + horizon - timedelta(seconds=1) <= m.valid_until <= after + horizon + timedelta(seconds=1)
+    assert m.valid_until is None
+    assert "lapses" not in out
 
 
 async def test_a_mind_intention_keeps_the_horizon_it_names(monkeypatch):
@@ -237,7 +218,7 @@ async def test_a_mind_intention_keeps_the_horizon_it_names(monkeypatch):
 
 async def test_an_intention_from_a_chat_turn_stays_open_ended(monkeypatch):
     """Only a wake's plans lapse by default — the same line extraction draws
-    (``profile == "mind"``). Ellis asking in chat is his to close."""
+    (``profile == "mind"``). Ellis asking in chat is theirs to close."""
     from services import turn_ledger
     from services.graph.tools import remember
 
@@ -269,7 +250,7 @@ async def test_a_thought_about_owner_is_capped_like_extraction(monkeypatch):
 @pytest.mark.parametrize("source,expected", [("mind", "read"), ("pulse", "read"), ("scheduled_event", "read"),
                                              ("chat", "heard")])
 async def test_heard_written_by_a_turn_where_owner_is_not_speaking_is_read(monkeypatch, source, expected):
-    """H1 (2026-09-27): nothing in a wake, the pulse or an event's trigger is
+    """H1: nothing in a wake, the pulse or an event's trigger is
     Ellis speaking — the same rule extraction applies under those profiles."""
     from services import turn_ledger
     from services.graph.tools import remember
@@ -284,7 +265,7 @@ async def test_heard_written_by_a_turn_where_owner_is_not_speaking_is_read(monke
     assert stored[0].origin == expected
 
 
-async def test_a_pulse_intention_lapses_like_a_wakes(monkeypatch):
+async def test_a_pulse_intention_stays_open_like_a_wakes(monkeypatch):
     from services import turn_ledger
     from services.graph.tools import remember
 
@@ -295,4 +276,4 @@ async def test_a_pulse_intention_lapses_like_a_wakes(monkeypatch):
                                 "memory_type": "intention"})
     finally:
         turn_ledger._current.reset(token)
-    assert stored[0].valid_until is not None
+    assert stored[0].valid_until is None, "open until closed (2026-11-10)"

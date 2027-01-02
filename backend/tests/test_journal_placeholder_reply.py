@@ -1,20 +1,4 @@
-"""A reply to a journal entry before it is written (2026-09-25).
-
-A wake's push links ``/chat?c=<entry id>`` before the entry exists; the
-entry is written when the wake's turn ends (up to ~240 s). Opened in that
-window, the conversations API answers a placeholder — but the chat page
-still shows the composer, and a reply made ``/api/chat`` create an
-ordinary user conversation under the entry's id. When the wake then wrote
-its entry, the insert collided, ``create_thought_conversation`` swallowed
-the error, and ``record_entry`` found Ellis's conversation under the id and
-called it the entry: the narrative was never written, and the ledger row
-and the unread dot pointed at his chat.
-
-Now both chat entry points refuse a reply into an entry that is still
-being written (409, one plain sentence), and the journal never takes over
-a conversation that is not an entry: it writes under a fresh id instead,
-and the link on Ellis's phone opens his own conversation.
-"""
+"""A reply to a journal entry before it is written."""
 
 from __future__ import annotations
 

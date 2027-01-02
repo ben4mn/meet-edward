@@ -1,7 +1,7 @@
-// Smoke tests for the chat chrome (2026-09-26): the composer, the voice
-// view's transcript and settings sheet, and the conversation drawer with
-// its optimistic delete and Undo. The rules live in pure modules with their
-// own tests; these pin that the components wire them up.
+// Smoke tests for the chat chrome: the composer, the voice view's transcript and
+// settings sheet, and the conversation drawer with its optimistic delete and
+// Undo. The rules live in pure modules with their own tests; these pin that the
+// components wire them up.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -153,6 +153,11 @@ function Shell({ children }: { children: React.ReactNode }) {
   );
 }
 
+const asFlowItem = (c: { id: string; title: string; updated_at: string }) => ({
+  ref: `chat:${c.id}`, kind: "mine", who: "You and me", title: c.title, line: null, at: c.updated_at, conversation_id: c.id,
+  source: "user", channel: "text", is_new: false, reached: null, live: false, journal: false,
+});
+
 describe("MobileChatDrawer", () => {
   beforeEach(() => {
     deleted.length = 0;
@@ -165,6 +170,7 @@ describe("MobileChatDrawer", () => {
       if (path.startsWith("/api/auth/status")) return json({ configured: true, authenticated: true });
       if (path.startsWith("/api/voice/status")) return json({ enabled: false, status: "disabled" });
       if (path.startsWith("/api/conversations/latest")) return json({ updated_at: null });
+      if (path.startsWith("/api/flow")) return json({ items: CONVERSATIONS.map(asFlowItem), next: null });
       if (path.startsWith("/api/conversations")) return json({ conversations: CONVERSATIONS, has_more: false });
       return json({});
     }) as typeof fetch;
@@ -186,7 +192,7 @@ describe("MobileChatDrawer", () => {
 
     const row = await screen.findByRole("link", { name: /Cabin weekend/ });
     assert.equal(row.getAttribute("href"), "/chat?c=c-cabin");
-    assert.equal(present(screen.queryByText("Today")), true);
+    assert.equal(present(screen.queryByRole("button", { name: "On my own" })), true);
 
     fireEvent.click(screen.getByRole("button", { name: "More for Cabin weekend" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /delete/i }));
@@ -199,8 +205,8 @@ describe("MobileChatDrawer", () => {
     assert.deepEqual(deleted, []);
   });
 
-  // 2026-09-26 review: a DELETE that failed after the undo window brought
-  // nothing back and said nothing (the error was swallowed).
+  // A DELETE that failed after the undo window brought nothing back and said
+  // nothing (the error was swallowed).
   it("a delete the server refuses comes back, and Edward says so", async () => {
     failDeletes = true;
     try {

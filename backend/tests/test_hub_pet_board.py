@@ -361,7 +361,7 @@ def test_recently_late_dose_is_overdue_and_alerts():
 
 def test_long_past_dose_is_missed_and_stops_alerting():
     """By 6pm, the 6am dose is not something you fix by dosing now — and
-    whether to catch up is a call for Ellis and his vet, not a red badge.
+    whether to catch up is a call for Ellis and their vet, not a red badge.
     The hub records it as missed for the adherence view and shuts up."""
     pets = [_pet("biscuit", "Biscuit")]
     items = [_item("biscuit-carprofen-am", "biscuit", "med", "Carprofen", "timed", "am",

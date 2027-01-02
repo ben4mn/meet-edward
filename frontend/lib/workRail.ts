@@ -16,6 +16,9 @@ import { describeTool, failedPhrase, pendingArgsSummary, receiptPhrase, tallyKey
 
 export type WorkPref = "collapse" | "open" | "tap";
 
+/** The tally key every memory search shares (lib/toolLabels.ts). */
+const MEMORY_KEY = "memory";
+
 export const WORK_PREF_KEY = "edward:workDisplay";
 
 export const WORK_PREF_OPTIONS: { value: WorkPref; label: string; detail: string }[] = [
@@ -104,9 +107,13 @@ export function liveStatus(m: WorkMessage, turn?: Turn | null, opts: { timelineO
       return open ? "Checking what I know…" : "Searching memory…";
     case "thinking":
       return turn.reasoningHeading ? headingStatus(turn.reasoningHeading) : "Thinking…";
-    case "working":
-      if (open) return turn.reasoningHeading ? headingStatus(turn.reasoningHeading) : "Working…";
-      return workingStatus(m) ?? "Working…";
+    case "working": {
+      // #2: name what is running now. Beside the open timeline, by its
+      // kind only ("Searching the web…") — the node says the rest.
+      const running = workingStatus(m, { bare: open });
+      if (running) return running;
+      return turn.reasoningHeading ? headingStatus(turn.reasoningHeading) : "Working…";
+    }
     case "writing":
       return "Writing…";
     default:
@@ -136,8 +143,8 @@ const LANGUAGE_TOOL: Record<string, string> = {
   javascript: "execute_javascript",
   js: "execute_javascript",
   sql: "execute_sql",
-  // Edward's shell (2026-10-11) emits bash code blocks; the old sandbox's
-  // receipts still name execute_shell.
+  // Edward's shell emits bash code blocks; the old sandbox's receipts still name
+  // execute_shell.
   bash: "bash",
   sh: "bash",
   shell: "bash",
@@ -148,15 +155,16 @@ export function codeToolName(language: string | undefined): string {
   return LANGUAGE_TOOL[(language || "python").toLowerCase()] ?? "execute_code";
 }
 
-function workingStatus(m: WorkMessage): string | null {
+function workingStatus(m: WorkMessage, opts: { bare?: boolean } = {}): string | null {
+  const args = (summary: string | null | undefined) => (opts.bare ? undefined : summary);
   const running = (m.toolActivities ?? []).find((a) => a.status === "running");
-  if (running) return describeTool(running.tool_name, running.args_summary).live;
+  if (running) return describeTool(running.tool_name, args(running.args_summary)).live;
   const exec = (m.codeBlocks ?? []).find((c) => c.isExecuting);
   if (exec) return describeTool(codeToolName(exec.language)).live;
   const cc = (m.ccSessions ?? []).find((s) => s.status === "running");
   if (cc) return describeTool("spawn_cc_worker").live;
   const pending = m.pendingToolArgs ? Object.values(m.pendingToolArgs)[0] : undefined;
-  if (pending) return describeTool(pending.name || "tool", pendingArgsSummary(pending.name || "tool", pending.args)).live;
+  if (pending) return describeTool(pending.name || "tool", args(pendingArgsSummary(pending.name || "tool", pending.args))).live;
   return null;
 }
 
@@ -178,14 +186,13 @@ export function isRailOpen(pref: WorkPref, live: boolean, userToggled: boolean |
   return live && !answering;
 }
 
-// ---------------------------------------------------------------------------
-// The timeline (2026-09-26): one surface, in arrival order — memory search,
-// each reasoning step, tools, code, plans, helper sessions — the same for a
-// live turn and one rebuilt from history (lib/chatHistory.ts).
+// The timeline: one surface, in arrival order — memory search, each reasoning
+// step, tools, code, plans, helper sessions — the same for a live turn and one
+// rebuilt from history (lib/chatHistory.ts).
 // ---------------------------------------------------------------------------
 
 export interface ReasoningStep {
-  /** The Codex summary part's **Heading**, or null for text before the first one. */
+  /** The summary part's **Heading**, or null for text before the first one. */
   title: string | null;
   body: string;
 }
@@ -220,15 +227,68 @@ export function reasoningSteps(text: string): ReasoningStep[] {
   return steps.filter((s) => s.title || s.body);
 }
 
+/**
+ * #2: one row per step. A step carries the thinking that led to it as
+ * a muted sub-line (`lead`), and his own memory search carries the
+ * automatic recall's count (`recalled`) — the same search no longer shows
+ * as three rows. Nothing is dropped: thinking after the last step stays a
+ * node of its own.
+ */
 export type TimelineNode =
   | { kind: "memory"; key: string; status: "running" | "done" | "error" | "stopped"; count?: number }
   | { kind: "reasoning"; key: string; title: string | null; body: string; latest: boolean }
-  | { kind: "tool"; key: string; activity: ToolActivity }
-  | { kind: "code"; key: string; block: CodeBlock }
-  | { kind: "session"; key: string; session: CCSession }
+  | { kind: "tool"; key: string; activity: ToolActivity; lead?: ReasoningStep; recalled?: number }
+  | { kind: "code"; key: string; block: CodeBlock; lead?: ReasoningStep }
+  | { kind: "session"; key: string; session: CCSession; lead?: ReasoningStep }
   | { kind: "plan"; key: string; plan: PlanBlock }
-  | { kind: "pending"; key: string; name: string; args: string }
+  | { kind: "pending"; key: string; name: string; args: string; lead?: ReasoningStep }
   | { kind: "exhausted"; key: string; message: string };
+
+type StepNode = Extract<TimelineNode, { kind: "tool" | "code" | "session" | "pending" }>;
+
+function isStep(n: TimelineNode): n is StepNode {
+  return n.kind === "tool" || n.kind === "code" || n.kind === "session" || n.kind === "pending";
+}
+
+function mergeLead(steps: ReasoningStep[]): ReasoningStep {
+  const titles = steps.map((s) => s.title).filter((t): t is string => Boolean(t));
+  const bodies = steps.map((s) => s.body).filter(Boolean);
+  return { title: titles.length ? titles.join(" · ") : null, body: bodies.join("\n\n") };
+}
+
+/** The recall folds into his first memory search; each thought rides on the step it led to. */
+function foldSteps(nodes: TimelineNode[]): TimelineNode[] {
+  let out = nodes;
+  const recall = out.find((n): n is Extract<TimelineNode, { kind: "memory" }> => n.kind === "memory");
+  if (recall && recall.status === "done") {
+    const i = out.findIndex((n) => n.kind === "tool" && tallyKey(n.activity.tool_name, n.activity.args_summary) === MEMORY_KEY);
+    if (i >= 0) {
+      const tool = out[i] as Extract<TimelineNode, { kind: "tool" }>;
+      out = out.map((n, j) => (j === i ? { ...tool, recalled: recall.count ?? 0 } : n)).filter((n) => n !== recall);
+    }
+  }
+  const folded: TimelineNode[] = [];
+  let held: Extract<TimelineNode, { kind: "reasoning" }>[] = [];
+  const release = () => {
+    folded.push(...held);
+    held = [];
+  };
+  for (const n of out) {
+    if (n.kind === "reasoning") {
+      held.push(n);
+      continue;
+    }
+    if (isStep(n) && held.length) {
+      folded.push({ ...n, lead: mergeLead(held) });
+      held = [];
+      continue;
+    }
+    release();
+    folded.push(n);
+  }
+  release();
+  return folded;
+}
 
 const PLAN_TOOLS = new Set(["create_plan", "update_plan_step", "edit_plan", "complete_plan"]);
 
@@ -333,6 +393,7 @@ export function buildTimeline(m: WorkMessage): TimelineNode[] {
   const exhausted = (m.progressSteps ?? []).find((s) => s.step === "tool_loop" && (s.status as string) === "exhausted");
   if (exhausted) nodes.push({ kind: "exhausted", key: "exhausted", message: exhausted.message });
 
+  nodes = foldSteps(nodes);
   for (let i = nodes.length - 1; i >= 0; i--) {
     const n = nodes[i];
     if (n.kind === "reasoning") {
@@ -350,7 +411,7 @@ export function buildTimeline(m: WorkMessage): TimelineNode[] {
 // and only a send the tool says went out counts as one.
 // ---------------------------------------------------------------------------
 
-export type ReceiptTone = "lead" | "outward" | "plain" | "muted" | "warn" | "bad";
+export type ReceiptTone = "lead" | "outward" | "plain" | "muted" | "warn" | "bad" | "fail";
 
 export interface ReceiptPart {
   text: string;
@@ -367,7 +428,6 @@ export function formatElapsed(ms: number): string {
 }
 
 const MAX_PLAIN_PARTS = 3;
-const MEMORY_KEY = "memory";
 
 interface Group {
   name: string;
@@ -470,4 +530,26 @@ export function workReceipt(m: WorkMessage, opts: { elapsedMs?: number | null } 
 /** The receipt as one line (tests, the copy-trace text, aria labels). */
 export function receiptText(parts: ReceiptPart[]): string {
   return parts.map((p) => p.text).join(" · ");
+}
+
+// The folded receipt on one line. : the lead, what went out (the owner must
+// never miss it), a held send, "N steps", and how many failed — a count with a
+// red dot, never a phrase that wraps the line. The full sentence (workReceipt)
+// is the button's accessible name and the unfolded timeline is the full list.
+// ---------------------------------------------------------------------------
+
+const STEP_KINDS: ReadonlySet<TimelineNode["kind"]> = new Set<TimelineNode["kind"]>(["memory", "tool", "code", "session", "plan"]);
+
+export function compactReceipt(m: WorkMessage, opts: { elapsedMs?: number | null } = {}): ReceiptPart[] {
+  const parts = workReceipt(m, opts).filter((p) => p.tone === "lead" || p.tone === "outward" || p.tone === "warn");
+  const steps = buildTimeline(m).filter((n) => STEP_KINDS.has(n.kind)).length;
+  if (steps) parts.push({ text: `${steps} step${steps === 1 ? "" : "s"}`, tone: "plain" });
+  const failed =
+    (m.toolActivities ?? []).filter((a) => a.status !== "stopped" && (a.status === "error" || isToolFailure(a.result))).length +
+    (m.codeBlocks ?? []).filter((b) => b.success === false).length +
+    (m.ccSessions ?? []).filter((x) => x.status === "failed").length;
+  if (failed) parts.push({ text: `${failed} failed`, tone: "fail" });
+  const first = parts[0];
+  if (first && first.tone !== "lead") parts[0] = { ...first, text: first.text.charAt(0).toUpperCase() + first.text.slice(1) };
+  return parts;
 }

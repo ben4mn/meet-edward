@@ -1,4 +1,4 @@
-"""The uniform failure contract (docs/architecture/tool-loop.md; 2026-10-11).
+"""The uniform failure contract (docs/architecture/tool-loop.md).
 
 Every tool in the toolset fails the same way: it raises ``ToolFailure``
 (or returns ``ToolResult(is_error=True)``), and the executor turns that —
@@ -11,6 +11,9 @@ keys on the ``Tool error:`` prefix), and the Claude adapter sends
 Before this, only results that happened to start ``Tool error:`` counted;
 an audit found ~115 other failure shapes, and ``fetch_page_content``
 failing 18% of the time was recorded as 0%.
+
+Also the words a send's result names its chat with (``destination``,
+``not_origin_line``).
 
 Pure: no I/O.
 """
@@ -117,6 +120,24 @@ def _flag_blocks(blocks: List[dict]) -> List[dict]:
             b["text"] = _prefixed(str(b.get("text") or ""))
             return out
     return [{"type": "text", "text": ERROR_PREFIX}] + out
+
+
+MAX_LISTED_PARTICIPANTS = 8
+
+
+def destination(name: str, participants: List[str], chat_id: str) -> str:
+    """Where a send went, as the model reads it, so a text in
+    the wrong thread shows at once: ``<chat name> (<participants>), chat_id <id>``.
+    Pure; facts only."""
+    shown = [p for p in participants if p][:MAX_LISTED_PARTICIPANTS]
+    more = len([p for p in participants if p]) - len(shown)
+    people = ", ".join(shown) + (f", +{more} more" if more > 0 else "") if shown else "participants unknown"
+    return f"{name} ({people}), chat_id {chat_id}"
+
+
+def not_origin_line(origin_name: str) -> str:
+    """The fact a send into another chat than the turn's own carries. Pure."""
+    return f"This is not the chat this turn came from ({origin_name})."
 
 
 def normalize(raw: Any) -> ToolResult:

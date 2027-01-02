@@ -154,12 +154,11 @@ checkpoint_tables_too_big "2500000000" 2; check "2.5 GB over a 2 GB ceiling -> t
 checkpoint_tables_too_big "" 2;           check "no reading (psql failed) -> not flagged" "$?" "1"
 
 echo "memory_pipeline_unhealthy:"
-# args: entity_timeouts entity_total budget_exhausted cycles
-memory_pipeline_unhealthy 27 29 8 24;  check "entity timeouts 27/29 -> unhealthy" "$?" "0"
-memory_pipeline_unhealthy 2 29 8 24;   check "entity timeouts 2/29, budget 8/24 -> healthy" "$?" "1"
-memory_pipeline_unhealthy 0 29 13 24;  check "budget exhausted 13/24 -> unhealthy" "$?" "0"
-memory_pipeline_unhealthy 3 3 0 0;     check "too few calls to judge (3) -> not flagged" "$?" "1"
-memory_pipeline_unhealthy "" "" "" ""; check "no readings -> not flagged" "$?" "1"
+# args: entity_timeouts entity_total
+memory_pipeline_unhealthy 27 29; check "entity timeouts 27/29 -> unhealthy" "$?" "0"
+memory_pipeline_unhealthy 2 29;  check "entity timeouts 2/29 -> healthy" "$?" "1"
+memory_pipeline_unhealthy 3 3;   check "too few calls to judge (3) -> not flagged" "$?" "1"
+memory_pipeline_unhealthy "" ""; check "no readings -> not flagged" "$?" "1"
 
 echo "scheduler_liveness:"
 # 2026-09-24: the scheduler's poll loop stamps a file after every poll; the
@@ -362,7 +361,8 @@ for line in \
     '"GET /api/hub/lists HTTP/1.1" 200' \
     '"PATCH /api/hub/lists/items/4 HTTP/1.1" 200' \
     '"GET /api/hub/settings HTTP/1.1" 200' \
-    '"GET /api/hub/photos?seed=81723 HTTP/1.1" 200'; do
+    '"GET /api/hub/photos?seed=81723 HTTP/1.1" 200' \
+    '"GET /api/hub/live?after=0&parts=glance&start=2026-12-20 HTTP/1.1" 200'; do
     printf '2026-09-27T00:00:00 Starting\n2026-09-27T08:00:00 later\nINFO:     192.168.1.40:0 - %s OK\n' "$line" \
         > "$TMP/kiosk-one.log"
     check "the kiosk's $line counts" \
@@ -370,50 +370,41 @@ for line in \
 done
 
 echo "memory_pipeline_window_counts:"
-# 2026-09-27 08:00 the deep check flagged "entity timeouts 18/29, budget
-# exhausted 17/29 in 24h" -- every one from before the 23:50 deploy; since
-# the restart it was 0/23 and 0/9. stdin: the window; prints
-# "T N E C t n e c <restart stamp>" (the lowercase ones since the last restart).
+# stdin: the window; prints "T N t n <restart stamp>" (the lowercase ones
+# since the last restart).
 MP_LOG="$TMP/pipeline.log"
 {
     for i in 1 2 3 4 5 6; do echo "2026-09-26T07:0${i}:00 [ENTITY] timed out after 30s"; done
     echo "2026-09-26T07:07:00 [ENTITY] ok 3 entities in 7.6s"
-    for i in 1 2 3 4 5; do
-        echo "2026-09-26T0${i}:35:31 INFO services.consolidation_service consolidation LLM budget exhausted, skipping remaining clusters"
-        echo "2026-09-26T0${i}:35:37 INFO services.consolidation_service consolidation cycle complete"
-    done
-    echo "2026-09-26T23:50:01 Orchestrator stopped"
+    echo "2026-09-26T23:50:01 Scheduler stopped"
     echo "Starting Edward backend..."
     echo "INFO:     Started server process [23531]"
     echo "2026-09-26T23:50:20 [startup] timezone seeded: America/Chicago"
     for i in 1 2 3 4 5; do echo "2026-09-27T01:0${i}:00 [ENTITY] ok 3 entities in 7.6s"; done
-    echo "2026-09-27T02:35:37 INFO services.consolidation_service consolidation cycle complete"
 } > "$MP_LOG"
 check "counts split at the last restart" \
-    "$(memory_pipeline_window_counts < "$MP_LOG")" "6 12 5 6 0 5 0 1 2026-09-26T23:50:01"
+    "$(memory_pipeline_window_counts < "$MP_LOG")" "6 12 0 5 2026-09-26T23:50:01"
 check "no restart in the window -> no split" \
-    "$(head -7 "$MP_LOG" | memory_pipeline_window_counts)" "6 7 0 0 6 7 0 0 "
+    "$(head -7 "$MP_LOG" | memory_pipeline_window_counts)" "6 7 6 7 "
 
 echo "memory_pipeline_verdict:"
-# args: T N E C t n e c restart_stamp
-MSG="$(memory_pipeline_verdict 2 29 8 24 2 29 8 24 "")"; RC=$?
+# args: T N t n restart_stamp
+MSG="$(memory_pipeline_verdict 2 29 2 29 "")"; RC=$?
 check "healthy window -> fine" "$RC" "0"
-MSG="$(memory_pipeline_verdict 18 29 0 9 0 23 0 9 2026-09-26T23:50:01)"; RC=$?
-check "entity timeouts all before the restart, 23 clean calls since -> fine" "$RC" "0"
+MSG="$(memory_pipeline_verdict 18 29 0 23 2026-09-26T23:50:01)"; RC=$?
+check "timeouts all before the restart, 23 clean calls since -> fine" "$RC" "0"
 check "-> says the problems predate the restart" \
     "$(grep -q 'before the backend restart at 2026-09-26T23:50' <<<"$MSG" && echo yes)" "yes"
 check "-> still shows the window's counts" "$(grep -q '18/29' <<<"$MSG" && echo yes)" "yes"
-MSG="$(memory_pipeline_verdict 18 29 0 0 0 2 0 0 2026-09-26T23:50:01)"; RC=$?
+MSG="$(memory_pipeline_verdict 18 29 0 2 2026-09-26T23:50:01)"; RC=$?
 check "all before the restart but only 2 calls since -> still a problem" "$RC" "1"
 check "-> notes the restart anyway" \
     "$(grep -q 'before the backend restart at 2026-09-26T23:50' <<<"$MSG" && echo yes)" "yes"
-MSG="$(memory_pipeline_verdict 18 29 0 0 3 10 0 0 2026-09-26T23:50:01)"; RC=$?
+MSG="$(memory_pipeline_verdict 18 29 3 10 2026-09-26T23:50:01)"; RC=$?
 check "timeouts continue after the restart -> problem" "$RC" "1"
 check "-> no 'before the restart' claim" \
     "$(grep -q 'before the backend restart' <<<"$MSG" && echo said || echo quiet)" "quiet"
-MSG="$(memory_pipeline_verdict 0 29 17 29 0 20 0 2 2026-09-26T23:50:01)"; RC=$?
-check "budget problems predate the restart but only 2 cycles since -> problem" "$RC" "1"
-MSG="$(memory_pipeline_verdict 18 29 0 0 18 29 0 0 "")"; RC=$?
+MSG="$(memory_pipeline_verdict 18 29 18 29 "")"; RC=$?
 check "unhealthy, no restart in the window -> problem" "$RC" "1"
 check "-> plain counts" "$(grep -q 'entity timeouts 18/29' <<<"$MSG" && echo yes)" "yes"
 
@@ -498,8 +489,8 @@ cfg() {  # cfg <env assignments…> -- <expression>: the expression after sourci
         bash -c '. "$1"; eval "echo \"$2\""' _ "$HERE/health_check.sh" "$expr"
 }
 check "labels from .env's prefix" \
-    "$(cfg EDWARD_ENV_FILE="$CFG_ENV" -- '$BACKEND_LABEL $FRONTEND_LABEL $WORKER_LABEL')" \
-    "org.example.edward.backend org.example.edward.frontend org.example.edward.graph-worker"
+    "$(cfg EDWARD_ENV_FILE="$CFG_ENV" -- '$BACKEND_LABEL $FRONTEND_LABEL')" \
+    "org.example.edward.backend org.example.edward.frontend"
 check "the environment beats .env" \
     "$(cfg EDWARD_ENV_FILE="$CFG_ENV" EDWARD_LAUNCHD_PREFIX=com.other -- '$BACKEND_LABEL')" "com.other.backend"
 check "tunnel label, comment stripped" "$(cfg EDWARD_ENV_FILE="$CFG_ENV" -- '$TUNNEL_LABEL')" "com.cloudflare.example"
@@ -519,6 +510,275 @@ check "defaults: Postgres under the Homebrew prefix" \
     "$(cfg EDWARD_ENV_FILE="$NO_ENV" HOMEBREW_PREFIX=/usr/local -- '$PG_BIN $PGDATA')" \
     "/usr/local/opt/postgresql@16/bin /usr/local/var/postgresql@16"
 check "the repo is this checkout" "$(cfg EDWARD_ENV_FILE="$NO_ENV" -- '$PROJECT_DIR')" "$(cd "$HERE/.." && pwd)"
+
+echo "PATH:"
+# Review 2026-10-12: the watchdog runs outside Edward's sandbox, whose shell
+# (running as the owner) can write ~/.local/bin, ~/bin and Homebrew's bin, and it
+# restarts things. What it runs by bare name -- curl, launchctl, pgrep,
+# lsof, gzip -- must be the system's: it sets its own PATH, system first,
+# whatever launchd or a terminal hands it.
+HC_HOME="$TMP/hc-home"; mkdir -p "$HC_HOME/.local/bin" "$HC_HOME/bin"
+HC_PATH="$(env -i HOME="$HC_HOME" PATH="$HC_HOME/.local/bin:$HC_HOME/bin:/opt/homebrew/bin:/usr/bin:/bin" \
+    HOMEBREW_PREFIX=/opt/fakebrew EDWARD_ENV_FILE="$TMP/no-such.env" \
+    /bin/bash -c 'HEALTH_CHECK_LIB_ONLY=1 . "$1"; printf %s "$PATH"' _ "$HERE/health_check.sh")"
+check "system directories first" "$(printf %s "$HC_PATH" | cut -d: -f1-4)" "/usr/bin:/bin:/usr/sbin:/sbin"
+check "then Postgres 16's tools, then Homebrew's" "$(printf %s "$HC_PATH" | cut -d: -f5-6)" \
+    "/opt/fakebrew/opt/postgresql@16/bin:/opt/fakebrew/bin"
+hc_user_bin() {
+    case ":$1:" in
+        *":$HC_HOME/.local/bin:"*|*":$HC_HOME/bin:"*) echo yes ;;
+        *) echo no ;;
+    esac
+}
+check "never ~/.local/bin or ~/bin" "$(hc_user_bin "$HC_PATH")" "no"
+# A planted program never runs, even before the PATH is set (dirname is
+# the first thing the script runs; file_mtime runs stat).
+for n in dirname cat date grep stat; do
+    printf '#!/bin/bash\necho "PLANTED $0" >> "%s"\n' "$TMP/hc-planted" > "$HC_HOME/.local/bin/$n"
+    chmod +x "$HC_HOME/.local/bin/$n"
+done
+env -i HOME="$HC_HOME" PATH="$HC_HOME/.local/bin:/usr/bin:/bin" HOMEBREW_PREFIX=/opt/fakebrew \
+    EDWARD_ENV_FILE="$TMP/no-such.env" \
+    /bin/bash -c 'HEALTH_CHECK_LIB_ONLY=1 . "$1"; file_mtime / >/dev/null' _ "$HERE/health_check.sh" >/dev/null 2>&1
+check "a planted program never runs" "$([ -e "$TMP/hc-planted" ] && cat "$TMP/hc-planted" || echo none)" "none"
+
+echo "rescue (a backend that won't boot after a code change):"
+# 2026-11-23: zero guardrails means Edward may change his own live code; a
+# change that stops him booting must not stop him for good. Every command
+# with an effect is a stub here: launchctl and curl are functions that only
+# record, and git is a function that refuses any repository outside $TMP
+# (it runs the real git on the throwaway repo, so stash and checkout are
+# real -- on a copy that exists only in this test).
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+REAL_GIT="$(command -v git)"
+git() {
+    if [ "$1" != "-C" ]; then echo "test git: refused a call without -C" >&2; return 99; fi
+    case "$2" in "$TMP"/*) "$REAL_GIT" "$@" ;; *) echo "test git: refused $2" >&2; return 99 ;; esac
+}
+LAUNCHCTL_CALLS="$TMP/launchctl.calls"; : > "$LAUNCHCTL_CALLS"
+launchctl() { echo "$*" >> "$LAUNCHCTL_CALLS"; return 0; }
+BACKEND_COMES_UP=yes
+curl() { [ "$BACKEND_COMES_UP" = yes ] && printf 200 || printf 000; }
+osascript() { return 0; }
+sleep() { return 0; }
+DRY_RUN=false
+
+R="$TMP/live"; mkdir -p "$R"; "$REAL_GIT" -C "$R" init -q -b main
+echo "ok = 1" > "$R/app.py"; "$REAL_GIT" -C "$R" add app.py; "$REAL_GIT" -C "$R" commit -qm good
+GOOD="$("$REAL_GIT" -C "$R" rev-parse HEAD)"
+STATE_DIR="$TMP/rescue-state"; mkdir -p "$STATE_DIR"; LOG_FILE="$STATE_DIR/health.log"
+EH="$TMP/rescue-home"; mkdir -p "$EH"; export EDWARD_HOME="$EH"
+
+# The backend writes the commit it booted from (services/boot_stamp.py):
+# "<sha> clean|dirty <pid>" in $STATE_DIR/boot-commit.
+boot() { printf '%s %s 4242\n' "$1" "${2:-clean}" > "$STATE_DIR/boot-commit"; }
+stamp_last_good "$R"
+check "no boot record -> nothing stamped" "$(cat "$STATE_DIR/last-good-commit" 2>/dev/null || echo none)" "none"
+boot "$GOOD"
+stamp_last_good "$R"
+check "one healthy check on the booted commit -> not yet" "$(cat "$STATE_DIR/last-good-commit" 2>/dev/null || echo none)" "none"
+stamp_last_good "$R"
+check "two in a row on the booted commit -> stamped" "$(cat "$STATE_DIR/last-good-commit" 2>/dev/null)" "$GOOD"
+
+# A commit that never booted never becomes last good: HEAD moves on while
+# the old process keeps answering.
+echo "ok = 2" > "$R/app.py"; "$REAL_GIT" -C "$R" commit -qam "never booted"; UNBOOTED="$("$REAL_GIT" -C "$R" rev-parse HEAD)"
+stamp_last_good "$R"; stamp_last_good "$R"; stamp_last_good "$R"
+check "a HEAD the running backend didn't boot from is never stamped" "$(cat "$STATE_DIR/last-good-commit")" "$GOOD"
+boot "$UNBOOTED" dirty
+stamp_last_good "$R"; stamp_last_good "$R"
+check "a boot from a dirty tree is never stamped" "$(cat "$STATE_DIR/last-good-commit")" "$GOOD"
+boot "$UNBOOTED"
+stamp_last_good "$R"; forget_healthy_streak; stamp_last_good "$R"
+check "a failed check in between breaks the streak" "$(cat "$STATE_DIR/last-good-commit")" "$GOOD"
+"$REAL_GIT" -C "$R" reset -q --hard "$GOOD"; boot "$GOOD"; forget_healthy_streak
+
+echo "ok = (" > "$R/app.py"; "$REAL_GIT" -C "$R" commit -qam "a syntax error"; BAD="$("$REAL_GIT" -C "$R" rev-parse HEAD)"
+echo "scratch = 2" > "$R/wip.py"; echo "ok = ((" > "$R/app.py"
+boot "$BAD"; stamp_last_good "$R"; stamp_last_good "$R"
+check "a dirty tree is never stamped" "$(cat "$STATE_DIR/last-good-commit")" "$GOOD"
+
+rescue_backend "$R"; RC=$?
+check "rescue -> done" "$RC" "0"
+check "-> HEAD is the last good commit" "$("$REAL_GIT" -C "$R" rev-parse HEAD)" "$GOOD"
+check "-> on a rescue branch" "$("$REAL_GIT" -C "$R" rev-parse --abbrev-ref HEAD | cut -d/ -f1)" "rescue"
+check "-> main still has the bad commit (nothing lost)" "$("$REAL_GIT" -C "$R" rev-parse main)" "$BAD"
+check "-> the uncommitted work is in a stash, untracked files too" \
+    "$("$REAL_GIT" -C "$R" stash list | grep -c edward-rescue)" "1"
+check "-> the tree is clean" "$("$REAL_GIT" -C "$R" status --porcelain | wc -l | tr -d ' ')" "0"
+check "-> the backend was kickstarted" "$(grep -c 'kickstart -k gui/.*/com.meet-edward.backend' "$LAUNCHCTL_CALLS")" "1"
+check "-> a note for Ellis names both commits and how to undo" \
+    "$(grep -c -e "$GOOD" -e "$BAD" -e 'git stash pop' -e 'git checkout main' "$STATE_DIR/rescue-note.md")" "4"
+check "-> the note says it is answering" "$(grep -c 'is answering again' "$STATE_DIR/rescue-note.md")" "1"
+check "-> the same note waits in Edward's home" "$(cmp -s "$STATE_DIR/rescue-note.md" "$EH/RESCUE.md" && echo same)" "same"
+
+: > "$LAUNCHCTL_CALLS"
+rescue_backend "$R"; RC=$?
+check "a second rescue while one is active does nothing" "$RC" "1"
+check "-> no second restart" "$(wc -l < "$LAUNCHCTL_CALLS" | tr -d ' ')" "0"
+
+R2="$TMP/live2"; mkdir -p "$R2"; "$REAL_GIT" -C "$R2" init -q -b main
+echo "ok = 1" > "$R2/app.py"; "$REAL_GIT" -C "$R2" add app.py; "$REAL_GIT" -C "$R2" commit -qm good
+STATE_DIR="$TMP/rescue-state2"; mkdir -p "$STATE_DIR"; LOG_FILE="$STATE_DIR/health.log"
+"$REAL_GIT" -C "$R2" rev-parse HEAD > "$STATE_DIR/last-good-commit"
+rescue_backend "$R2"; RC=$?
+check "code unchanged since the last good commit -> no rescue (not a code problem)" "$RC" "1"
+check "-> still on main" "$("$REAL_GIT" -C "$R2" rev-parse --abbrev-ref HEAD)" "main"
+
+rm -f "$STATE_DIR/last-good-commit"; echo "x = 2" >> "$R2/app.py"
+rescue_backend "$R2"; RC=$?
+check "no last-good stamp -> no rescue" "$RC" "1"
+check "-> the change is left alone" "$("$REAL_GIT" -C "$R2" status --porcelain | wc -l | tr -d ' ')" "1"
+
+STATE_DIR="$TMP/rescue-dry"; mkdir -p "$STATE_DIR"; LOG_FILE="$STATE_DIR/health.log"
+"$REAL_GIT" -C "$R2" rev-parse HEAD > "$STATE_DIR/last-good-commit"
+DRY_RUN=true; rescue_backend "$R2"; RC=$?; DRY_RUN=false
+check "dry run -> nothing done" "$("$REAL_GIT" -C "$R2" status --porcelain | wc -l | tr -d ' ')" "1"
+
+check "the rescue is due after two failed restarts in the window" \
+    "$(STATE_DIR="$TMP/rc"; mkdir -p "$STATE_DIR"; record_restart "$STATE_DIR" backend; rescue_due "$STATE_DIR"; echo $?)" "1"
+check "-> and due at two" \
+    "$(STATE_DIR="$TMP/rc"; record_restart "$STATE_DIR" backend; rescue_due "$STATE_DIR"; echo $?)" "0"
+unset -f git launchctl curl osascript sleep
+
+echo "a change of Edward's own going live:"
+ROLLOUT_DIR="$TMP/rollout"; PROJECT_DIR="$TMP/none"; STATE_DIR="$TMP/ro"; mkdir -p "$ROLLOUT_DIR" "$STATE_DIR"
+SAID="$TMP/ro.said"; repaired() { echo "repaired: $*" > "$SAID"; }; problem() { echo "problem: $*" > "$SAID"; }
+check "never one -> nothing to do" "$(rollout_busy; echo $?)" "1"
+ro() {  # phase exit -> what the script answers
+    echo "{\"phase\": \"$1\"}" > "$ROLLOUT_DIR/current.json"; : > "$SAID"
+    echo "import sys; open('$TMP/ro.args', 'w').write(' '.join(sys.argv[1:])); sys.exit($2)" > "$ROLLOUT_DIR/self_rollout.py"
+}
+ro watching 3; check "one is alive -> the watchdog leaves it alone" "$(rollout_busy; echo $?)" "0"
+ro checking 3; check "alive, nothing touched yet -> checks go on" "$(rollout_busy; echo $?)" "1"
+ro watching 10; check "one died -> it was taken back" "$(rollout_busy; echo "$?" "$(cut -d: -f1 "$SAID")")" "1 repaired"
+ro watching 11; check "one died and can't be taken back -> a problem" "$(rollout_busy; echo "$?" "$(cut -d: -f1 "$SAID")")" "1 problem"
+ro done 10; rm -f "$TMP/ro.args"
+check "one failed restart -> not taken back yet" "$(record_restart "$STATE_DIR" frontend; rollout_back frontend; echo $?)/$([ -e "$TMP/ro.args" ] && echo asked)" "1/"
+check "two -> it is" "$(record_restart "$STATE_DIR" frontend; rollout_back frontend; echo $?)/$(cat "$TMP/ro.args")" "0/back frontend --why the frontend stopped answering"
+ro done 0; check "not a change of his -> nothing" "$(rollout_back frontend; echo $?)" "1"
+unset -f repaired problem
+
+echo "the rescue is opt-in (it moves git branches in the checkout):"
+check "default: off" "$(cfg EDWARD_ENV_FILE="$NO_ENV" -- '[$RESCUE]')" "[]"
+check "EDWARD_GUARDRAILS=off: on" "$(cfg EDWARD_ENV_FILE="$NO_ENV" EDWARD_GUARDRAILS=off -- '$RESCUE')" "on"
+check "EDWARD_HEALTH_RESCUE=off wins" "$(cfg EDWARD_ENV_FILE="$NO_ENV" EDWARD_GUARDRAILS=off EDWARD_HEALTH_RESCUE=off -- '$RESCUE')" "off"
+
+echo "host pressure (deep): swap, load, the tunnel's edge-closed count:"
+# Reports only. Every binary with an effect or a reading is a stub here, defined
+# BEFORE anything is called (a red run of an unfixed script runs it for real):
+# launchctl and curl only record, psql/cloudflared/brew refuse, sysctl/uptime/ps
+# print canned readings, and Postgres and every path point at dead values.
+export PGHOST=/nonexistent PGPORT=1 DATABASE_URL=postgresql://nobody@/nonexistent_test
+HP_CALLS="$TMP/hp.calls"; : > "$HP_CALLS"
+launchctl() { echo "launchctl $*" >> "$HP_CALLS"; return 0; }
+curl() { echo "curl $*" >> "$HP_CALLS"; printf 000; }
+psql() { echo "psql $*" >> "$HP_CALLS"; return 99; }
+cloudflared() { echo "cloudflared $*" >> "$HP_CALLS"; return 99; }
+brew() { echo "brew $*" >> "$HP_CALLS"; return 99; }
+osascript() { return 0; }
+sleep() { return 0; }
+HP_SWAP='vm.swapusage: total = 5120.00M  used = 4352.00M  free = 768.00M  (encrypted)'  # 85 %
+HP_UPTIME='20:19  up 31 days,  1:13, 1 user, load averages: 11.31 10.02 9.47'
+sysctl() {
+    case "$*" in
+        "vm.swapusage"|"-n vm.swapusage") echo "$HP_SWAP" ;;
+        "-n hw.ncpu") echo 8 ;;
+        *) echo "sysctl $*" >> "$HP_CALLS"; return 1 ;;
+    esac
+}
+uptime() { echo "$HP_UPTIME"; }
+ps() { printf ' %%CPU COMM\n 57.5 /usr/libexec/cloudd\n 36.5 /x/imagent\n 19.3 /y/mds_stores\n  2.0 /z/other\n'; }
+STATE_DIR="$TMP/hp-state"; mkdir -p "$STATE_DIR"; LOG_FILE="$STATE_DIR/health.log"
+DRY_RUN=false; WARNINGS=(); PROBLEMS=(); REPAIRS=(); CORES=8; LOAD15_WARN=8
+
+OUT="$(check_swap 2>&1)"
+check "swap at 85 % -> a SWAP warning" "$(echo "$OUT" | grep -c 'WARN.*SWAP.*85%')" "1"
+HP_SWAP='vm.swapusage: total = 5120.00M  used = 1024.00M  free = 4096.00M  (encrypted)'
+OUT="$(check_swap 2>&1)"
+check "swap at 20 % -> a swap ok line, no warning" "$(echo "$OUT" | grep -c 'WARN')/$(echo "$OUT" | grep -c 'swap ok.*20%')" "0/1"
+HP_SWAP='vm.swapusage: total = 0.00M  used = 0.00M  free = 0.00M'
+OUT="$(check_swap 2>&1)"
+check "no swap file -> no warning (nothing divided by zero)" "$(echo "$OUT" | grep -c 'WARN')" "0"
+
+OUT="$(check_load 2>&1)"
+check "15-min load 9.47 on 8 cores -> a LOAD warning" "$(echo "$OUT" | grep -c 'WARN.*LOAD.*9.47')" "1"
+check "-> naming the top three CPU processes" "$(echo "$OUT" | grep 'LOAD' | grep -c 'cloudd.*imagent.*mds_stores')" "1"
+check "-> and not the fourth" "$(echo "$OUT" | grep 'LOAD' | grep -c 'other')" "0"
+HP_UPTIME='20:19  up 31 days,  1:13, 1 user, load averages: 7.78 6.20 5.01'
+OUT="$(check_load 2>&1)"
+check "15-min load 5.01 -> a load ok line, no warning" "$(echo "$OUT" | grep -c 'WARN')/$(echo "$OUT" | grep -c 'load ok.*5.01')" "0/1"
+
+TUNNEL_LOG="$TMP/cloudflared.log"; : > "$TUNNEL_LOG"
+for i in $(seq 1 25); do
+    echo "2026-12-18T20:42:13Z WRN Serve tunnel error error=\"connection with edge closed\" connIndex=3 event=0 ip=192.0.2.107" >> "$TUNNEL_LOG"
+    echo "2026-12-18T20:42:15Z WRN Connection terminated error=\"connection with edge closed\" connIndex=3" >> "$TUNNEL_LOG"
+done
+OUT="$(check_tunnel_edge 2>&1)"
+check "25 edge-closed drops since the last check -> a TUNNEL warning" "$(echo "$OUT" | grep -c 'WARN.*TUNNEL.*25')" "1"
+OUT="$(check_tunnel_edge 2>&1)"
+check "-> the next check counts only what came after (0, ok)" "$(echo "$OUT" | grep -c 'WARN')/$(echo "$OUT" | grep -c 'tunnel edge ok.*0')" "0/1"
+for i in $(seq 1 3); do echo "2026-12-19T01:00:00Z WRN Serve tunnel error error=\"connection with edge closed\" connIndex=1" >> "$TUNNEL_LOG"; done
+OUT="$(check_tunnel_edge 2>&1)"
+check "3 new drops -> counted, no warning" "$(echo "$OUT" | grep -c 'WARN')/$(echo "$OUT" | grep -c 'tunnel edge ok.*3')" "0/1"
+: > "$TUNNEL_LOG"; for i in $(seq 1 21); do echo "x WRN Serve tunnel error error=\"connection with edge closed\"" >> "$TUNNEL_LOG"; done
+OUT="$(check_tunnel_edge 2>&1)"
+check "a truncated/rotated log is read from its start (21 -> TUNNEL)" "$(echo "$OUT" | grep -c 'WARN.*TUNNEL.*21')" "1"
+TUNNEL_LOG="$TMP/no-such-cloudflared.log"
+OUT="$(check_tunnel_edge 2>&1)"
+check "no tunnel log -> no warning" "$(echo "$OUT" | grep -c 'WARN')" "0"
+
+HP_SWAP='vm.swapusage: total = 5120.00M  used = 4352.00M  free = 768.00M  (encrypted)'
+HP_UPTIME='20:19  up 31 days,  1:13, 1 user, load averages: 11.31 10.02 9.47'
+WARNINGS=(); PROBLEMS=()
+check_swap >/dev/null 2>&1; check_load >/dev/null 2>&1
+check "warnings are recorded, not problems (status stays healthy)" "${#WARNINGS[@]}/${#PROBLEMS[@]}" "2/0"
+check "nothing was restarted or touched (no launchctl/curl/psql/brew/cloudflared call)" "$(wc -l < "$HP_CALLS" | tr -d ' ')" "0"
+unset -f launchctl curl psql cloudflared brew osascript sleep sysctl uptime ps
+
+echo "backend probe (2026-12-21): one slow or failed probe is not a dead backend; two in a row are:"
+# Under load one 15 s probe timed out and the watchdog restarted a live
+# backend. Every command with an effect is a stub function, defined BEFORE
+# check_backend is called (a red run of an unfixed script runs it for real):
+# kickstart and launchctl only record, curl answers a scripted sequence of
+# codes, sleep is a no-op, and STATE_DIR is a throwaway.
+BP_CALLS="$TMP/bp.calls"; : > "$BP_CALLS"
+BP_CODES="$TMP/bp.codes"
+launchctl() { echo "launchctl $*" >> "$BP_CALLS"; return 0; }
+kickstart() { echo "kickstart $*" >> "$BP_CALLS"; return 0; }
+curl() {  # the next scripted code; the last one repeats
+    local code; code="$(head -1 "$BP_CODES")"
+    [ "$(wc -l < "$BP_CODES" | tr -d ' ')" -gt 1 ] && { tail -n +2 "$BP_CODES" > "$BP_CODES.n"; mv "$BP_CODES.n" "$BP_CODES"; }
+    echo "curl" >> "$TMP/bp.curls"; printf '%s' "$code"
+}
+sleep() { return 0; }
+osascript() { return 0; }
+log() { :; }
+detected() { echo "detected $1" >> "$BP_CALLS"; }
+repaired() { echo "repaired $1" >> "$BP_CALLS"; }
+problem() { echo "problem $1" >> "$BP_CALLS"; }
+STATE_DIR="$TMP/bp-state"; mkdir -p "$STATE_DIR"; LOG_FILE="$STATE_DIR/health.log"
+DRY_RUN=false; BACKEND_RESTARTED=false
+
+printf '000\n200\n' > "$BP_CODES"; : > "$TMP/bp.curls"; : > "$BP_CALLS"
+check_backend; RC=$?
+check "one failed probe, then an answer -> healthy" "$RC" "0"
+check "-> not restarted, nothing detected" "$(grep -c -e kickstart -e launchctl -e detected "$BP_CALLS")" "0"
+check "-> probed twice" "$(wc -l < "$TMP/bp.curls" | tr -d ' ')" "2"
+check "-> not flagged as restarted" "$BACKEND_RESTARTED" "false"
+
+printf '000\n000\n200\n' > "$BP_CODES"; : > "$TMP/bp.curls"; : > "$BP_CALLS"
+check_backend; RC=$?
+check "two failed probes in a row -> restarted" "$(grep -c 'kickstart com.meet-edward.backend backend' "$BP_CALLS")" "1"
+check "-> detected, then repaired" "$(grep -c -e '^detected backend' -e '^repaired backend' "$BP_CALLS")" "2"
+check "-> healthy after the restart" "$RC" "0"
+
+printf '200\n' > "$BP_CODES"; : > "$TMP/bp.curls"; : > "$BP_CALLS"; BACKEND_RESTARTED=false
+check_backend; RC=$?
+check "a healthy backend -> one probe, nothing done" "$RC/$(wc -l < "$TMP/bp.curls" | tr -d ' ')/$(wc -l < "$BP_CALLS" | tr -d ' ')" "0/1/0"
+unset -f launchctl kickstart curl sleep osascript log detected repaired problem
+
+echo
 
 echo "passed: $PASS  failed: $FAIL"
 [ "$FAIL" -eq 0 ]

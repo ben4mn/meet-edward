@@ -1,18 +1,4 @@
-"""One turn at a time in a thread (followups M3, 2026-09-27).
-
-A turn reads the thread's checkpoint when it starts and writes it when it
-ends. Only the mind's wakes took ``mind_service.thread_lock``; chat and
-voice streams, scheduled events (in Ellis's threads or falling back to
-``edward-mind``) and heartbeat turns ran unlocked, so two overlapping turns
-in one thread each wrote their own copy and the last write won. Both turn
-wrappers in ``services/graph/streaming.py`` now hold the thread's lock
-(``services/thread_turns.py``) — without ever waiting on themselves: a wake
-already holds it when it calls ``chat_with_memory``.
-
-The turn bodies are faked here the way they use the checkpoint: read at the
-start, write at the end. Without the lock the second write drops the first
-turn's messages.
-"""
+"""One turn at a time in a thread."""
 
 from __future__ import annotations
 
@@ -198,7 +184,7 @@ async def test_the_real_wake_path_completes(monkeypatch):
     try:
         out = await asyncio.wait_for(ms.wake("manual", message="look around", record=False), timeout=5)
         pulse = await asyncio.wait_for(
-            ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces", tools=("update_widget",),
+            ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces",
                     system_prompt="S", turn_source="pulse", skip_extraction=True, record=False), timeout=5)
     finally:
         ms.reset_state()
@@ -422,15 +408,17 @@ def _scheduler_fakes(monkeypatch):
     monkeypatch.setattr(scheduler_service, "mark_event_completed", mark_completed)
     monkeypatch.setattr(scheduler_service, "mark_event_failed", mark_failed)
     monkeypatch.setattr(scheduler_service, "_record_event_outcome", lambda *a, **k: None)
+    # Since the cost fix an event's turn runs in its own ``event-<id>`` thread, created on first fire: no
+    # database here.
+    async def no_thread(event, thread_id):
+        return None
+
+    monkeypatch.setattr(scheduler_service, "_ensure_event_thread", no_thread)
     return scheduler_service, done
 
 
 async def test_an_event_behind_a_long_wake_runs_once_the_thread_is_free(monkeypatch):
-    """The wait for the thread is not the event's run time (review of
-    batch B, 2026-09-27). ``_run_event`` bounds an ordinary event at 600 s;
-    a reminder falling back to ``edward-mind`` while the Sunday reflection
-    held it (900 s) waited inside that bound, was cancelled, and was written
-    "timed out after 600s" — lost, and labelled as having run past."""
+    """The wait for the thread is not the event's run time."""
     from services.mind_service import thread_lock
 
     thread = _Thread()
@@ -439,7 +427,7 @@ async def test_an_event_behind_a_long_wake_runs_once_the_thread_is_free(monkeypa
     monkeypatch.setattr(ss, "EVENT_TIMEOUT_SECONDS", 0.3)
 
     async def long_wake():
-        async with thread_lock("edward-mind"):
+        async with thread_lock("event-ev-behind"):
             thread.log.append(("start", "reflect"))
             await asyncio.sleep(0.6)  # longer than the event's bound
             thread.log.append(("end", "reflect"))
@@ -451,7 +439,7 @@ async def test_an_event_behind_a_long_wake_runs_once_the_thread_is_free(monkeypa
     assert done["failed"] == [], "waiting for the thread is not running past the bound"
     assert done["completed"] == ["ev-behind"]
     assert _serial(thread.log) and thread.log[0] == ("start", "reflect"), thread.log
-    assert not thread_lock("edward-mind").locked()
+    assert not thread_lock("event-ev-behind").locked()
 
 
 async def test_an_event_that_overruns_its_bound_frees_the_thread(monkeypatch):
@@ -470,7 +458,7 @@ async def test_an_event_that_overruns_its_bound_frees_the_thread(monkeypatch):
     await asyncio.wait_for(ss._run_event(_legacy_event("ev-hung")), timeout=5)
     assert [eid for eid, _ in done["failed"]] == ["ev-hung"]
     assert "timed out after 0.1s" in done["failed"][0][1]
-    assert not thread_lock("edward-mind").locked()
+    assert not thread_lock("edward-mind").locked() and not thread_lock("event-ev-hung").locked()
     assert thread.log == []
 
 
@@ -492,7 +480,7 @@ async def test_an_event_whose_thread_cannot_be_read_is_failed_not_stuck(monkeypa
 
 # ------------------------------------------------ a stream Ellis stops --------
 #
-# Review of batch B, 2026-09-27. A chat stream holds its thread across every
+# A chat stream holds its thread across every
 # yield until ``done`` or until it is closed. When Ellis presses Stop (the
 # PWA aborts the fetch), iOS kills a hidden tab or the network drops,
 # Starlette cancels the response, but ``routers/chat.py``'s
@@ -529,7 +517,7 @@ def _sse_app(conversation_id, step_seconds):
         async def generate():
             inner = chat_router._wrap_chat_stream(
                 message="first", conversation_id=conversation_id, system_prompt="p", model="gpt-6-astra",
-                temperature=0.4, graph=object(), attachments=None, provider="openai",
+                temperature=0.4, graph=object(), attachments=None,
             )
             async for chunk in chat_router._yield_with_heartbeats(inner, heartbeat_interval=10.0):
                 yield chunk

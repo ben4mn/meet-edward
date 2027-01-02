@@ -1,18 +1,4 @@
-"""State documents reach the system prompt (2026-09-25 production audit).
-
-``build_memory_context`` gave the "Active State" block a 2,000-char budget
-and ``break``-ed at the first document that did not fit. The newest state
-document is always ``Edward: state`` (~4K chars), so the loop stopped on
-it and **no** state document ever reached a system prompt — Ellis's
-``Project: …`` and ``Person: …`` pages included.
-
-Now every entry is clipped to ``STATE_DOC_ENTRY_CHARS`` with a pointer to
-``read_document`` for the rest, an entry that still does not fit is
-skipped (never the end of the loop), the block's total is
-``MAX_STATE_DOC_CHARS`` (6,000), and a state document the turn's trigger
-already carries in full (a wake's pack opens with ``Edward: state``) is
-not repeated.
-"""
+"""State documents reach the system prompt."""
 
 from __future__ import annotations
 
@@ -67,7 +53,8 @@ def test_a_long_state_document_no_longer_hides_every_other_one():
 def test_an_oversize_entry_is_clipped_with_a_pointer_to_the_rest():
     from services.graph.streaming import STATE_DOC_ENTRY_CHARS, build_memory_context
 
-    state = _Doc("doc-state", "Edward: state", _words(4000, "self"))
+    # Exceed STATE_DOC_ENTRY_CHARS so the entry still clips and points at ``read_document``.
+    state = _Doc("doc-state", "Edward: state", _words(5000, "self"))
     context = build_memory_context([], state_documents=[state])
 
     assert "Edward: state" in context

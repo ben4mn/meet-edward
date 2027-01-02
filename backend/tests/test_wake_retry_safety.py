@@ -1,5 +1,5 @@
 """A retried wake never speaks twice, and never into a thread that no longer
-needs it (review of ux/jarvis-polish, 2026-09-26).
+needs it.
 
 * A wake whose turn reached someone (a delivered send, a push) or
   committed to something and *then* failed is not retried: the retry would
@@ -11,8 +11,6 @@ needs it (review of ux/jarvis-polish, 2026-09-26).
   of the inbound to the noticer (no wake, no forced send), or does nothing.
 * The retry chain runs 10 / 20 / 40 minutes as designed: a retry task may
   ask for its own successor.
-* A ``codex login`` 401 (``CodexAuthError`` not marked transient) is not
-  retried; the service-side "Incorrect API key" one still is.
 * The nightly cannot ``schedule_event`` a full-tool turn, and a speak
   wake does not move "since your last wake" for the wakes that serve Ellis.
 """
@@ -59,6 +57,9 @@ def _turn(*actions):
 
 DELIVERED = {"name": "send_imessage", "args": {"chat_id": "chat1", "message": "Dinner is at 7"},
              "result": "iMessage sent to group chat chat1", "ok": True}
+REMEMBERED = {"name": "memory", "args": {"action": "remember", "content": "x"}, "result": "ok (memory_id: m1)",
+              "ok": True}
+PROMISED = {"name": "schedule", "args": {"action": "add", "what": "text Parker"}, "result": "ok", "ok": True}
 
 
 # ------------------------------------------------ it acted, then it failed --
@@ -66,7 +67,7 @@ DELIVERED = {"name": "send_imessage", "args": {"chat_id": "chat1", "message": "D
 def test_should_retry_wake_never_retries_a_failed_turn_that_reached_someone_or_committed():
     import services.mind_service as ms
 
-    failed = {"ok": False, "transient": True, "note": "CodexStreamError: server_error"}
+    failed = {"ok": False, "transient": True, "note": "LLMProviderError: overloaded_error"}
     assert ms.should_retry_wake("mention", failed, 0) is True
     assert ms.should_retry_wake("mention", dict(failed, reached=True), 0) is False, "a send cannot be taken back"
     assert ms.should_retry_wake("self", dict(failed, committed=True), 0) is False, "a push or note stands"
@@ -75,10 +76,10 @@ def test_should_retry_wake_never_retries_a_failed_turn_that_reached_someone_or_c
 
 async def test_a_mention_wake_that_sent_and_then_failed_is_not_retried(monkeypatch):
     import services.mind_service as ms
-    from services.codex_chat_model import CodexStreamError
+    from services.llm_errors import LLMProviderError
 
     async def chat(**kw):
-        raise CodexStreamError("server_error", "upstream went away", retryable=True)
+        raise LLMProviderError("overloaded_error", "upstream went away")
 
     _stub(monkeypatch, ms, chat)
     monkeypatch.setattr(ms, "_new_turn", lambda prior: _turn(DELIVERED))
@@ -94,7 +95,7 @@ async def test_a_wake_that_only_remembered_before_failing_is_still_retried(monke
     import services.mind_service as ms
 
     async def chat(**kw):
-        raise ValueError("Codex API error (HTTP 503): upstream connect error")
+        raise ValueError("API error (HTTP 503): upstream connect error")
 
     _stub(monkeypatch, ms, chat)
     remembered = {"name": "remember", "args": {"content": "x"}, "result": "ok (memory_id: m1)", "ok": True}
@@ -104,6 +105,26 @@ async def test_a_wake_that_only_remembered_before_failing_is_still_retried(monke
     out = await ms.wake("self")
     assert out["reached"] is False and out["committed"] is False
     assert [r for r, _ in asked] == ["self"]
+
+
+@pytest.mark.parametrize("record", [True, False])
+@pytest.mark.parametrize("did,again", [(REMEMBERED, ["self"]), (DELIVERED, []), (PROMISED, [])])
+async def test_a_wake_whose_model_went_quiet_runs_again_unless_it_reached_or_committed(monkeypatch, did, again, record):
+    """Such a turn ends as an answer, not an error, so its result carries the same two facts."""
+    import services.mind_service as ms
+    from services import turn_ledger
+    from services.graph.tool_policy import honest_ending
+
+    async def chat(**kw):
+        return honest_ending("the model did not answer within 300s", [(did["name"], did["result"])])
+
+    _stub(monkeypatch, ms, chat)
+    monkeypatch.setattr(turn_ledger, "last_finished_turn", lambda: _turn(did))
+    asked = []
+    monkeypatch.setattr(ms, "request_wake", lambda reason, **kw: asked.append(reason) or True)
+    out = await ms.wake("self", record=record)
+    assert out["ok"] is True and out["outcome"] == "acted"
+    assert asked == again
 
 
 # ------------------------------------------------------ the retry chain --
@@ -118,7 +139,7 @@ async def test_the_retry_chain_runs_all_three_retries(monkeypatch):
 
     async def down(**kw):
         calls.append(kw)
-        raise ValueError("Codex API error (HTTP 503): down")
+        raise ValueError("API error (HTTP 503): down")
 
     _stub(monkeypatch, ms, down)
 
@@ -274,7 +295,7 @@ async def test_a_failed_mention_wake_asks_its_retry_for_the_same_mentions(monkey
     import services.mind_service as ms
 
     async def down(**kw):
-        raise ValueError("Codex API error (HTTP 503): down")
+        raise ValueError("API error (HTTP 503): down")
 
     pack = _pack(reason="mention", escalations=[{"id": "parker-1", "sender": "Parker", "text": "@edward time?"}])
     _stub(monkeypatch, ms, down, pack=pack)
@@ -287,28 +308,7 @@ async def test_a_failed_mention_wake_asks_its_retry_for_the_same_mentions(monkey
     assert reason == "mention" and kw["mention_ids"] == ["parker-1"] and kw["attempt"] == 1
 
 
-# ------------------------------------------------------ auth errors --
-
-def test_a_codex_login_401_is_not_transient_but_the_service_side_one_is():
-    import services.mind_service as ms
-    from services.codex_chat_model import CodexAuthError
-
-    login = CodexAuthError("Codex API error (HTTP 401): refreshed token also rejected. "
-                           "Run `codex login` to mint a new refresh token. Body: {}")
-    service_side = CodexAuthError("Codex API error (HTTP 401): the service rejected a freshly refreshed "
-                                  "sign-in (\"Incorrect API key provided\").", transient=True)
-    assert ms.is_transient_error(login) is False, "every retry would cost a token POST and fail the same way"
-    assert ms.is_transient_error(service_side) is True
-
-
 # ----------------------------------------------------------- free time --
-
-def test_the_nightly_cannot_schedule_a_full_tool_turn():
-    import services.mind_service as ms
-
-    assert "schedule_event" not in ms.LEGACY_QUIET_TOOLS and "schedule" not in ms.LEGACY_QUIET_TOOLS
-    assert "wake_me" in ms.LEGACY_QUIET_TOOLS, "a self wake carries every guard"
-
 
 async def test_a_speak_wake_does_not_move_since_your_last_wake(monkeypatch):
     import services.mind_service as ms

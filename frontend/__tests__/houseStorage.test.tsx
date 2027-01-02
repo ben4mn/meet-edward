@@ -4,7 +4,7 @@
 // - Files: a kind filter, whole rows, ?id= opens the file.
 // - Databases: expanders for tables and columns; deleting asks once.
 // - Locale: a 16px field, save only when changed.
-// - Hub photos: delete is undoable (the photo leaves the grid at once).
+// - Hub photos: the shared album; a photo opens whole and Delete can be undone.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -49,7 +49,14 @@ beforeEach(() => {
     if (url.includes("/api/settings") && method === "POST") return { timezone: "America/New_York" };
     if (url.includes("/api/settings")) return { timezone: "America/Chicago" };
     if (url.includes("/api/hub/photos") && method === "DELETE") return { ok: true };
-    if (url.includes("/api/hub/photos")) return { photos: ["cabin.jpg", "dogs.jpg"], skipped_unsupported: 1, dir: "~/edward-photos", dir_present: true };
+    if (url.endsWith("/api/hub/album"))
+      return {
+        photos: ["cabin.jpg", "dogs.jpg"].map((name) => ({ name, favorite: false, hidden: false, caption: "", tags: [], tags_auto: false, taken: null, added: null, by: null })),
+        skipped_unsupported: 1,
+        dir_present: true,
+        tags: {},
+        tagging: { enabled: false, running: false, untagged: 0 },
+      };
     return undefined;
   });
 });
@@ -109,16 +116,38 @@ describe("LocalePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => assert.ok(calls.some((c) => c.method === "POST" && c.url.includes("/api/settings"))));
   });
+
+  // "I live in Springfield not chicago" (design decision, 2026-12-21): the zone goes by its
+  // name, and where he lives is a field of its own.
+  it("names the zone, not its city, and saves where he lives", async () => {
+    render(<LocalePanel />);
+    assert.ok(await screen.findByText(/Central Time/));
+    fireEvent.change(screen.getByLabelText("You live in"), { target: { value: "Springfield, Illinois" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      const sent = calls.find((c) => c.method === "POST" && c.url.includes("/api/settings"));
+      assert.deepEqual(sent?.body, { timezone: "America/Chicago", home_city: "Springfield, Illinois" });
+    });
+  });
 });
 
 describe("HubPhotosPanel", () => {
-  it("takes a deleted photo out at once and waits out the undo window", async () => {
+  // Rebuilt 2026-11-09 on the shared album (components/album): a photo opens
+  // whole. Delete takes it off the page at once and off the server only when
+  // Undo has gone — leaving the page is the end of Undo.
+  it("opens a photo and deletes it once Undo has gone", async () => {
+    const { unmount } = render(<HubPhotosPanel />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open photo, 2 of 2" }));
+    const viewer = await screen.findByRole("dialog");
+    fireEvent.click(within(viewer).getByRole("button", { name: "Delete this photo" }));
+    assert.equal(calls.some((c) => c.method === "DELETE"), false, "nothing is gone while Undo is there");
+    assert.ok(screen.getByRole("button", { name: "Undo" }));
+    unmount();
+    await waitFor(() => assert.ok(calls.some((c) => c.method === "DELETE" && c.url.endsWith("/api/hub/photos/dogs.jpg"))));
+  });
+
+  it("says how many files in the folder can't be shown", async () => {
     render(<HubPhotosPanel />);
-    await screen.findByRole("button", { name: "Delete dogs.jpg" });
-    fireEvent.click(screen.getByRole("button", { name: "Delete dogs.jpg" }));
-    await waitFor(() => assert.equal(screen.queryByRole("button", { name: "Delete dogs.jpg" }) === null, true));
-    assert.equal(calls.some((c) => c.method === "DELETE"), false, "nothing is deleted before the undo window");
-    pendingDeletes.flush();
-    await waitFor(() => assert.ok(calls.some((c) => c.method === "DELETE" && c.url.includes("dogs.jpg"))));
+    assert.ok(await screen.findByText(/1 file in the album can't be shown/));
   });
 });

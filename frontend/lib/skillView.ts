@@ -1,5 +1,5 @@
-// Settings → House → Skills and Edward's servers (2026-09-26). Pure;
-// pinned in __tests__/skillView.test.ts.
+// Settings → House → Skills and Edward's servers. Pure; pinned in
+// __tests__/skillView.test.ts.
 //
 // Skills are grouped by what they let Edward do, named and described in
 // plain words (the server's descriptions are for engineers). Status is a

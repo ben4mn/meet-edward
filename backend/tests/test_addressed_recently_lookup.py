@@ -1,12 +1,4 @@
-"""The recipient rule's fallback lookup (``policy._addressed_in_heartbeat``,
-until AREA 3's ``ping_service`` lands) on a busy day.
-
-It loaded the 500 newest iMessage heartbeat events across every chat and
-filtered by chat in Python; production logged 547, 459 and 433 iMessage
-events in single days, so an @mention in a quieter chat earlier in the
-24 h window fell outside those rows and a mention addressed to Edward went
-unanswered (review 2026-10-11). Test database only (:5433).
-"""
+"""The recipient rule's fallback lookup on a busy day."""
 
 from __future__ import annotations
 

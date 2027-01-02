@@ -1,16 +1,4 @@
-"""R/G TDD red for Bucket A (timezone source-of-truth).
-
-API responses must emit UTC ISO strings ending with ``Z`` so the frontend
-can localise once and only once. ``format_iso_local`` bakes the server's
-TIMEZONE env var into the string and produces e.g. ``2026-04-21T14:00-05:00``;
-browsers then re-convert and the clock drifts whenever the browser TZ differs
-from the server TZ.
-
-The replacement ``format_iso_utc`` must:
-  * Accept naive datetimes (treat as UTC, matching the DB storage convention)
-  * Accept tz-aware datetimes (convert to UTC first)
-  * Always end in ``Z``, never a ``+00:00`` or ``-05:00`` offset
-"""
+"""The timezone helpers."""
 
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo

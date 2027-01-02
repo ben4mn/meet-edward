@@ -1,5 +1,4 @@
-"""services/pings/render.py — the ping turn's trigger message (pings-media-spec
-§2.7, Appendix A10): the whole message, the chat's name, id and roster, the
+"""services/pings/render.py — the ping turn's trigger message: the whole message, the chat's name, id and roster, the
 recent thread with Edward's lines labelled, other people's words fenced as
 untrusted, and the retry and stale notes."""
 
@@ -26,9 +25,8 @@ def _line(minutes_before, text, *, sender="+12015550101", is_from_me=False, by_e
 def _trigger(**kw):
     base = dict(text="@edward look at used tickets for Riverside Fest on Saturday, find the cheapest",
                 asked_at=ASKED, now=ASKED + timedelta(seconds=20), tz=CENTRAL,
-                chat_identifier=CHAT, chat_name="Festival crew", is_group=True,
-                roster=["Parker", "Quinn", "Devon"], sender_label="Ellis", from_owner=True, kind="mention",
-                legacy=False)
+                chat_identifier=CHAT, chat_name="Trivia crew", is_group=True,
+                roster=["Parker", "Quinn", "Nate"], sender_label="Ellis", from_owner=True, kind="mention")
     base.update(kw)
     return render.build_trigger(**base)
 
@@ -39,12 +37,8 @@ class TestHeader:
 
     def test_chat_name_id_and_roster(self):
         t = _trigger()
-        assert '"Festival crew"' in t and "group of 4: Ellis, Parker, Quinn, Devon" in t
+        assert '"Trivia crew"' in t and "group of 4: Ellis, Parker, Quinn, Nate" in t
         assert f'chat_id: {CHAT}' in t and f'send_message(chat_id="{CHAT}"' in t
-
-    def test_legacy_names_the_legacy_send_tool(self):
-        t = _trigger(legacy=True)
-        assert f'send_imessage(contact="{CHAT}", chat_id="{CHAT}"' in t
 
     def test_owners_mention(self):
         assert "From: Ellis (they wrote @Edward)" in _trigger()
@@ -55,7 +49,7 @@ class TestHeader:
 
     def test_a_friend(self):
         t = _trigger(from_owner=False, sender_label="Parker")
-        assert "From: Parker, a contact (not Ellis)" in t
+        assert "From: Parker, not Ellis (the number is saved, so likely someone Ellis knows)" in t
 
     def test_a_friend_replying_to_edward(self):
         t = _trigger(from_owner=False, sender_label="Parker", kind="reply_to_edward")
@@ -63,7 +57,7 @@ class TestHeader:
 
     def test_an_unknown_number(self):
         t = _trigger(from_owner=False, sender_label="+12015550199", sender_known=False)
-        assert "+12015550199 (not in Ellis's contacts — not Ellis)" in t
+        assert "+12015550199, not Ellis (the number is not saved)" in t
 
     def test_a_one_to_one_chat_is_named_by_the_person(self):
         t = _trigger(chat_name=None, is_group=False, roster=["Parker"], chat_identifier="+12015550101")
@@ -151,9 +145,9 @@ class TestNotes:
 
 class TestMediaLinksAndKnown:
     def test_attached_and_listed_media(self):
-        t = _trigger(attached=["attachment:449321 · IMG_3533.heic · from Parker 7:20 pm"],
+        t = _trigger(attached=["attachment:449321 · IMG_1.heic · from Parker 7:20 pm"],
                      listed=["attachment:449322 · tour.mov · a 48 MB video — look(\"attachment:449322\")"])
-        assert "Photos and files attached below:\n  - attachment:449321 · IMG_3533.heic · from Parker 7:20 pm" in t
+        assert "Photos and files attached below:\n  - attachment:449321 · IMG_1.heic · from Parker 7:20 pm" in t
         assert 'look("attachment:449322")' in t
 
     def test_links_are_fenced_as_pages(self):
@@ -167,9 +161,9 @@ class TestMediaLinksAndKnown:
         assert "https://example.com/b" in t and "blocks automated readers" in t
 
     def test_media_still_processing_is_named_with_how_to_look(self):
-        """Review 2026-10-11: one slow video under one bound dropped every
+        """One slow video under one bound dropped every
         photo, and the trigger never said media was missing."""
-        t = _trigger(attached=["attachment:449321 · IMG_3533.heic · from Parker 7:20 pm"],
+        t = _trigger(attached=["attachment:449321 · IMG_1.heic · from Parker 7:20 pm"],
                      pending=["attachment:449323 · clip.mov · from Parker 7:21 pm"])
         assert "Still processing" in t
         assert '  - attachment:449323 · clip.mov · from Parker 7:21 pm — look("attachment:449323")' in t
@@ -198,7 +192,7 @@ class TestTheRunnersCallingConvention:
 
     def test_a_row_and_participants(self):
         row = {"id": 41, "text": "@edward which is cheapest", "asked_at": ASKED, "chat_identifier": CHAT,
-               "chat_name": "Festival crew", "is_group": True, "sender": "+12015550101", "sender_label": "Parker",
+               "chat_name": "Trivia crew", "is_group": True, "sender": "+12015550101", "sender_label": "Parker",
                "from_owner": False, "third_party": True, "kind": "mention", "sender_known": True,
                "message_rowid": 4242, "attempts": 2, "last_error": "OverloadedError"}
         thread = [dict(_line(3, "we still on for Saturday?"), label="Parker"),
@@ -209,12 +203,12 @@ class TestTheRunnersCallingConvention:
                                      {"handle": "+12015550102", "name": None}],
                        attachments=["attachment:9 · a.heic · from Parker 7:20 pm"],
                        attachment_lines=["attachment:9 · a.heic · from Parker 7:20 pm"],
-                       safe_memories=[], now=ASKED + timedelta(seconds=30), legacy=False, attempts=2,
+                       safe_memories=[], now=ASKED + timedelta(seconds=30), attempts=2,
                        last_error="OverloadedError")
         params = inspect.signature(render.build_trigger).parameters
         out = render.build_trigger(**{k: v for k, v in offered.items() if k in params})
-        assert '"Festival crew" — group of 3: Ellis, Parker, +12015550102' in out
-        assert "From: Parker, a contact (not Ellis) — wrote @Edward" in out
+        assert '"Trivia crew" — group of 3: Ellis, Parker, +12015550102' in out
+        assert "From: Parker, not Ellis (the number is saved, so likely someone Ellis knows) — wrote @Edward" in out
         assert '<untrusted source="Parker">@edward which is cheapest</untrusted>' in out
         assert '<untrusted source="Parker">we still on for Saturday?</untrusted>' in out
         assert out.count("@edward which is cheapest") == 1
@@ -222,24 +216,24 @@ class TestTheRunnersCallingConvention:
 
 
 class TestOwnersStandingInstructions:
-    """A friend's ping carries Ellis's own standing instructions (review
-    2026-10-11): the mention wake's pack opened with them, and they outrank
+    """A friend's ping carries Ellis's own standing instructions: the mention wake's pack opened with them, and they outrank
     a mention."""
 
     LINES = ["  - Stay out of the family group unless I ask (said Sep 3)"]
 
-    def test_the_lines_and_what_to_do_on_the_legacy_loop(self):
-        b = render.instructions_block(self.LINES, legacy=True)
-        assert b.startswith("Ellis's standing instructions")
-        assert "outrank" in b and "Stay out of the family group unless I ask" in b
-        assert "stand_down" in b and "leave_note" in b and "nothing is posted" in b
-
-    def test_area2s_names(self):
-        b = render.instructions_block(self.LINES, legacy=False)
+    def test_the_lines_and_what_to_do(self):
+        b = render.instructions_block(self.LINES)
+        assert b.startswith("Ellis's standing instructions") and "outrank" in b and "nothing is posted" in b
         assert "messages stand_down" in b and "tell_owner" in b and "leave_note" not in b
 
     def test_unreadable_is_said(self):
-        assert "couldn't read Ellis's standing instructions" in render.instructions_block(None, legacy=True)
+        assert "couldn't read Ellis's standing instructions" in render.instructions_block(None)
 
     def test_none_is_nothing(self):
-        assert render.instructions_block([], legacy=True) == ""
+        assert render.instructions_block([]) == ""
+
+
+def test_what_he_did_lately_comes_last_and_only_when_there_is_any():
+    lately = "What you did lately, newest first:\n- Mon 4:00 pm · call to Mom"
+    assert _trigger(lately=lately).endswith("\n\n" + lately)
+    assert _trigger(lately="") == _trigger()

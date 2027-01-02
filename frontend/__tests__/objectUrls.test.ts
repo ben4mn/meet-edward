@@ -1,7 +1,6 @@
-// R/G red: attachment previews make one object URL per file, once
-// (lib/objectUrls.ts). The composer used to call URL.createObjectURL in
-// render — a new blob URL on every keystroke, revoked only if the <img>
-// happened to load.
+// Attachment previews make one object URL per file, once (lib/objectUrls.ts).
+// The composer used to call URL.createObjectURL in render — a new blob URL on
+// every keystroke, revoked only if the <img> happened to load.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

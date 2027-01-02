@@ -1,6 +1,6 @@
-// The new chat (2026-09-26): Edward himself, large and alive, his greeting
-// streaming in word by word, and a few quiet ways in from Today — each one
-// fills the composer (/chat?prompt=…), it never sends — plus "Resume".
+// The new chat: Edward himself, large and alive, his greeting streaming in word
+// by word, and a few quiet ways in from Today — each one fills the composer
+// (/chat?prompt=…), it never sends — plus "Resume".
 
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -50,10 +50,10 @@ describe("ChatEmptyState", () => {
   });
 });
 
-// 2026-09-26 review: on a new chat the presence bar steps back for the hero,
-// so "Waiting on your approval" had no words anywhere on the screen Ellis
-// lands on most. The hero carries the status as a caption (tap → the sheet)
-// whenever there is something to say — not for a plain "Resting".
+// On a new chat the presence bar steps back for the hero, so "Waiting on your
+// approval" had no words anywhere on the screen Ellis lands on most. The hero
+// carries the status as a caption (tap → the sheet) whenever there is something
+// to say — not for a plain "Resting".
 import { heroCaption } from "../components/chat/ChatEmptyState.tsx";
 
 describe("heroCaption", () => {

@@ -1,4 +1,6 @@
-from langchain_core.messages import SystemMessage, AIMessage, HumanMessage
+"""Nodes no turn runs any more (``tool_loop`` does); a checkpoint is saved under their names."""
+
+from langchain_core.messages import SystemMessage, HumanMessage
 from services.llm_utils import build_chat_llm
 from services.owner import owner_text
 from .state import AgentState, Memory
@@ -49,7 +51,7 @@ async def preprocess_node(state: AgentState) -> dict:
 
 async def retrieve_memory_node(state: AgentState) -> dict:
     """Retrieve relevant memories for the current conversation."""
-    from services.memory_service import retrieve_memories, Memory as ServiceMemory
+    from services.memory_service import retrieve_memories
 
     # Get the last user message to use as query
     last_user_message = None
@@ -98,11 +100,10 @@ async def retrieve_memory_node(state: AgentState) -> dict:
 
 
 async def respond_node(state: AgentState) -> dict:
-    """Generate a response using the chat LLM (llm_utils.build_chat_llm)."""
+    """Generate a response using the chat LLM."""
     try:
         llm = build_chat_llm(
             model=state["model"],
-            temperature=state["temperature"],
             max_tokens=4096,
         )
 

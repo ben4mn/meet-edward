@@ -1,4 +1,4 @@
-"""What counts as a ping (AREA 3, 2026-10-11; docs/architecture/pings.md). Pure.
+"""What counts as a ping (docs/architecture/pings.md). Pure.
 
 A ping is someone asking Edward something in a chat, where his answer
 belongs in that chat. First match wins:
@@ -14,6 +14,9 @@ belongs in that chat. First match wins:
 4. An inline reply to one of Edward's own bubbles (``thread_originator_guid``
    is a guid the transport recorded): ``reply_to_edward``. Must-answer only
    from the owner: to friends that bubble came from the owner's number.
+5. A friend's next line in a 1:1 chat when the line before it was Edward's
+   and ended in a question (``answers``; ``asks``): ``reply_to_edward`` too:
+   nobody types ``@edward`` to answer a question he just asked them.
 
 Tapbacks and other associated messages (stickers on a bubble, edits) are
 never pings: a tapback on "@edward look" reads 'Loved “@edward look”'. The
@@ -22,8 +25,7 @@ listener does not ingest them; ``classify`` refuses them as well.
 Not pings: "Edward Jones", "Thanks Edward!", "foo@edward.com", "edward, …"
 (the vocative is P1 and off by default), and a link: ``youtube.com/@edward``,
 a URL balloon's ``[link: "Edward (@edward) / X" …]`` preview or a photo's
-description in its ``[image: … attachment:N — "…"]`` placeholder (review
-2026-10-11). The listener's caption (the text without placeholders) is what
+description in its ``[image: … attachment:N — "…"]`` placeholder. The listener's caption (the text without placeholders) is what
 is read when the message carries one.
 """
 
@@ -76,12 +78,19 @@ def is_self_chat(msg: Mapping[str, Any], owner_handles: AbstractSet[str]) -> boo
     return bool(key) and any(key == chat_key(h) for h in owner_handles if h)
 
 
+def asks(text: Optional[str], *, signed: bool) -> bool:
+    """Is this line Edward's, and does it end by asking something? Pure."""
+    from services.thought_journal import _unsigned
+
+    return bool(signed) and _unsigned(str(text or "")).rstrip(" \"'”’)").endswith("?")
+
+
 def _verdict(kind: str, from_owner: bool) -> PingVerdict:
     return PingVerdict(kind=kind, from_owner=from_owner, must_answer=must_answer(kind, from_owner))
 
 
 def classify(msg: Mapping[str, Any], *, is_echo: bool, owner_handles: AbstractSet[str],
-             edward_guids: AbstractSet[str], unconfirmed_send: bool) -> Optional[PingVerdict]:
+             edward_guids: AbstractSet[str], unconfirmed_send: bool, answers: bool = False) -> Optional[PingVerdict]:
     """The ping verdict for one chat.db message, or None for an ordinary one."""
     if is_echo:
         return None
@@ -105,4 +114,6 @@ def classify(msg: Mapping[str, Any], *, is_echo: bool, owner_handles: AbstractSe
     thread = msg.get("thread_originator_guid")
     if thread and edward_guids and str(thread) in edward_guids:
         return _verdict("reply_to_edward", from_owner)
+    if answers and not from_owner and text.strip():
+        return _verdict("reply_to_edward", False)
     return None

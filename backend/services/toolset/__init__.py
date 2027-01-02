@@ -1,14 +1,15 @@
-"""Edward's toolset: 14 tools, identical on every surface
-(docs/architecture/tool-loop.md; 2026-10-11).
+"""Edward's toolset: 18 tools, identical on every surface
+(docs/architecture/tool-loop.md).
 
-``build_toolset(skill_states)`` returns them in ``TOOL_ORDER``. Seven are
+``build_toolset(skill_states)`` returns them in ``TOOL_ORDER``. Eleven are
 this package's own (``messages``, ``send_message``, ``tell_owner``,
-``memory``, ``schedule``, ``screen``, ``plan``); ``bash`` and the editor
-come from ``computer_tools`` and the web tools, the two browsers and
-``look`` from ``web``, ``browsers`` and ``look``, each imported when
-present and replaced by a stand-in (``fallbacks``) when it is not. What a turn may do with them is ``TurnPolicy`` (``policy``), not a
-shorter list. ``EDWARD_TOOLSET=legacy`` (read per call) restores the old
-registry; see ``services/tool_registry.py``.
+``memory``, ``schedule``, ``screen``, ``plan``, ``pursue``, ``call``,
+``devices`` and ``react``); ``bash`` and the editor come from
+``computer_tools`` and the web tools, the two browsers and ``look`` from
+``web``, ``browsers`` and ``look``, each imported on its own: one whose
+module will not import is logged and left out, and the rest of the toolset
+stands. What a turn may do with them is ``TurnPolicy`` (``policy``), not a
+shorter list.
 
 Each tool's ``metadata``: ``timeout_s`` (its deadline in the loop),
 ``action_arg`` for action tools (the work rail's "{action}: {detail}"),
@@ -20,14 +21,12 @@ from __future__ import annotations
 
 import importlib
 import logging
-import os
 from typing import Any, Dict, List, Optional
 
 from services.toolset.names import EXTERNAL_TOOLS, TOOL_ORDER, TOOLSET_NAMES
 
 logger = logging.getLogger(__name__)
 
-TOOLSET_ENV = "EDWARD_TOOLSET"
 
 # Deadlines for this package's tools (the loop reads ``metadata.timeout_s``).
 _OWN_METADATA: Dict[str, Dict[str, Any]] = {
@@ -39,8 +38,15 @@ _OWN_METADATA: Dict[str, Dict[str, Any]] = {
     "schedule": {"timeout_s": 60, "action_arg": "action"},
     "screen": {"timeout_s": 90, "action_arg": "action"},
     "plan": {"timeout_s": 15},
+    # Bookkeeping on his own long work: one row, never a model call.
+    "pursue": {"timeout_s": 30, "action_arg": "action"},
+    # One request to ElevenLabs (30 s) that returns as the phone rings.
+    "call": {"timeout_s": 60},
+    # A fresh fix waits up to 25 s on the phone.
+    "devices": {"timeout_s": 45, "parallel_safe": True},
+    "react": {"timeout_s": 20},
 }
-_FALLBACK_METADATA: Dict[str, Dict[str, Any]] = {
+_EXTERNAL_METADATA: Dict[str, Dict[str, Any]] = {
     "bash": {"timeout_s": 195},
     "str_replace_based_edit_tool": {"timeout_s": 60},
     "web_search": {"timeout_s": 45, "parallel_safe": True},
@@ -49,15 +55,6 @@ _FALLBACK_METADATA: Dict[str, Dict[str, Any]] = {
     "chrome": {"timeout_s": 90, "action_arg": "action"},
     "look": {"timeout_s": 60, "parallel_safe": True},
 }
-
-
-def toolset_mode() -> str:
-    """``v2`` (default) or ``legacy`` (``EDWARD_TOOLSET``), read per call."""
-    return "legacy" if (os.getenv(TOOLSET_ENV) or "").strip().lower() == "legacy" else "v2"
-
-
-def is_v2() -> bool:
-    return toolset_mode() == "v2"
 
 
 def _with_metadata(t: Any, defaults: Dict[str, Any]) -> Any:
@@ -80,35 +77,32 @@ _own_cache: Dict[str, Any] = {}
 
 def _own_tools() -> Dict[str, Any]:
     if not _own_cache:
-        from services.toolset import memory, messaging, plan, schedule, screen, tell_owner
+        from services.toolset import call, devices, memory, messaging, plan, pursue, react, schedule, screen, tell_owner
 
         for t in (messaging.messages, messaging.send_message, tell_owner.tell_owner, memory.memory,
-                  schedule.schedule, screen.screen, plan.plan):
+                  schedule.schedule, screen.screen, plan.plan, pursue.pursue, call.call,
+                  devices.devices, react.react):
             _own_cache[t.name] = _with_metadata(t, _OWN_METADATA[t.name])
     return _own_cache
 
 
 def _external_tool(name: str) -> Any:
+    """The tool, or None when its module will not import (logged): one broken
+    module must not take the toolset down."""
     module = EXTERNAL_TOOLS[name]
     try:
-        mod = importlib.import_module(f"services.toolset.{module}")
-    except ImportError:
-        mod = None
-    except Exception as exc:  # noqa: BLE001 — a broken module must not take the toolset down
-        logger.warning("toolset: %s failed to import (%s); using the stand-in for %s", module, exc, name)
-        mod = None
-    t = getattr(mod, name, None) if mod is not None else None
-    if t is None:
-        from services.toolset import fallbacks
-
-        t = fallbacks.FALLBACKS[name]
-    return _with_metadata(t, _FALLBACK_METADATA.get(name, {}))
+        t = getattr(importlib.import_module(f"services.toolset.{module}"), name)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("toolset: %s left out, %s failed to import: %s", name, module, exc)
+        return None
+    return _with_metadata(t, _EXTERNAL_METADATA.get(name, {}))
 
 
 def all_tools() -> Dict[str, Any]:
     """Every toolset tool by name, in ``TOOL_ORDER``."""
     own = _own_tools()
-    return {name: (own[name] if name in own else _external_tool(name)) for name in TOOL_ORDER}
+    tools = {name: (own[name] if name in own else _external_tool(name)) for name in TOOL_ORDER}
+    return {name: t for name, t in tools.items() if t is not None}
 
 
 def build_toolset(skill_states: Optional[Dict[str, bool]] = None) -> List[Any]:
@@ -126,4 +120,4 @@ def build_toolset(skill_states: Optional[Dict[str, bool]] = None) -> List[Any]:
     return out
 
 
-__all__ = ["TOOL_ORDER", "TOOLSET_NAMES", "build_toolset", "all_tools", "toolset_mode", "is_v2"]
+__all__ = ["TOOL_ORDER", "TOOLSET_NAMES", "build_toolset", "all_tools"]

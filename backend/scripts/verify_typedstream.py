@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How Messages' attributedBody blobs decode on this Mac — counts only.
 
-2026-10-11 (docs/architecture/heartbeat.md). The typedstream length prefix
+See docs/architecture/heartbeat.md. The typedstream length prefix
 (``0x81`` + uint16, ``0x82`` + uint32) is little-endian; the decoder once
 read it big-endian, so every attributedBody-only message of 128 bytes or
 more fell to the legacy regex. This prints, for the last
@@ -32,11 +32,10 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 DEFAULT_DB = os.path.expanduser("~/Library/Messages/chat.db")
-MARKER = b"NSString\x01\x94\x84\x01+"
 
 
 def count(db_path: str, limit: int) -> dict:
-    from services.heartbeat.imessage_decoder import decode_attributed_body
+    from services.heartbeat.imessage_decoder import NSSTRING_PAYLOAD, decode_attributed_body
 
     conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     try:
@@ -53,9 +52,9 @@ def count(db_path: str, limit: int) -> dict:
         if not blob:
             continue
         out["bodies"] += 1
-        idx = blob.find(MARKER)
-        if idx >= 0:
-            pos = idx + len(MARKER)
+        frame = NSSTRING_PAYLOAD.search(blob)
+        if frame is not None:
+            pos = frame.end()
             sentinel = blob[pos] if pos < len(blob) else None
             if sentinel == 0x81 and pos + 3 <= len(blob):
                 out["prefix_0x81"] += 1

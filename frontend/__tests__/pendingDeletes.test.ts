@@ -1,8 +1,8 @@
-// R/G red: deleting a conversation is optimistic with Undo
-// (lib/pendingDeletes.ts). The row goes at once; the API call waits for
-// the Undo window to pass; Undo brings the row back and nothing is sent.
-// The store outlives the drawer (it closes; the timer keeps running), and
-// leaving the page commits what is pending rather than losing it.
+// Deleting a conversation is optimistic with Undo (lib/pendingDeletes.ts). The
+// row goes at once; the API call waits for the Undo window to pass; Undo brings
+// the row back and nothing is sent. The store outlives the drawer (it closes;
+// the timer keeps running), and leaving the page commits what is pending rather
+// than losing it.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

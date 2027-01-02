@@ -1,14 +1,7 @@
-"""R/G TDD: scheduled-event execution must leave a substantive chat
-message in the conversation, not just a tool-execution log.
+"""A scheduled event that reaches Ellis leaves a substantive chat message.
 
-When Edward fires a scheduled event that pushes Ellis, Ellis taps the push
-and lands in the conversation. Today his only assistant turn is
-"Sent Ellis the push notification: ...". That's a tool log, not a chat.
-
-Standing rule from Ellis: "I like to be able to tap into his thoughts
-and start talking to him." The system prompt must direct Edward to
-write substance — the actual reminder context — rather than narrating
-his own action.
+Ellis taps the push and lands in the conversation, so the prompt directs Edward
+to write the reminder's substance rather than narrate his own action.
 """
 
 from __future__ import annotations
@@ -73,3 +66,20 @@ def test_scheduler_system_prompt_works_for_imessage_channel():
     assert "imessage" in lowered or "send_imessage" in lowered
     # AND the substance-not-narration guidance
     assert "tap" in lowered or "open" in lowered or "land" in lowered
+
+
+def test_scheduler_system_prompt_for_alexa_names_a_tool_edward_has():
+    """``announce_on_alexa`` left the toolset (no registry has it, the legacy one included), so an event
+    with ``delivery_channel="alexa"`` told Edward to call a tool he does not have."""
+    from services.scheduler_service import _build_scheduler_system_prompt
+    from services.toolset.names import TOOL_ORDER
+
+    prompt = _build_scheduler_system_prompt(
+        "You are Edward.",
+        _fake_event("Announce: dinner is ready", channel="alexa"),
+    )
+    rules = prompt.split("DELIVERY RULES:", 1)[1].split("After you take any tool actions", 1)[0]
+    assert "announce_on_alexa" not in prompt
+    assert "tell_owner" in rules and "tell_owner" in TOOL_ORDER
+    assert "Echo" in rules
+    assert "tap" in prompt.lower() or "land" in prompt.lower()

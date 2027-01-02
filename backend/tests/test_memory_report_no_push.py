@@ -1,13 +1,4 @@
-"""The daily memory report no longer pushes (proactivity rebuild, F1, 2026-10-11).
-
-It used to hand its figures to Edward as a due-now scheduled event in its
-own thread (``memory-report-<date>``), and he pushed Ellis the link — a push
-a day about the memory store's plumbing. Ellis is reached only through
-``reach_service`` now, for what matters to him. ``--push`` (what the 09:05
-LaunchAgent passes) writes one ``memory_report`` ledger row with the
-verdict and the summary counts; ``GET /api/health/report`` shows the
-newest. No push, no scheduled event, no conversation.
-"""
+"""The daily memory report writes its row and never pushes."""
 
 from __future__ import annotations
 
@@ -22,10 +13,10 @@ from tests.test_memory_health_report import _metrics
 def test_the_summary_counts_fit_a_ledger_row():
     from scripts.memory_health_report import assess, summary_counts
 
-    m = _metrics(memories_last_24h=20)
+    m = _metrics(memories_kept_per_day=40.0)
     s = summary_counts(m, assess(m))
     assert s["status"] == "needs a look" and s["misses"] == 1
-    assert s["memories_last_24h"] == 20 and s["live"] == 1520 and s["open_flags"] == 1
+    assert s["memories_kept_per_day"] == 40.0 and s["memories_last_24h"] == 90 and s["live"] == 1520
     assert s["disk_free_gb"] == 25 and s["checkpoint_mb"] == 374
     assert len(json.dumps(s)) < 600
 
@@ -65,7 +56,7 @@ async def test_push_writes_a_ledger_row_and_nothing_else(clean_db, monkeypatch):
                                  .where(ConversationModel.id.like("memory-report-%")))).scalar_one()
     assert [(r.source, r.outcome, r.reason) for r in rows] == [("script", "ok", "on track")]
     detail = json.loads(rows[0].detail_json)
-    assert detail["memories_last_24h"] == 9 and detail["status"] == "on track"
+    assert detail["memories_last_24h"] == 90 and detail["status"] == "on track"
     assert events == 0 and convs == 0
 
 

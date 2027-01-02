@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Edward's EventKit helper (2026-10-11; docs/architecture/computer.md).
+# Build Edward's EventKit helper (docs/architecture/computer.md).
 #
 #   bash backend/scripts/build_eventkit.sh [output path]
 #

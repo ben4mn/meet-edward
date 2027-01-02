@@ -1,15 +1,17 @@
 "use client";
 
-// Settings → Work → Usage: the fuel story first (the same card as the Work
-// room), then the tokens under it — lifetime and since the last restart,
-// and per model.
+// Settings → Work → Money (slug `usage`): the money first (2026-12-21,
+// MoneyCard: what's left of the month's credit, today, the pace, a bar a
+// day, where it went), then the fuel card (the same as the Work room), then
+// the tokens under it — lifetime and since the last restart, and per model.
 
 import React, { useCallback, useEffect, useState } from "react";
 import { getUsage, type UsageSummary } from "@/lib/api";
 import { formatDateTime } from "@/lib/time";
 import { useUserTimezone } from "@/lib/useTimezone";
 import { Button, Card, EmptyState, Notice, SectionLabel, Skeleton } from "@/components/ui";
-import { CodexUsageCard } from "./CodexUsageCard";
+import { FuelCard } from "./FuelCard";
+import { MoneyCard } from "./MoneyCard";
 
 const PROVIDER_LABELS: Record<string, string> = {
   anthropic: "Anthropic",
@@ -50,9 +52,10 @@ export function UsagePanel(_props: { isExpanded?: boolean; hideHeader?: boolean 
 
   return (
     <div className="space-y-6">
+      <MoneyCard />
       <section className="space-y-2">
-        <SectionLabel>Fuel this week</SectionLabel>
-        <CodexUsageCard />
+        <SectionLabel>Fuel</SectionLabel>
+        <FuelCard />
       </section>
 
       <section className="space-y-2">

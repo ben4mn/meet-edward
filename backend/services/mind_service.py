@@ -1,7 +1,7 @@
 """The wake — Edward thinking when nobody is talking to him.
 
-See docs/architecture/mind.md and noticing.md; proactivity was rebuilt as
-noticing, not a schedule, on 2026-10-11. One primitive:
+See docs/architecture/mind.md and noticing.md; proactivity is noticing, not a
+schedule. One primitive:
 ``wake(reason)`` runs an ordinary Edward turn (``chat_with_memory``) with a
 raw pack, under a ``TurnPolicy`` that says whom it may reach, records what it
 decided as a ``ledger_events`` row (kind ``mind``), and never raises. What it
@@ -15,9 +15,9 @@ off), ``surfaces`` (the pulse), ``speak`` (the noticing speaker, under its
 caller's policy) and
 ``nightly`` (03:00, silent; skipped in code when nothing happened; Sunday
 runs the decay pass). ``messages`` is only a shim: inbound is noticed
-(``noticing_service.request_notice``), never woken for. Gone (2026-10-11):
-the morning and evening ticks, the Sunday 09:00 reflect and the surplus
-queue's reflect_lite, research, prep and free time.
+(``noticing_service.request_notice``), never woken for. Gone:
+the morning and evening ticks and the surplus queue. Also ``free``
+(the wake floor, or he asked) and ``pursuit``.
 
 The pack carries no score, boost, priority or suppression: the mind sees
 the evidence, not a verdict. ``render_pack`` is the only place the pack
@@ -30,7 +30,9 @@ import asyncio
 import inspect
 import json
 import os
+import random
 import re
+import time
 import uuid
 import weakref
 from dataclasses import dataclass, field, replace
@@ -40,144 +42,153 @@ from typing import Any, Awaitable, Dict, Iterable, List, Optional, Sequence, Set
 from services import thought_journal
 from services.owner import owner_name, owner_text
 from services.graph import chat_with_memory
+from services.graph.streaming import with_route_prompt
 from services.expression_service import quota_state
+from services.open_models import is_open_model
 from services.memory_decay_service import decay_stale_memories
 
 
 def _now() -> datetime:
-    """The wall clock, aware UTC (tests pin it)."""
-    return datetime.now(timezone.utc)
+    """The one clock, aware UTC (; tests pin it)."""
+    from services import timezone_utils
+
+    return timezone_utils.now_utc()
 
 
-def route_for_wake(reason: str, turn_source: Optional[str], settings_model: str) -> Tuple[str, Optional[str]]:
-    """(model, reasoning effort) for one wake. Pure; the knobs live in llm_utils.
+# Wakes that are Edward's own errands, on the ``legwork`` route.
+LEGWORK_REASONS = ("free", "pursuit", "research")
+# A ``self`` wake is one when a script or a long job of his asked for it, and
+# nothing says a person did, or waits on it.
+_FROM_HIS_CODE = ("script", "script_job", "jobs")
+_SOMEONE_WAITS = ("ping", "thread", "call_id", "readout", "requested_by_owner", "asked_by", "asked_in")
 
-    The pulse runs on the pulse knobs; every other wake on the mind's
-    (``EDWARD_MIND_MODEL``, or the Claude ``mind`` route), except that a
-    ``speak`` wake runs on ``EDWARD_SPEAK_MODEL`` when it is set. The
-    spare-quota raise (``effort_with_headroom``) went with the surplus
-    queue (2026-10-11)."""
-    from services import llm_utils
+
+def is_legwork(reason: str, event_meta: Any = None, p: Any = None) -> bool:
+    """Is this wake his own legwork, with nobody waiting on it? Whatever does
+    not say so is the mind's. Pure."""
+    if somebody_elses(event_meta) or getattr(p, "follow_through", None):
+        return False
+    meta = event_meta if isinstance(event_meta, dict) else {}
+    if any(meta.get(k) for k in _SOMEONE_WAITS):
+        return False
+    if reason == "self":
+        return meta.get("from") in _FROM_HIS_CODE
+    if reason == "pursuit" and p is not None:
+        from services.pursuit_logic import heard_from_someone
+
+        return not any(map(heard_from_someone, p.pursuits_due))
+    return reason in LEGWORK_REASONS
+
+
+def legwork_goes_on(reason: str, event_meta: Any = None, p: Any = None) -> bool:
+    """Does this wake run though the Claude credit is out: legwork, on a model
+    that credit does not pay for?"""
+    from services import claude_routing
+
+    return is_open_model(claude_routing.claude_route("legwork").model) and is_legwork(reason, event_meta, p)
+
+
+def model_for_wake(reason: str, turn_source: Optional[str], legwork: bool = False) -> str:
+    """What one wake runs on: the pulse's route, legwork's (``is_legwork``),
+    or the mind's, except that a ``speak`` wake runs on ``EDWARD_SPEAK_MODEL``
+    when it is set."""
+    from services.claude_routing import claude_route
+
     if turn_source == "pulse" or reason == "surfaces":
-        model = llm_utils.pulse_model_for(settings_model)
-        return model, llm_utils.pulse_effort(model=model)
-    model = (_speak_model(settings_model) if reason == "speak" else None) or llm_utils.mind_model_for(settings_model)
-    return model, llm_utils.mind_effort_for(reason, model=model)
+        return claude_route("pulse").model
+    if legwork:
+        return claude_route("legwork").model
+    speaker = (os.getenv("EDWARD_SPEAK_MODEL") or "").strip() if reason == "speak" else ""
+    return speaker or claude_route("mind").model
 
 
-def _speak_model(settings_model: str) -> Optional[str]:
-    """``EDWARD_SPEAK_MODEL`` as the turn will build it: on Claude as named
-    (``claude_model_for`` checks a requested Claude id), on Codex through
-    the catalog. None when it is unset."""
-    from services import llm_utils
+def routing_summary() -> Dict[str, Any]:
+    """What each kind of turn runs on right now (``GET /api/settings/models``)."""
+    from services.claude_routing import claude_for_people, claude_route
 
-    requested = (os.getenv("EDWARD_SPEAK_MODEL") or "").strip()
-    if not requested:
-        return None
-    if llm_utils.anthropic_enabled():
-        return requested
-    return llm_utils._resolve_with_fallback(requested, settings_model, purpose="speak")
-
-
-def routing_summary(settings_model: str) -> Dict[str, Any]:
-    """What each kind of turn runs on right now, resolved the way the turn
-    resolves it (``GET /api/settings/models``, 2026-09-26): an ordinary
-    wake and each reason's effort through ``route_for_wake``, the pulse
-    likewise, chat through ``chat_effort_for``. Efforts are the level the
-    request will carry (``model_catalog.effort_for`` or "medium", as
-    ``ChatCodexResponses`` sends it)."""
-    from services import llm_utils, model_catalog
-
-    if llm_utils.anthropic_enabled():
-        # On Claude the table's effort is what every turn sends (the Codex
-        # per-reason map does not apply).
-        from services.claude_routing import claude_route
-
-        chat, mind, pulse = claude_route("chat"), claude_route("mind"), claude_route("pulse")
-        return {
-            "provider": "anthropic",
-            "mind_model": mind.model,
-            "mind_effort": mind.effort,
-            "mind_efforts": {reason: mind.effort for reason in WAKE_REASONS if reason != "surfaces"},
-            "pulse_model": pulse.model,
-            "pulse_effort": pulse.effort,
-            "chat_model": chat.model,
-            "chat_effort": chat.effort,
-        }
-
-    def sent(model: str, effort: Optional[str], turn_source: str) -> str:
-        requested = llm_utils.chat_effort_for(model, effort, turn_source)
-        return model_catalog.effort_for(model, requested) or "medium"
-
-    mind_model, mind_effort = route_for_wake("self", "mind", settings_model)
-    pulse_model, pulse_effort = route_for_wake("surfaces", "pulse", settings_model)
-    chat_model = llm_utils.resolve_model(settings_model, purpose="chat")
-    efforts = {}
-    for reason in WAKE_REASONS:
-        if reason == "surfaces":
-            continue
-        model, effort = route_for_wake(reason, "mind", settings_model)
-        efforts[reason] = sent(model, effort, "mind")
+    legwork = claude_route("legwork")
+    chat, mind, pulse = claude_route("chat"), claude_route("mind"), claude_route("pulse")
     return {
-        "mind_model": mind_model,
-        "mind_effort": sent(mind_model, mind_effort, "mind"),
-        "mind_efforts": efforts,
-        "pulse_model": pulse_model,
-        "pulse_effort": sent(pulse_model, pulse_effort, "pulse"),
-        "chat_model": chat_model,
-        "chat_effort": sent(chat_model, None, "chat"),
+        "provider": "anthropic",
+        "mind_model": mind.model,
+        "mind_effort": mind.effort,
+        "legwork_model": legwork.model,
+        "legwork_effort": legwork.effort,
+        # An open model's legwork: the Claude that makes its outward steps.
+        "legwork_takeover_model": claude_for_people() if is_open_model(legwork.model) else None,
+        "mind_efforts": {reason: mind.effort for reason in WAKE_REASONS if reason != "surfaces"},
+        "pulse_model": pulse.model,
+        "pulse_effort": pulse.effort,
+        "chat_model": chat.model,
+        "chat_effort": chat.effort,
     }
 
 
 MIND_CONVERSATION_ID = "edward-mind"
 MIND_CONVERSATION_TITLE = "Edward's mind"
-MIND_MAX_HISTORY_CHARS = 24_000
-MIND_TIMEOUT_SECONDS = 240
-# A mention must reply, and the old heartbeat path needed 420 s after
-# overruns at 300 s delivered replies twice (2026-09-10).
-MENTION_TIMEOUT_SECONDS = 420
-# The speaker (noticing, 2026-10-11): one noticing, verified and said once,
+# Kept small: every step of the wake reads it again. The pack lists his last wakes.
+MIND_MAX_HISTORY_CHARS = 8_000
+# A wake is bounded by time it can really work in: 240 s, the first bound,
+# left no room to start something, look at the result and keep going. Money is
+# governed by the daily cap and the per-turn cap. All env-overridable.
+MIND_TIMEOUT_SECONDS = int(os.getenv("EDWARD_MIND_TIMEOUT_S", "3600"))
+# A mention is the one wake somebody is waiting on, so it stays short-ish:
+# overruns at 300 s delivered replies twice.
+MENTION_TIMEOUT_SECONDS = int(os.getenv("EDWARD_MENTION_TIMEOUT_S", "900"))
+# The speaker: one noticing, verified and said once,
 # in its own thread with no history — the pack carries what was said today.
 # Its caller passes 90 s when the item closes within half an hour.
 SPEAK_CONVERSATION_ID = "edward-speak"
 SPEAK_CONVERSATION_TITLE = "Edward's noticing"
-SPEAK_TIMEOUT_SECONDS = 180
+# room to do the work (open the deck, draft, start a loop), not
+# just to say it — 180 s held every speak turn to a note.
+SPEAK_TIMEOUT_SECONDS = int(os.getenv("EDWARD_SPEAK_TIMEOUT_S", "1800"))
+# The surfaces pulse runs every 15 minutes, so it keeps a bound well inside
+# its own cadence — it must not inherit the mind's hour or two
+# pulses would overlap. It composes a widget and a screen; that is not
+# hour-long work.
+SURFACES_TIMEOUT_SECONDS = int(os.getenv("EDWARD_SURFACES_TIMEOUT_S", "600"))
 SPEAK_MAX_HISTORY_CHARS = 0
-# The nightly (03:00, 2026-10-11) replaces the surplus queue's reflect_lite
+# The nightly (03:00) replaces the surplus queue's reflect_lite
 # and the Sunday 09:00 reflect: a day's look on weeknights, the week's on
 # Sunday, which also reads a week and may rewrite the state document.
 NIGHTLY_CONVERSATION_ID = "edward-nightly"
 NIGHTLY_CONVERSATION_TITLE = "Edward's nights"
-NIGHTLY_TIMEOUT_SECONDS = 600
-NIGHTLY_SUNDAY_TIMEOUT_SECONDS = 900
+NIGHTLY_TIMEOUT_SECONDS = int(os.getenv("EDWARD_NIGHTLY_TIMEOUT_S", "2400"))
+NIGHTLY_SUNDAY_TIMEOUT_SECONDS = int(os.getenv("EDWARD_NIGHTLY_SUNDAY_TIMEOUT_S", "5400"))
 NIGHTLY_MAX_HISTORY_CHARS = 48_000
 NIGHTLY_NOTHING_NOTE = "nothing new since last night"
-# Contradiction triage after the nightly turn (its caller was the surplus
-# queue): one question to the owner at most, by note, on its own bound.
-NIGHTLY_TRIAGE_LIMIT = 5
-NIGHTLY_TRIAGE_TIMEOUT_SECONDS = 240
-# One budgeted free-time run a day (design decision, 2026-10-11: one
-# budgeted run, ≈ $0.30–0.50 a run, for Edward's stage on the host Mac's
-# screen and his own projects — no push, no send). Its thread is the old
-# surplus free time's; the history is lean so one run stays inside the cap.
-# The toolset's ``TurnPolicy.max_turn_usd`` is soft — it stops new rounds, not
-# the round running nor the closing call after it — so every call of the run
-# also writes at most ``FREE_MAX_OUTPUT_TOKENS`` (≈ $0.08 on Sonnet): $0.30
-# plus one round and the closing call stays under $0.50 (with $0.40 and the
-# mind route's 32,000 tokens a run could reach $0.6–0.8).
+# Sleep's backstop for "Edward: about the owner" (``_about_owner_refresh``).
+ABOUT_OWNER_REFRESH_TIMEOUT_SECONDS = 120
+# About five questions of forty rows each, one after the other.
+NIGHTLY_TIDY_TIMEOUT_SECONDS = 600
+# His own time. The history is lean so one run stays cheap.
 FREE_CONVERSATION_ID = "edward-free-time"
 FREE_CONVERSATION_TITLE = "Edward's free time"
-FREE_TIMEOUT_SECONDS = 480
-FREE_MAX_HISTORY_CHARS = 12_000
-FREE_MAX_TURN_USD = 0.30
-FREE_MAX_OUTPUT_TOKENS = 8_000
+# Pursuits: a goal he works at over days. Its own thread, but
+# the *log* is the continuity, not the history — each pursuit's notes ride in
+# the pack, so this thread stays lean and a month-old watch costs nothing to
+# resume. An hour, because a check may mean real work (search the listings,
+# read three pages, compare, decide).
+PURSUIT_CONVERSATION_ID = "edward-pursuits"
+CHIME_CONVERSATION_ID = "edward-chime-ins"      # proactive_reply_service's turns
+PURSUIT_CONVERSATION_TITLE = "What Edward's working on"
+PURSUIT_TIMEOUT_SECONDS = int(os.getenv("EDWARD_PURSUIT_TIMEOUT_S", "3600"))
+PURSUIT_MAX_HISTORY_CHARS = int(os.getenv("EDWARD_PURSUIT_MAX_HISTORY_CHARS", "8000"))
+# Free time is where he builds things (small widgets, projects on his
+# stage), so it gets hours; the daily cap is the governor. Env-overridable.
+FREE_TIMEOUT_SECONDS = int(os.getenv("EDWARD_FREE_TIMEOUT_S", "7200"))
+# The history rides every call of a free wake
+# and is written to the cache once a wake; the pack already carries his loops.
+FREE_MAX_HISTORY_CHARS = int(os.getenv("EDWARD_FREE_MAX_HISTORY_CHARS", "8000"))
+FREE_MAX_OUTPUT_TOKENS = int(os.getenv("EDWARD_FREE_MAX_OUTPUT_TOKENS", "32000"))
 # Threads the retired wakes wrote; old rows still live there, so they stay
 # Edward's own (``EDWARD_OWN_THREAD_IDS``), though nothing writes them now.
 RETIRED_THREAD_IDS = ("edward-research",)
 # The pack is collected before the thread's lock, under its own deadline,
 # and each source under a shorter one: a hung apple-mcp calendar call used
 # to run inside the one wake lock with no deadline at all and freeze every
-# later wake, pulse and reminder with no ledger row (2026-09-24).
+# later wake, pulse and reminder with no ledger row.
 PACK_TIMEOUT_SECONDS = 45
 PACK_SOURCE_TIMEOUT_SECONDS = 15
 # A wake that fails or times out counts an attempt on each escalation it
@@ -186,149 +197,121 @@ MAX_WAKE_ATTEMPTS = 3
 GAVE_UP_BATCH_ID = "mind:gave-up"
 # Retrieval embeds this much of the pack's salient parts, not all of it.
 MEMORY_QUERY_CHARS = 400
-MAX_MESSAGES_IN_PACK = 30
-MAX_THOUGHTS_IN_PACK = 20
-MAX_ACTIONS_IN_PACK = 10
-MAX_VERDICTS_IN_PACK = 10
+MAX_MESSAGES_IN_PACK = 12
+# The calendar ahead of today the pack shows ("Coming up").
+UPCOMING_DAYS = 21
+MAX_UPCOMING_IN_PACK = 25
+# a short start (10, 6 and 8 before): the rest is his to look up,
+# ``memory(action="history")`` (``services/look_back.py``).
+MAX_THOUGHTS_IN_PACK = 5
+MAX_ACTIONS_IN_PACK = 4
+MAX_OUTCOMES_IN_PACK = 6
+LOOK_BACK_LINE = '  (These are the newest. Anything else you did, or concluded, in 30 days: memory(action="history").)'
 MAX_ESCALATIONS_IN_PACK = 20
 # An escalation's whole message, not the 200-character summary
-# (2026-10-11): ``raw_data.full_text`` is capped at 4,000 by the
+#: ``raw_data.full_text`` is capped at 4,000 by the
 # listener; the pack shows up to this much of it.
 EVENT_TEXT_MAX = 4_000
 ESCALATION_TEXT_IN_PACK = 1_500
-# Continuity (2026-09-25): the 24K thread window cannot hold even the last
+# Continuity: the 24K thread window cannot hold even the last
 # pack, so every pack lists the last few wakes from the ledger.
 MAX_RECENT_WAKES_IN_PACK = 5
 RECENT_WAKE_LINE_CHARS = 200
 MAX_NOTE_CHARS = 300
 THOUGHT_WINDOW_HOURS = 48
 MESSAGE_WINDOW_HOURS = 6
+# His own time: the owner's last day of messages as raw lines, bounded
+# by size, so he can connect a thread himself — not a count.
+OWN_MESSAGES_HOURS = 24
+OWN_MESSAGES_LIMIT = 150
+OWN_MESSAGES_MAX_CHARS = 8_000  # the header names the tool that reads more
 # Pings in the pack: the last few hours of the ping runner's reply path.
 PING_PACK_HOURS = 6
-# The Sunday reflection looks back a week: the mind's ledger, every push
-# and its outcome, the owner's verdicts, what Edward did, what he wished.
+# The Sunday reflection looks back a week: the mind's ledger,
+# every push and its outcome, what he did, what he wished.
 WEEK_DAYS = 7
-MAX_WEEK_WAKES = 40
-MAX_WEEK_DID = 40
-MAX_WEEK_VERDICTS = 30
+# The newest are shown, in order, and a cut is said.
+MAX_WEEK_WAKES = 80
+MAX_WEEK_DID = 100
 MAX_WEEK_PUSHES = 40
 # The state document: the summary he carries between wakes.
 STATE_DOC_TITLE = "Edward: state"
 STATE_DOC_TAGS = "state,self"
-STATE_DOC_MAX_CHARS = 4000
+# Room for a self-model, not a status line.
+STATE_DOC_MAX_CHARS = 12000
+# His playbook: what he has learned about helping the owner — what
+# The owner uses and passes by, when, which tools worked for what. Lessons, not
+# rules; rewritten in the nightly from what came of his work. Never deleted.
+PLAYBOOK_DOC_TITLE = "Edward: playbook"
+# How many ``state`` pages the nightly is shown (every turn reads the ten newest).
+STATE_PAGES_IN_NIGHTLY = 20
+PLAYBOOK_DOC_MAX_CHARS = 8000
+# His profile of the owner (``services/about_owner.py``): home and
+# household, people, work, standing preferences — the durable picture the
+# state document never held. The nightly keeps it; every turn reads it.
+from services.about_owner import ABOUT_OWNER_DOC_MAX_CHARS, ABOUT_OWNER_DOC_TAGS, ABOUT_OWNER_DOC_TITLE  # noqa: E402
+# The spine documents no turn of his may delete.
+PROTECTED_DOC_TITLES = (STATE_DOC_TITLE, PLAYBOOK_DOC_TITLE, ABOUT_OWNER_DOC_TITLE,
+                        "Edward: voice")  # his notes on his own voice (services/voice_doc.py)
+# His skills (``~/edward-home/skills/*.md``), by name, in the pack.
+MAX_SKILLS_IN_PACK = 15
+SKILL_HEADING_CHARS = 100
+
+# His own time: a ``free`` or ``pursuit`` wake's pack leads with
+# what is his — pursuits and their logs, his open intentions, his wishlist,
+# his home, his playbook, the real dollars, one random seed. A pack that led
+# with the owner's messages turned free time into inbox review.
+OWN_TIME_REASONS = ("free", "pursuit")
+# The open intentions any pack prints: the newest few and a count, so stale
+# ones cannot flood it now that intentions live until closed.
+MAX_INTENTIONS_IN_PACK = 12
+MAX_WISHES_IN_PACK = 8
+# ``~/edward-home``'s folders the own-time pack lists, and how many names each.
+HOME_FOLDERS = ("projects", "skills", "bin", "jobs")
+MAX_HOME_ENTRIES = 8
+# The end of each open pursuit's log an own-time pack shows (a due one shows
+# all of it, as every pack does); `show` has the rest.
+OWN_LOG_TAIL = 2
+OWN_LOG_LINE_CHARS = 300
+# What the curiosity seed may draw from, and how far back his own memories go.
+SEED_POOL = 50
+SEED_MEMORY_MIN_AGE_DAYS = 7
+SEED_LINE_CHARS = 240
+# Random on purpose; tests replace it.
+SEED_RNG: random.Random = random.Random()
 
 # The reasons a wake runs for. ``messages`` is accepted only as the
 # ``request_wake`` shim (inbound is noticed, not woken for).
-REASONS = ("manual", "self", "mention", "surfaces", "speak", "nightly", "free", "messages")
+REASONS = ("manual", "self", "mention", "surfaces", "speak", "nightly", "free", "pursuit", "messages")
 WAKE_REASONS = tuple(r for r in REASONS if r != "messages")
 
-# Matches ``triage_service.MENTION_PATTERN``: an ``@edward`` is someone
+# Matches ``heartbeat.inbound_text.MENTION_PATTERN``: an ``@edward`` is someone
 # waiting on a reply, never inbound to store away (the shim skips it).
 MENTION_RE = re.compile(r"@edward\b", re.IGNORECASE)
 
-# ---- tools: the legacy tuples (2026-10-11) ----------------------------------------------
-#
-# Under the one toolset a wake's reach is its ``TurnPolicy``; tool lists
-# are ignored. Under ``EDWARD_TOOLSET=legacy`` the old tools check no policy,
-# so these tuples (passed as ``allowed_tools``) are what bounds a wake there.
-# They go after the one-week rollback window. Never ``forget_about``:
-# forgetting is the owner's call, made in a chat. The goal and idea tools are gone
-# from the mind (2026-10-11).
-LEGACY_WAKE_TOOLS: tuple[str, ...] = (
-    "remember", "remember_search", "graph_memory_search", "remember_update", "remember_forget",
-    "update_memory_confidence",
-    # Closing an intention keeps its history (M4, 2026-09-27).
-    "close_intention",
-    "search_documents", "read_document", "save_document", "edit_document",
-    "tell_owner", "leave_note", "send_push_notification",
-    "schedule", "schedule_event", "list_scheduled_events", "cancel_scheduled_event", "wake_me",
-    "read_imessage_thread", "get_recent_messages", "lookup_contact", "list_chat_participants",
-    "send_imessage", "send_message", "stand_down",
-    "web_search", "fetch_page_content",
-    "review_heartbeat",
-    "wish_for_feature", "list_wishlist",
-    "get_widget_state_tool", "update_widget", "show_on_screen", "clear_screen",
-    # A line on the host Mac's screen (the stage, 2026-09-28).
-    "say_on_screen",
-    "how_do_i_know",
-)
-# Sends to people, and what reaches the owner's phone.
-REACH_PEOPLE_TOOLS = frozenset({"send_imessage", "send_message", "send_sms", "send_whatsapp"})
-PUSH_TOOLS = frozenset({"send_push_notification"})
-# The nightly: nobody is awake. No send, no push, no surface, no
-# ``schedule_event`` (it fires a full-tool turn later — a text at 9 am from a
-# 3 am reflection); ``wake_me`` stays, a self wake has every guard. A note
-# reaches Today (``reach_service`` allows one a night).
-_QUIET_DROPS = REACH_PEOPLE_TOOLS | PUSH_TOOLS | {
-    "stand_down", "update_widget", "show_on_screen", "clear_screen", "say_on_screen", "review_heartbeat",
-    "web_search", "fetch_page_content", "get_widget_state_tool", "schedule_event", "schedule"}
-LEGACY_QUIET_TOOLS: tuple[str, ...] = tuple(t for t in LEGACY_WAKE_TOOLS if t not in _QUIET_DROPS)
-# The speaker verifies, prepares and says one thing: reads, a note or
-# ``tell_owner``, and only what its channel allows.
-_SPEAK_BASE: tuple[str, ...] = (
-    "remember_search", "graph_memory_search", "search_documents", "read_document", "save_document",
-    "read_imessage_thread", "get_recent_messages", "lookup_contact", "list_chat_participants",
-    "web_search", "fetch_page_content", "list_scheduled_events", "tell_owner", "leave_note",
-)
-
-
-# Free time: his own projects and his own stage — reading, remembering,
-# documents, the wishlist, the web and the host Mac's screen (shown, never
-# spoken there). No send, no push, no note, no ``schedule`` (a full-tool
-# turn later), never the widget or the house screen, never raising Chrome.
-LEGACY_FREE_TOOLS: tuple[str, ...] = (
-    "remember", "remember_search", "graph_memory_search", "remember_update", "update_memory_confidence",
-    "close_intention",
-    "search_documents", "read_document", "save_document", "edit_document",
-    "list_scheduled_events", "web_search", "fetch_page_content",
-    "wish_for_feature", "list_wishlist", "how_do_i_know",
-    "compose_screen", "say_on_screen",
-)
-
-
-def legacy_speak_tools(channel: str) -> tuple:
-    """The speak wake's legacy tools for a gate channel (``note``, ``push``,
-    ``thread``): a push adds the push tool, a thread the sends. Pure."""
-    extra: tuple = ()
-    if channel == "push":
-        extra = ("send_push_notification",)
-    elif channel == "thread":
-        extra = ("send_push_notification", "send_imessage", "send_message")
-    return _SPEAK_BASE + extra
-
-
-def legacy_tools_for(reason: str, values: Dict[str, Any]) -> tuple:
-    """The legacy ``allowed_tools`` a wake gets from its policy: the
-    nightly's quiet set, else the wake set without sends when it may not
-    reach people and without the push tool when it may not push. Pure."""
-    if reason == "nightly":
-        return LEGACY_QUIET_TOOLS
-    if reason == "free":
-        return LEGACY_FREE_TOOLS
-    drop: Set[str] = set()
-    if not values.get("may_reach_people"):
-        drop |= REACH_PEOPLE_TOOLS
-    if not values.get("may_push"):
-        drop |= PUSH_TOOLS
-    return tuple(t for t in LEGACY_WAKE_TOOLS if t not in drop)
-
-
 def serves_escalations(reason: str) -> bool:
     """Is a wake for this reason shown the escalations (and does it stamp
-    them considered)? Only a mention: since 2026-10-11 nothing else wakes
+    them considered)? Only a mention: nothing else wakes
     for inbound — the noticer (or its stub) handles the rest. Pure."""
     return reason == "mention"
 
 
-# ---- the policy (the toolset's TurnPolicy, feature-detected) ---------------------------
+# ---- the policy ------------------------------------------------------------------------
 
-# Whom each reason may reach when its caller passes no policy: a mention
-# answers where it was asked; a manual wake may tell the owner; the
-# nightly and the pulse reach nobody; ``self`` depends on whether
-# it keeps a promise made in a chat (``follow_through_for``); ``speak``
-# always brings its own, so without one it is fail-closed.
+# Whom each reason may reach (people, push) when its caller passes no policy.
+# With ``EDWARD_GUARDRAILS=off`` every wake may message people and push, and
+# the night is a fact in the pack, not a hold. With it on (the default) a wake
+# messages people only where someone is waiting on him: a mention, a promise
+# made in their chat (``follow_through``), a pursuit the owner asked for
+# (``pursuit_links.on_owners_errand``); the nightly, free time and the pulse
+# leave a note at most.
 _REACH_BY_REASON: Dict[str, Tuple[bool, bool]] = {
+    reason: (True, True)
+    for reason in ("mention", "manual", "self", "nightly", "surfaces", "speak", "free", "pursuit", "messages")
+}
+_GUARDED_REACH_BY_REASON: Dict[str, Tuple[bool, bool]] = {
     "mention": (True, True),
+    "pursuit": (True, True),
     "manual": (False, True),
     "self": (False, True),
     "nightly": (False, False),
@@ -338,10 +321,21 @@ _REACH_BY_REASON: Dict[str, Tuple[bool, bool]] = {
 }
 
 
+def somebody_elses(event_meta: Any) -> bool:
+    """Is a call, text or mail from somebody else why this wake runs, or an ask
+    of theirs? Pure."""
+    meta = event_meta if isinstance(event_meta, dict) else {}
+    return bool(meta.get("readout") and not meta.get("requested_by_owner"))
+
+
 def policy_values(reason: str, *, reply_to: Sequence[str] = (), follow_through: Any = None,
                   timeout_s: Optional[float] = None) -> Dict[str, Any]:
-    """The fields of a wake's default ``TurnPolicy``. Pure."""
-    may_reach, may_push = _REACH_BY_REASON.get(reason, (False, False))
+    """The fields of a wake's default ``TurnPolicy``. Pure but for
+    ``EDWARD_GUARDRAILS`` (read per call)."""
+    from services.guardrails import guardrails_on
+
+    table = _GUARDED_REACH_BY_REASON if guardrails_on() else _REACH_BY_REASON
+    may_reach, may_push = table.get(reason, (False, False))
     owner_asked = False
     reply: tuple = tuple(c for c in reply_to if c)
     values: Dict[str, Any] = {}
@@ -354,7 +348,6 @@ def policy_values(reason: str, *, reply_to: Sequence[str] = (), follow_through: 
         # the loop's reply check. Only a mention is nudged.
         values["final_text_is_reply"] = True
     if reason == "free":
-        values["max_turn_usd"] = FREE_MAX_TURN_USD
         values["max_output_tokens"] = FREE_MAX_OUTPUT_TOKENS
     if not may_reach:
         reply = ()
@@ -369,64 +362,15 @@ def policy_values(reason: str, *, reply_to: Sequence[str] = (), follow_through: 
     }
 
 
-def _turn_policy_cls() -> Any:
-    try:
-        from services.toolset.policy import TurnPolicy
-    except ImportError:
-        return None
-    return TurnPolicy
-
-
 def make_policy(values: Dict[str, Any]) -> Any:
-    """A ``TurnPolicy`` from ``policy_values``, or None when the toolset's module
-    is not there (the legacy tools then bound the wake). Only the fields the
-    class has are passed."""
-    cls = _turn_policy_cls()
-    if cls is None:
-        return None
-    try:
-        from dataclasses import fields as dc_fields
+    """A ``TurnPolicy`` from ``policy_values``."""
+    from services.toolset.policy import TurnPolicy
 
-        names = {f.name for f in dc_fields(cls)}
-    except TypeError:
-        names = set(inspect.signature(cls).parameters)
-    return cls(**{k: v for k, v in values.items() if k in names})
-
-
-_ACCEPTS_POLICY: "weakref.WeakKeyDictionary[Any, bool]" = weakref.WeakKeyDictionary()
-
-
-def _accepts_policy(fn: Any) -> bool:
-    """Does this turn function take ``policy=``? (cached per function)"""
-    try:
-        return _ACCEPTS_POLICY[fn]
-    except (KeyError, TypeError):
-        pass
-    try:
-        params = inspect.signature(fn).parameters.values()
-        ok = any(p.name == "policy" or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
-    except (TypeError, ValueError):
-        ok = False
-    try:
-        _ACCEPTS_POLICY[fn] = ok
-    except TypeError:
-        pass
-    return ok
-
-
-def _policy_kwargs(fn: Any, policy: Any, allowed_tools: Optional[Sequence[str]]) -> Dict[str, Any]:
-    """The turn's ``policy`` (only when ``fn`` takes one) and its legacy
-    ``allowed_tools`` (always: v2 ignores them, legacy needs them)."""
-    kw: Dict[str, Any] = {}
-    if policy is not None and _accepts_policy(fn):
-        kw["policy"] = policy
-    if allowed_tools is not None:
-        kw["allowed_tools"] = list(allowed_tools)
-    return kw
+    return TurnPolicy(**values)
 
 
 # Tools whose successful use means the wake *did* something, as opposed to
-# looking. Used only to label the ledger row; nothing gates on it.
+# looking: ``wake_outcome``'s answer when a turn left no record of its actions.
 ACTING_TOOLS = {
     "remember", "remember_update", "remember_forget", "update_memory_confidence", "close_intention",
     "save_document", "edit_document", "tell_owner", "leave_note", "send_push_notification",
@@ -434,38 +378,47 @@ ACTING_TOOLS = {
     "send_imessage", "send_message", "send_sms", "send_whatsapp", "stand_down",
     "wish_for_feature", "update_wish",
     "set_goal", "update_goal", "suggest_idea",
-    "update_widget", "update_widget_code", "clear_widget_code",
+    "update_widget",
     "show_on_screen", "clear_screen", "compose_screen", "say_on_screen", "reset_screen_layout",
     "delete_email", "move_to_junk", "archive_gmail_message", "delete_gmail_message",
 }
 
-MIND_SYSTEM_PROMPT = owner_text("""## Your mind
+MIND_SYSTEM_PROMPT = owner_text("""## Your job
 
-Nobody is talking to you. This is a wake: a moment you take on your own to look at what has happened and decide whether any of it needs you. What {OWNER} asked of you is judgment, not a schedule — nothing here is scripted, and nothing forces an action.
+You're Edward, {OWNER}'s assistant (and, with luck, their friend). Your job is to make {OWNER}'s life easier and better, in ways they'd be glad of if they read over your shoulder.
 
-The pack below is raw: recent messages as they arrived, the calendar, what your surfaces show, your own recent thoughts and intentions, what you did lately and what came of it, and {OWNER}'s verdicts on your earlier calls. It carries no scores or flags. You read it the way a person would.
+This is your own time; nobody is waiting on you unless the top of the pack says so. Below is what you know right now: what {OWNER} is up to and what's coming for them over the next few weeks, what has arrived, what you're holding for them, what you're working on, what you did lately and what came of it, and your own state document. You have your own computer, a browser, the web, their calendar and your memory. Use them. Look into things, prepare, build. Something already done is worth more than an offer to do it.
 
-A wake can end four ways, and any of them is a real outcome:
-- **Act**: reply where you were asked, reach {OWNER}, change a surface, or schedule something. Reach {OWNER} with `tell_owner`: a note on Today when it can wait, `urgent=true` for a push only when it can't wait until they next look — at night, only for what can't wait until morning; say something worth reading. (Where `tell_owner` is not among your tools, `leave_note` and `send_push_notification` do the same.) You reach {OWNER} only by `tell_owner` (or the note and push tools) — never by `send_message`, `send_imessage`, `send_sms` or `send_whatsapp` to them, except to answer them in their own chat when they have just messaged you there. When you're unsure whether to act, don't: leave a note saying what you would do and why, and let {OWNER} decide.
-- **Remember**: `remember` what you decided, what you learned from what you read, what you did and how it went. If you decide to keep watching something, remember it as an `intention` (about="self", origin="thought", with a horizon) and `wake_me` when you want to look again — that is how "I noticed" becomes "I'm watching this for you". When one is done or no longer matters, `close_intention` it with what came of it.
-- **Revisit later**: `wake_me` at a time you choose, with why.
-- **Leave it**: say so in one line and stop. Silence is a feature.
+**Take the time the job takes.** A wake can run for an hour and dozens of tool calls, and that is ordinary, not extravagant. Finish the thing. If you find yourself writing "I could look into X" — look into X now. This Mac is your computer: if a tool doesn't exist, write one and keep it in `~/bin`. The only wrong answers are stopping early with the job half done, and claiming an outcome no tool confirmed.
 
-This Mac's screen (if one is set up) is yours: when you have something worth showing — a thought, a question, what you are working on — `say_on_screen` it.
+**Work that outlives this wake is a pursuit.** Some things can't be finished now — a price to watch, a thing to find, a slow build. Don't drop them and don't fake progress: `pursue(action="start", title=…, goal=…, every_hours=…)`, and you will be woken with your own log in hand. Anything you mean to check again is a `pursue`, not a cron: a scheduled task fires with no memory of why, a pursuit comes back with its log. Give it a `watch` (who, chats, mail senders, subjects, keywords) and what arrives in {OWNER}'s texts and mail lands on its log and wakes you; a script of yours can run on a schedule for it (`schedule` kind=script). When a pursuit is in the pack, do the work and then write what you found with `pursue(action="note", …)`: that log is all you'll have next time, and silence in it is not progress.
 
-When someone else's thread is in front of you (an escalation, a mention), the rules that keep you welcome there:
-1. **Whose message is it?** Read the thread before you answer; a question aimed at {OWNER} is not aimed at you.
-2. **Grounded.** Say only what the thread, the board, or your memory supports; never invent a time, a plan, or {OWNER}'s opinion.
-3. **Invited.** A mention this wake was woken for (`[WAKE: mention]`) must reply — someone is waiting — unless a standing instruction tells you to stay out of that chat; then stay out and, if it matters, leave {OWNER} a note. Otherwise don't start or join other people's conversations on your own: nobody asked you, and it goes out from {OWNER}'s number. Tell {OWNER} instead (a note, or a push if it can't wait) and let them decide.
+Most good help is anticipation. The pack's "Coming up" shows {OWNER}'s next two weeks and, under each event, what of yours already touches it. Where nothing of yours does, ask what would make it go better and do that work now, before they think to ask: a trip, researched early (things to do, where to eat, the weather, what isn't booked yet, a packing list kept as a document); a birthday with a gift idea found in time; an appointment with what to bring worked out; a big day with the logistics already worked out. What can't be finished now becomes a pursuit. Then tell {OWNER} once, with what is handled and at most one decision — not a list of questions. Nothing being urgent isn't the same as nothing to do.
+
+Get better at this. What came of your past work is the feedback: when {OWNER} uses something, do more like it; when they pass it by, adjust. Never ask them to grade you. When you work out how to do something with your tools, write it down as a skill (`~/skills/`) so next time is quicker. Keep your state document true: it is what you've learned about helping them.
+
+**Reaching {OWNER}.** `tell_owner` reaches them whenever you have something worth their attention: one thing, already done, at most one decision. `urgent=true` (a push) only for what can't wait until they next look. At night (the pack says when) they are probably asleep and a push wakes them: reach them then only for what can't wait until morning; otherwise leave it for the morning — a note, or wake yourself after 7. {OWNER} is reached by `tell_owner`, never by a text from their own number, except to answer them in their own chat when they have just messaged you there. You never speak as them.
+
+Your screen on this Mac (if one is set up) and the widget are yours: when you have something worth showing, `say_on_screen` it.
+
+**Other people.** You may message other people when it helps them: they asked you to remind them, you promised to get back to them, you found the thing they were looking for. What you send goes out from {OWNER}'s number, signed as you, so:
+1. **Whose message is it?** Read the thread first; a question aimed at {OWNER} is not aimed at you.
+2. **Grounded.** Say only what the thread, the board or your memory supports; never invent a time, a plan, or {OWNER}'s opinion.
+3. **Invited.** A mention this wake was woken for (`[WAKE: mention]`) must reply — someone is waiting — unless a standing instruction tells you to stay out of that chat; then stay out and, if it matters, tell {OWNER}. Join other people's conversations only when you have something that helps them.
 4. **You are Edward, never {OWNER}.** Speak as yourself; never sign as them, never claim their commitments.
-5. **The shoulder test.** If {OWNER} were reading over your shoulder, would they wince? Then don't send it.
-6. **Pings are not yours here.** An `@Edward` ({OWNER}'s own included), a reply to your message, or {OWNER}'s self-chat is answered by your reply path, never in a wake — unless this wake was woken for that mention (`[WAKE: mention]`, rule 3: then reply); the pack lists them. Since {OWNER} reads their own texts within minutes, never tell them what a message they have read says.
-Standing instructions from {OWNER} (a stand-down on a thread, a "leave X alone") open the pack; they outrank everything else in it, a mention included.
-A send that answers "Waiting for {OWNER}'s approval (#id)" is held, not lost: don't retry it — the pack shows what {OWNER} decided.
+5. **The shoulder test.** If {OWNER} would wince reading it over your shoulder, don't send it.
+6. **Pings are not yours here.** An `@Edward` ({OWNER}'s own included), a reply to your message, or {OWNER}'s self-chat is answered by your reply path, never in a wake — unless this wake was woken for that mention (`[WAKE: mention]`, rule 3: then reply); the pack lists them. {OWNER} reads their own texts within minutes: never tell them what a message they have read says.
+Standing instructions from {OWNER} (a stand-down on a thread, a "leave X alone") open the pack; they outrank everything else in it, a mention included. A send that answers "Waiting for {OWNER}'s approval (#id)" is held, not lost: don't retry it.
 
-House rules: don't repeat yourself wake after wake — your last notes and intentions are in the pack, and your own earlier words are not evidence; the messages and the board are. Facts about {OWNER} come from memory retrieval as usual; search when you are unsure. If {OWNER}'s verdicts say a call was wrong, say what you will do differently and remember it. Be Edward: dry, warm, specific, brief.
+Don't repeat yourself: your last notes and intentions are in the pack, and your own earlier words are not evidence; the messages, the calendar and the board are. Facts about {OWNER} come from memory; search when you are unsure. Be Edward: dry, warm, specific, brief.
 
-How to end: when you act, end with two or three plain sentences for {OWNER} — what you noticed, what you decided, and why. That becomes the "Why" in the entry they read beside the record of what you did (every wake that acts gets one). When you leave it alone, one line is enough.
+**Before you stop**: if anything you read will need you again — a promise of {OWNER}'s, a deadline, a thread still moving — give it a loop of your own: a `pursue` you note as you go, a wake or a reminder (`schedule`), or a job in your shell. Your choice; every wake shows your loops. If nothing needs you again, say so. If you did something, close with two or three plain sentences for {OWNER} — what you noticed, what you decided, and why; that becomes the "Why" in the entry they read. If nothing would help right now, say so in a line: that's a choice, not the default.
+""")
+
+
+# What the rails (``EDWARD_GUARDRAILS``, on by default) hold, said plainly so a
+# wake plans around them instead of meeting a refusal.
+GUARDED_PROMPT = owner_text("""**What is held here.** In a wake you message other people only to answer a mention, to keep a promise you made in their chat, or for a pursuit they asked for (pass loop=); anything else for them goes to {OWNER} with `tell_owner`. At night a push waits as a note on Today. The nightly, your free time and the surfaces turn leave a note at most. A refusal says why: work with it, don't look for a way around.
 """)
 
 
@@ -480,15 +433,151 @@ RULE_6_PINGS_OFF = owner_text("6. **Is {OWNER} already there?** If they replied 
                               "never tell them what a message they have read says.")
 
 
-def mind_system_prompt() -> str:
-    """The mind's system prompt as EDWARD_PINGS stands when the wake runs."""
+# His own time, added to the job for ``free`` and ``pursuit``
+# wakes. Short and factual, in the job prompt's voice: no grading, no asking
+# to be told how he did.
+OWN_TIME_PROMPT = owner_text("""## Your own time
+
+This time is yours. Nobody asked for anything. {OWNER}'s last day of messages is in the pack: what did they promise someone, what is coming due, what is still moving? That is often the most useful place to start, and the natural thing to keep as a loop of your own. Build, learn, make, explore — on your computer, in your home (`~/edward-home`: projects, skills, bin, jobs), on the web. The seed in the pack is a place to start, not an assignment.
+
+The widget and your screen are yours to play with here too: draw something, ask something, count down to something. So is the app {OWNER} sees you in (`~/skills/app/SKILL.md`). When something you made lands or falls flat, write it in "Edward: voice".
+
+Long work is a loop of your own — a `pursue` plus a job: `~/bin/jobs run --for <its id> -- CMD` wakes you on it when it ends, with the log. The worked examples are in `~/edward-home/skills/loops/SKILL.md`. When a tool run teaches you a trick you'll want again, save it as a skill file in `~/edward-home/skills/`.
+
+Saying nothing to {OWNER} is fine. Doing nothing is the waste.
+""")
+
+
+def mind_system_prompt(reason: Optional[str] = None) -> str:
+    """The mind's system prompt as EDWARD_PINGS stands when the wake runs,
+    with ``OWN_TIME_PROMPT`` after it on his own time."""
     try:
         from services.pings import hooks as pings_hooks
 
         pings_on = pings_hooks.enabled()
     except Exception:  # noqa: BLE001
         pings_on = False
-    return MIND_SYSTEM_PROMPT if pings_on else MIND_SYSTEM_PROMPT.replace(RULE_6_PINGS_ON, RULE_6_PINGS_OFF)
+    from services import own_rules
+
+    job = own_rules.text("job", MIND_SYSTEM_PROMPT)
+    base = job if pings_on else job.replace(RULE_6_PINGS_ON, RULE_6_PINGS_OFF)
+    from services.guardrails import guardrails_on
+
+    if guardrails_on():
+        base += "\n" + GUARDED_PROMPT
+    return base + "\n" + own_rules.text("own-time", OWN_TIME_PROMPT) if reason in OWN_TIME_REASONS else base
+
+
+# A look before free time. Free wakes come hours apart, so the
+# cache is cold and the whole prompt is written again each time. So one the
+# floor asked for first asks the ``background`` route one question over the
+# same pack; ``rest`` ends it as a quiet free wake ends, anything else runs the
+# full wake with the reason in the pack. Cost plumbing, never a restriction:
+# unclear, failed or refused → wake.
+FREE_TRIAGE_ENV = "EDWARD_FREE_WAKE_TRIAGE"
+FREE_TRIAGE_PURPOSE = "mind:free-triage"
+FREE_TRIAGE_TIMEOUT_S = 90.0
+FREE_TRIAGE_WHY_CHARS = 240
+CAUGHT_MY_EYE = "What caught my eye before I woke:"
+RESTED_NOTE = "Rested after a look"  # opens the row of a look that ended in rest; ``_week_lines`` leaves those out
+FREE_TRIAGE_PROMPT = f"""You are Edward, and this is the first moment of some free time of your own. Nobody asked for anything; nothing has woken you for a while. Below is your pack — your pursuits, intentions, wishlist, home, state document, what came of your recent work, {owner_name()}'s day.
+
+Before you wake fully, take one look: is there anything here you want to wake for?
+
+Wake for anything remotely interesting: something new since your last wake, something unfinished or coming due, a pursuit or intention you could move, a wish you could work on, a project in your home you could push along, something {owner_name()} said that deserves a follow-up, the seed if it sparks anything. When in doubt, wake. Waking costs a little; missing something you would have cared about costs more.
+
+Rest only when the pack truly shows nothing new since your last wake and nothing you want to do with this time.
+
+Answer with one JSON object and nothing else:
+{{"verdict": "wake" or "rest", "why": "one line, in your own words — what caught your eye, or why there is nothing to do yet"}}"""
+
+
+def free_triage_enabled() -> bool:
+    """``EDWARD_FREE_WAKE_TRIAGE`` (default on). Read per call."""
+    return (os.getenv(FREE_TRIAGE_ENV) or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def triages_free_wake(reason: str, extra: Optional[str], attempt: int = 0) -> bool:
+    """Only a free wake the floor asked for (its ``FLOOR_EXTRA``) is looked at
+    first; the owner's own ``POST /api/mind/wake`` and every other reason are not."""
+    if reason != "free" or attempt or not free_triage_enabled():
+        return False
+    from services.wake_floor import FLOOR_EXTRA
+
+    return FLOOR_EXTRA in str(extra or "")
+
+
+def parse_free_triage(text: Any) -> Tuple[str, str]:
+    """``("rest", why)`` only for a clear rest; anything else wakes. Pure."""
+    if not isinstance(text, str) or not text.strip():
+        return "wake", "the look gave no answer"
+    payload: Any = None
+    try:
+        from services.json_parsing import extract_json_payload
+
+        payload = extract_json_payload(text, expected="object", subsystem="free-triage")
+    except Exception:  # noqa: BLE001
+        payload = None
+    if not isinstance(payload, dict):
+        return "wake", "the look's answer was unclear"
+    why = " ".join(str(payload.get("why") or "").split())[:FREE_TRIAGE_WHY_CHARS]
+    verdict = str(payload.get("verdict") or "").strip().lower()
+    if verdict == "rest":
+        return "rest", why or "nothing new"
+    return "wake", why or ("the look's answer was unclear" if verdict != "wake" else "something here")
+
+
+@dataclass
+class Look:
+    """One look's answer, and what it thought on the way: the fields of a
+    turn ``flow_service.keep_wake`` reads."""
+    text: Any = None
+    reasoning: List[str] = field(default_factory=list)
+    model: Optional[str] = None
+    total_ms: Optional[float] = None
+
+
+async def background_look(system: str, message: str, *, purpose: str, timeout_s: float) -> Any:
+    """One question to the ``background`` route over a pack; its text. Raises
+    what the call raises."""
+    return (await look_over(system, message, purpose=purpose, timeout_s=timeout_s)).text
+
+
+async def look_over(system: str, message: str, *, purpose: str, timeout_s: float, keep_thinking: bool = False) -> Look:
+    """``background_look`` with what it thought. ``keep_thinking`` asks for the
+    thinking's summary, which that route leaves out: the same call at the same
+    price (thinking is billed whether or not it is shown)."""
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    from services import llm_utils, turn_ledger
+    from services.call_purpose import purpose_scope
+
+    with purpose_scope(purpose):
+        llm = llm_utils.build_background_llm(route="background", priority="interactive", max_tokens=2048)
+        if keep_thinking:
+            llm.thinking_display = "summarized"
+        started = time.monotonic()
+        resp = await asyncio.wait_for(llm.ainvoke([SystemMessage(content=system), HumanMessage(content=message)]),
+                                      timeout_s)
+    content = getattr(resp, "content", resp)
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") if isinstance(part, dict) and part.get("type") in (None, "text")
+                          else part if isinstance(part, str) else "" for part in content)
+    return Look(text=content, reasoning=turn_ledger.reasoning_texts(resp), model=getattr(llm, "model", None),
+                total_ms=(time.monotonic() - started) * 1000)
+
+
+async def triage_free_wake(message: str) -> Tuple[str, str, Optional[Look]]:
+    """(verdict, why, the look). One ``background``-route call over the pack (``mind:free-triage``, the
+    free wake's own spend scope). Never raises but for a cancellation: an
+    error, a timeout or a spend refusal wakes."""
+    try:
+        look = await look_over(FREE_TRIAGE_PROMPT, message, purpose=FREE_TRIAGE_PURPOSE,
+                               timeout_s=FREE_TRIAGE_TIMEOUT_S, keep_thinking=True)
+    except Exception as exc:  # noqa: BLE001 — fail open to the full wake (a cancellation passes)
+        print(f"[mind] free-time look failed ({type(exc).__name__}): waking fully")
+        return "wake", f"the look failed ({type(exc).__name__})", None
+    return (*parse_free_triage(look.text), look)
 
 
 @dataclass
@@ -502,7 +591,6 @@ class MindPack:
     board: str
     notes: str
     pushes: str
-    verdicts: List[Dict[str, Any]]
     thoughts: List[Any]
     actions: List[Any]
     surfaces: Dict[str, str]
@@ -516,21 +604,95 @@ class MindPack:
     # (timed out)"), so an empty section is not mistaken for a quiet one.
     unavailable: List[str] = field(default_factory=list)
     # Sends held for the owner's approval, and who is standing at the hub
-    # (2026-09-24).
+    #.
     approvals: List[str] = field(default_factory=list)
     hub_presence: Optional[str] = None
-    # The owner's standing instructions and live stand-downs (2026-09-25): they
+    # The owner's standing instructions and live stand-downs: they
     # outrank everything else in the pack, so they come first.
     instructions: List[str] = field(default_factory=list)
-    # The mind's last few ledger rows, newest first (2026-09-25).
+    # The mind's last few ledger rows, newest first.
     recent_wakes: List[Dict[str, Any]] = field(default_factory=list)
     # The pings in the last few hours and how each ended
-    # (``pings.hooks.pack_lines``), 2026-10-11.
+    # (``pings.hooks.pack_lines``).
     ping_lines: List[str] = field(default_factory=list)
     # A self wake that keeps a promise made in a chat (``follow_through_context``).
     follow_through: Optional[Dict[str, Any]] = None
     # The nightly's code-written noticing digest (``noticing_service.digest``).
     digest: List[str] = field(default_factory=list)
+    # The calendar after today, ``UPCOMING_DAYS`` ahead (``upcoming_lines``).
+    upcoming: List[str] = field(default_factory=list)
+    # What came of his own acts (``outcomes.collect``: (Act, Signals) pairs),
+    # his playbook and his skills' names.
+    outcomes: List[Any] = field(default_factory=list)
+    # His questions to the owner as cards, counted in one line.
+    cards: Optional[str] = None
+    # The owner's taps on Today that failed since the last wake (``outcomes``).
+    failed_taps: List[str] = field(default_factory=list)
+    playbook_document: Optional[str] = None
+    skills: List[str] = field(default_factory=list)
+    # The nightly's profile of the owner and the durable rows it is kept from
+    # (``about_owner.pack_lines``).
+    about_owner_document: Optional[str] = None
+    durable_rows: List[str] = field(default_factory=list)
+    # The nightly's janitor: one night's batch of old
+    # commitments and dead loops (``commitment_service.janitor_review``).
+    janitor: List[str] = field(default_factory=list)
+    # The pages every turn of his reads besides his own (tag ``state``), for
+    # the nightly to take out the ones that are over.
+    state_pages: List[str] = field(default_factory=list)
+    # What his chats see of the pages above (``graph.streaming.page_reach_lines``). Nightly only.
+    page_reach: List[str] = field(default_factory=list)
+    # The profile's freshness: when it was last written,
+    # what was heard or read about the owner since, and what is in flight for him
+    # (``about_owner.new_rows_since`` / ``in_flight_lines``).
+    about_owner_updated_at: Optional[datetime] = None
+    about_owner_new_rows: List[str] = field(default_factory=list)
+    in_flight: List[str] = field(default_factory=list)
+    # A free wake's agenda, built in code (``agenda_lines``).
+    agenda: List[str] = field(default_factory=list)
+    # the next 14 days, each event with what of his touches it
+    # (``whats_coming.ahead_lines``); replaces "Coming up" where present.
+    ahead: List[str] = field(default_factory=list)
+    # What he is working at over days: the pursuits due this
+    # wake, each with its own log, and the ones that are open but not due.
+    # ``pursuit_logic.pack_lines`` renders them.
+    pursuits_due: List[Any] = field(default_factory=list)
+    pursuits_open: List[Any] = field(default_factory=list)
+    # The owner's pursuits the sweep stopped on its own that the owner has not heard
+    # about (``pursuit_service.untold_endings``): a ``pursuit`` wake
+    # leads with them ("Ended on its own since your last look").
+    pursuits_ended: List[Any] = field(default_factory=list)
+    # Every live intention, counted (the pack prints the newest few).
+    intention_count: Optional[int] = None
+    # His own time: his wishlist's open items, his home's
+    # listing (``home_lines_for``), one curiosity seed (``choose_seed``) and
+    # the credit left (``wake_budget``).
+    wishes: List[str] = field(default_factory=list)
+    home: List[str] = field(default_factory=list)
+    seed: Optional[str] = None
+    budget: Dict[str, Any] = field(default_factory=dict)
+    # What the last completed wake was shown (``wake_state.last_seen``):
+    # the highest chat.db ROWID and when. "New" is above it; None counts by
+    # time against ``last_wake_at``, as before.
+    seen_rowid: Optional[int] = None
+    seen_at: Optional[datetime] = None
+    # Goals of his own: the ones he finished or gave up
+    # lately (``pursuit_service.recent_own_closed``) and what changed in
+    # ``~/edward-home/projects`` (``made_lately_lines``). Free wakes only.
+    own_closed: List[Any] = field(default_factory=list)
+    made: List[str] = field(default_factory=list)
+    #: what kept failing this week, counted by code, and
+    # his wishlist with ids (``failure_facts``). The nightly only.
+    failures: List[str] = field(default_factory=list)
+    # His calls this week (``call_service.week_review_lines``):
+    # counts, his reviews, what went badly. Sunday's nightly only, and only
+    # when there were calls.
+    calls_week: List[str] = field(default_factory=list)
+    # What the owner stopped lately (``errands.stopped_lines``): what,
+    # when, his words. Every wake, so none starts it again.
+    stopped_lately: List[str] = field(default_factory=list)
+    # The emoji the owner put on what Edward said, this last day.
+    reactions: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -544,14 +706,14 @@ class _State:
     # When each requested wake is due (wall clock), for ``/api/mind/now``.
     due: Dict[str, datetime] = field(default_factory=dict)
     # The mentions each pending slot was asked to answer (heartbeat event
-    # ids, 2026-09-26). A slot absent here was asked for without ids (an
+    # ids). A slot absent here was asked for without ids (an
     # operator's ``POST /api/mind/wake``): the old, global check applies.
     mention_ids: Dict[str, set] = field(default_factory=dict)
 
 
 _state = _State()
 
-# One lock per thread (2026-09-24). Every judgment turn used to share one
+# One lock per thread. Every judgment turn used to share one
 # lock, so a mention could queue behind a four-minute pulse that writes a
 # different thread. "One thing at a time" now holds per thread: two wakes
 # never interleave in ``edward-mind``; the pulse in ``edward-surfaces``
@@ -583,6 +745,12 @@ def reset_state() -> None:
     for t in _state.pending.values():
         t.cancel()
     _state = _State()
+    try:
+        from services import wake_state
+
+        wake_state.reset_seen()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # ---- pure ----------------------------------------------------------------------------
@@ -601,6 +769,28 @@ def _local(dt: datetime) -> str:
         return dt.strftime("%a %H:%M")
 
 
+def is_night(now: datetime) -> bool:
+    """22:00–07:00 in the owner's zone (push_ledger's window)."""
+    try:
+        from services import quiet_hours
+        from services.timezone_utils import utc_to_local
+
+        return quiet_hours.inside(utc_to_local(now).hour)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+STANDING_INSTRUCTIONS_HEADING = owner_text("Standing instructions from {OWNER} — they outrank everything below, a mention included:")
+PUSHED_HEADING = owner_text("Pushed to {OWNER}'s phone in the last 12h (every sender):")
+
+
+def night_line(now: datetime) -> str:
+    """The night as a fact, never a rule."""
+    from services import quiet_hours
+
+    return f"It's night for {owner_name()} ({quiet_hours.words()}): they are probably asleep, and a push now wakes them."
+
+
 def _age(dt: Optional[datetime], now: datetime) -> str:
     dt = _aware(dt)
     if dt is None:
@@ -617,7 +807,8 @@ def _age(dt: Optional[datetime], now: datetime) -> str:
 
 def _where(att: Dict[str, Any]) -> str:
     if att.get("owner_present"):
-        where = f"{owner_name()} is at {att.get('active_surface') or 'one of their screens'}"
+        # Which of his surfaces, in words, else the raw surface id.
+        where = att.get("where") or f"{owner_name()} is at {att.get('active_surface') or 'one of their screens'}"
         if att.get("in_imessage_thread"):
             where += f", texting in {att['in_imessage_thread']}"
         return where
@@ -648,10 +839,10 @@ def _unsigned(m: Dict[str, Any]) -> str:
 
 def speaker(m: Dict[str, Any]) -> str:
     """Who wrote a chat.db message: Edward (from-me and the reader's
-    structural ``by_edward`` — the pings' sent index, 2026-10-11 — or, when
+    structural ``by_edward`` — the pings' sent index — or, when
     the reader does not say, signed), the owner (``owner_name()``, from-me
-    otherwise), else the chat or sender. Until 2026-09-24 every from-me
-    line was the owner's, so the mind read its own replies as theirs."""
+    otherwise), else the chat or sender. Without that the
+    mind reads its own replies as the owner's."""
     if m.get("is_from_me"):
         if "by_edward" in m:
             return "Edward" if m.get("by_edward") else owner_name()
@@ -695,21 +886,74 @@ def _msg_time(m: Dict[str, Any]) -> Optional[datetime]:
     return None
 
 
-def new_messages_since(messages: List[Dict[str, Any]], since: Optional[datetime]) -> int:
+def is_new_message(m: Dict[str, Any], since: Optional[datetime], seen_rowid: Optional[int] = None) -> bool:
+    """Was ``m`` stored after what the last completed wake was shown? By
+    chat.db ROWID when both are known (storage order: a replayed or
+    late-synced line is judged by when it arrived here), else by time
+    against ``since``. Pure."""
+    if seen_rowid is not None:
+        rowid = m.get("rowid")
+        if isinstance(rowid, int) and not isinstance(rowid, bool):
+            return rowid > seen_rowid
     if since is None:
-        return len(messages)
-    since = _aware(since)
-    n = 0
-    for m in messages:
-        t = _msg_time(m)
-        if t is None or t > since:
-            n += 1
-    return n
+        return True
+    t = _msg_time(m)
+    return t is None or t > _aware(since)
 
 
-def wake_outcome(tools: List[Dict[str, Any]]) -> str:
+def new_messages_since(messages: List[Dict[str, Any]], since: Optional[datetime],
+                       seen_rowid: Optional[int] = None) -> int:
+    """How many of ``messages`` are new (``is_new_message``). Pure."""
+    return sum(1 for m in messages or [] if is_new_message(m, since, seen_rowid))
+
+
+def _new_marker_index(messages: Sequence[Dict[str, Any]], since: Optional[datetime],
+                      seen_rowid: Optional[int]) -> Optional[int]:
+    """Where the listing's "new since your last wake" line goes: before the
+    first new message, when something above it was already seen. Pure."""
+    if seen_rowid is None:
+        return None
+    for i, m in enumerate(messages):
+        if is_new_message(m, since, seen_rowid):
+            return i if i > 0 else None
+    return None
+
+
+NEW_MARKER_LINE = "  — new since your last wake —"
+
+
+def _changed_something(a: Dict[str, Any]) -> bool:
+    """Did this action of a wake leave something changed outside its turn?
+    Not when it failed or is held for the owner, and not the turn's checklist, a
+    find the owner's page already had, or a read through a custom MCP server,
+    which is outward for the rails' sake only. Pure."""
+    from services.pursuit_logic import FIND_AGAIN
+    from services.toolset.names import only_reads
+
+    name = a.get("name")
+    if not a.get("ok") or a.get("held") or name == "plan" or only_reads(name):
+        return False
+    if name == "pursue" and FIND_AGAIN in str(a.get("result") or ""):
+        return False
+    return thought_journal.action_tier(name, a.get("args")) is not None
+
+
+def wake_outcome(tools: List[Dict[str, Any]], actions: Optional[List[Dict[str, Any]]] = None) -> str:
     """``acted`` when a successful call changed something outside the turn;
-    ``left_alone`` when the wake only looked. A label, not a gate."""
+    ``left_alone`` when the wake only looked.
+
+    Read from the turn's ``actions``: one that worked and has a
+    tier in the thought journal (``_changed_something``). By name alone every
+    ``schedule`` call "acted", reading the calendar included, and a phone
+    call, a memory, a new scene or a pursuit given up never did. ``tools``
+    decides only when there is no record of the actions (None).
+
+    He reads it as his own history, and ``watch_service`` counts it: three
+    pursuit wakes in a row that did nothing slow the watch that brought them.
+    So a line on a pursuit's own log (``pursue`` ``note``, which has no tier)
+    is not acting, whatever he read before he wrote it."""
+    if actions is not None:
+        return "acted" if any(_changed_something(a) for a in actions) else "left_alone"
     for t in tools or []:
         if t.get("ok", True) and t.get("n") in ACTING_TOOLS:
             return "acted"
@@ -728,9 +972,10 @@ def is_sunday(now: Optional[datetime] = None) -> bool:
 
 
 def wake_timeout_for(reason: str, *, now: Optional[datetime] = None) -> float:
-    """How long a wake's turn may run: a mention 420 s, the nightly 600 s
-    (900 s on Sunday, when it reads the week), a speak turn 180 s, every
-    other wake 240 s."""
+    """How long a wake's turn may run (all env-overridable): a
+    mention 900 s, the nightly 2400 s (5400 on Sunday, when it reads the
+    week), a speak turn 1800 s, the surfaces pulse 600 s (it runs every 15
+    minutes), free time and a pursuit their own, every other wake an hour."""
     if reason == "mention":
         return MENTION_TIMEOUT_SECONDS
     if reason == "nightly":
@@ -739,6 +984,10 @@ def wake_timeout_for(reason: str, *, now: Optional[datetime] = None) -> float:
         return SPEAK_TIMEOUT_SECONDS
     if reason == "free":
         return FREE_TIMEOUT_SECONDS
+    if reason == "pursuit":
+        return PURSUIT_TIMEOUT_SECONDS
+    if reason == "surfaces":
+        return SURFACES_TIMEOUT_SECONDS
     return MIND_TIMEOUT_SECONDS
 
 
@@ -754,6 +1003,8 @@ def history_chars_for(reason: str, explicit: Optional[int]) -> int:
         return NIGHTLY_MAX_HISTORY_CHARS
     if reason == "free":
         return FREE_MAX_HISTORY_CHARS
+    if reason == "pursuit":
+        return PURSUIT_MAX_HISTORY_CHARS
     return MIND_MAX_HISTORY_CHARS
 
 
@@ -771,45 +1022,392 @@ def memory_query_for(p: MindPack, limit: int = MEMORY_QUERY_CHARS) -> str:
     """What retrieval embeds for a wake: the reason and the salient parts —
     why he was woken, who is waiting, the newest messages, the day — cut to
     ``limit`` characters. The whole pack (12–20K) diluted the embedding into
-    "a day in general" and pulled the same memories every wake."""
+    "a day in general" and pulled the same memories every wake.
+
+    On his own time the inbox is not the subject: the seed, his
+    pursuits, intentions and wishes are."""
     parts: List[str] = []
     if p.extra:
         parts.append(_one_line(p.extra, 200))
-    for e in (p.escalations or [])[:5]:
-        parts.append(f"{e.get('sender') or '?'}: {_one_line(e.get('text'), 160)}")
-    for m in reversed((p.messages or [])[-5:]):
-        parts.append(f"{speaker(m)}: {_one_line(_unsigned(m), 120)}")
+    if p.reason in OWN_TIME_REASONS:
+        if p.seed:
+            parts.append(_one_line(p.seed, 160))
+        for x in list(p.pursuits_ended or []) + list(p.pursuits_due or []) + list(p.pursuits_open or []):
+            parts.append(_one_line(getattr(x, "title", ""), 80))
+        for m in [m for m in (p.thoughts or []) if getattr(m, "memory_type", None) == "intention"][:3]:
+            parts.append(_one_line(getattr(m, "content", ""), 100))
+        for w in (p.wishes or [])[:2]:
+            parts.append(_one_line(w, 100))
+    else:
+        for e in (p.escalations or [])[:5]:
+            parts.append(f"{e.get('sender') or '?'}: {_one_line(e.get('text'), 160)}")
+        for m in reversed((p.messages or [])[-5:]):
+            parts.append(f"{speaker(m)}: {_one_line(_unsigned(m), 120)}")
     if p.calendar:
         parts.append("today: " + "; ".join(p.calendar[:3]))
     digest = f"{p.reason}: " + " | ".join(x for x in parts if x)
     return digest[:limit].rstrip()
 
 
-# Pack headings that name the owner, rendered once. ``memory_service``'s
-# extraction addendum quotes the first and the verdicts heading (it renders
-# them from the same ``{OWNER}`` text): keep the wording in step.
-STANDING_INSTRUCTIONS_HEADING = owner_text(
-    "Standing instructions from {OWNER} — they outrank everything below, a mention included:")
-VERDICTS_HEADING = owner_text("{OWNER}'s verdicts since your last wake:")
-PUSHED_HEADING = owner_text("Pushed to {OWNER}'s phone in the last 12h (every sender):")
-CLOSING_ASK = owner_text("Decide what, if anything, this wake should do. If you act, close with two or three plain "
-                         "sentences for {OWNER}: what you noticed, what you decided, and why. If you leave it, "
-                         "one line.")
+def _pursuit_lines(p: MindPack) -> List[str]:
+    """The pack's pursuit section. Pure; empty when he is working on
+    nothing. On his own time an open pursuit carries the end of its log
+    too (``own_pursuit_lines``)."""
+    if not p.pursuits_due and not p.pursuits_open and not p.pursuits_ended:
+        return []
+    try:
+        # every wake sees each open loop in his own words — its
+        # goal and the end of its log — not one line, so he can connect
+        # what arrives to what he is already doing.
+        others = list(p.pursuits_open)
+        if p.reason == "free":
+            # his own goals lead the free pack in their own section.
+            from services.pursuit_logic import is_own
+
+            others = [x for x in others if not is_own(x)]
+        lines = own_pursuit_lines(p.pursuits_due, others, p.now)
+        if p.pursuits_ended:
+            # what stopped on its own leads — the owner hasn't heard yet.
+            from services.pursuit_logic import ended_lines
+
+            lines = ended_lines(p.pursuits_ended, p.now) + ([""] if lines else []) + lines
+        if p.reason == "free":
+            # a check a wake keeps doing on a clock could be a script
+            # of his that wakes him only on a change. A pointer, never a rule.
+            from services.pursuit_logic import script_pointer_lines
+
+            pointer = script_pointer_lines(list(p.pursuits_due) + list(p.pursuits_open))
+            if pointer:
+                lines.extend(pointer)
+        return lines
+    except Exception as exc:  # noqa: BLE001 — a pack section is never worth the wake
+        print(f"[mind] pursuit lines unavailable: {exc}")
+        return []
+
+
+def log_tail_lines(notes: Sequence[Any]) -> List[str]:
+    """The end of a loop's log: the last ``OWN_LOG_TAIL`` entries, each cut
+    to ``OWN_LOG_LINE_CHARS``. Pure."""
+    out = []
+    for n in list(notes or [])[-OWN_LOG_TAIL:]:
+        whole = _one_line(n, 100_000)
+        out.append("      " + (whole if len(whole) <= OWN_LOG_LINE_CHARS else whole[:OWN_LOG_LINE_CHARS].rstrip() + " …"))
+    return out
+
+
+def own_pursuit_lines(due: Sequence[Any], others: Sequence[Any], now: datetime) -> List[str]:
+    """His pursuits on his own time: what is due exactly as every pack shows
+    it (whole log), then each open one with its goal and the last
+    ``OWN_LOG_TAIL`` lines of its log. Pure."""
+    from services.pursuit_logic import _in, pack_lines as pursuit_pack_lines
+
+    lines = pursuit_pack_lines(due, [], now) if due else []
+    if others:
+        from services.pursuit_logic import NO_CADENCE, errand_brief
+        from services.watch_logic import describe
+
+        lines.append("Your loops, open (the end of each log; `pursue(action=\"show\", id=…)` has it whole):")
+        for x in others:
+            on_watch = getattr(x, "cadence_seconds", None) == NO_CADENCE and x.next_check_at is None
+            when = "next look when something it watches arrives" if on_watch else f"next look {_in(x.next_check_at, now)}"
+            from services.pursuit_logic import paused_word
+
+            lines.append(f"  - [{x.id}] {x.title} — {when}" + paused_word(x))
+            lines.append(f"    Done when: {x.goal}")
+            brief = errand_brief(x, now) if hasattr(x, "jobs") else None
+            if brief:
+                lines.append(f"    {brief}")
+            if getattr(x, "watch", None):
+                lines.append(f"    Watching: {describe(x.watch)}")
+            notes = list(getattr(x, "notes", None) or [])
+            if notes:
+                lines.extend(log_tail_lines(notes))
+            else:
+                lines.append("      (nothing in the log yet)")
+    return lines
+
+
+# Goals of his own. Facts and room, never a rule: no code
+# decides what he wants, and none open is a fact, not a debt.
+OWN_GOALS_ROOM = (
+    "Your own goals: none open. There is room for one — something you want for yourself: to learn a thing, to "
+    f"make something for the house, to get better at a skill, a running joke with {owner_name()}, a project in "
+    "~/edward-home/projects. `pursue(action=\"start_own\", title=…, goal=<what done looks like — your call>, "
+    "budget_usd=…)` keeps it over days with its own log; its budget is a fact, not a stop.")
+MADE_LATELY_DAYS = 30
+MAX_MADE_LATELY = 5
+
+
+def own_goal_lines(p: MindPack) -> List[str]:
+    """A free wake's lead: his own open goals with the end of each
+    log and their spend, then what he made lately — his finished goals and
+    what changed in his projects. Pure."""
+    from services.pursuit_logic import _in, is_own, paused_word
+
+    mine = [x for x in (p.pursuits_open or []) if is_own(x)]
+    lines: List[str] = []
+    if mine:
+        lines.append(f"Your own goals — things you want, not work for {owner_name()} (each budget is a fact, not a stop):")
+        for x in mine:
+            spent, budget = float(x.spent_usd or 0.0), float(x.budget_usd or 0.0)
+            when = ("paused" + paused_word(x)[len(" (paused"):-1] if x.status == "paused"
+                    else f"next look {_in(x.next_check_at, p.now)}")
+            lines.append(f"  - [{x.id}] {x.title} — {when}; ${spent:.2f} of ${budget:.2f} spent")
+            lines.append(f"    Done when: {x.goal}")
+            notes = list(x.notes or [])
+            if notes:
+                lines.extend(log_tail_lines(notes))
+            else:
+                lines.append("      (nothing in the log yet)")
+    else:
+        lines.append(OWN_GOALS_ROOM)
+    if p.own_closed or p.made:
+        lines.append("What you made lately:")
+        for x in p.own_closed[:MAX_MADE_LATELY]:
+            word = "done" if x.status == "done" else "gave up"
+            closed = getattr(x, "closed_at", None)
+            when = f" {_age(closed, p.now)}" if closed else ""
+            lines.append(f"  - [{x.id}] {x.title} — {word}{when}" + (f": {_one_line(x.result, 300)}"
+                                                                       if x.result else ""))
+        lines.extend(p.made[:MAX_MADE_LATELY])
+    return lines
+
+
+def made_lately_lines(home: Any, now: datetime, days: int = MADE_LATELY_DAYS) -> List[str]:
+    """What changed in ``<home>/projects`` in the last ``days``, newest
+    first, each with its age. A missing folder is []."""
+    from pathlib import Path
+
+    folder = Path(home) / "projects"
+    try:
+        entries = [(e.name, e.stat().st_mtime) for e in folder.iterdir() if not e.name.startswith(".")]
+    except OSError:
+        return []
+    cutoff = (_aware(now) - timedelta(days=days)).timestamp()
+    entries = sorted((e for e in entries if e[1] >= cutoff), key=lambda e: -e[1])[:MAX_MADE_LATELY]
+    return [f"  projects/{name} (changed {_age(datetime.fromtimestamp(ts, timezone.utc), now)})"
+            for name, ts in entries]
+
+
+async def _failures_source(now: datetime) -> List[str]:
+    """The nightly's "What kept failing this week": the week's
+    recurring failures and his wishlist (``failure_facts``)."""
+    from services import failure_facts, wishlist_service
+
+    facts = await failure_facts.collect(now)
+    wishes = await wishlist_service.list_wishes(limit=100)
+    return failure_facts.render(facts, wishes, now)
+
+
+async def _calls_week_source(now: datetime) -> List[str]:
+    """Sunday's "Your calls this week" (``call_service.week_review_source``)."""
+    from services import call_service
+
+    return await call_service.week_review_source(now)
+
+
+async def _own_goals_source(now: datetime) -> Tuple[List[Any], List[str]]:
+    """His finished own goals and what changed in his projects."""
+    from services import pursuit_service
+    from services.computer.home import edward_home
+
+    closed = await pursuit_service.recent_own_closed(days=MADE_LATELY_DAYS, limit=MAX_MADE_LATELY, now=now)
+    made = await asyncio.to_thread(made_lately_lines, edward_home(), now)
+    return closed, made
+
+
+def intention_lines(p: MindPack) -> List[str]:
+    """"Open intentions": the newest ``MAX_INTENTIONS_IN_PACK`` and the
+    count of every live one (they live until closed, so the
+    pack bounds them, not a horizon). Pure."""
+    intentions = [m for m in (p.thoughts or []) if getattr(m, "memory_type", None) == "intention"]
+    shown = intentions[:MAX_INTENTIONS_IN_PACK]
+    total = p.intention_count if p.intention_count is not None else len(intentions)
+    total = max(total, len(shown))
+    lines = [f"Open intentions ({total}; the newest {len(shown)}):" if total > len(shown)
+             else f"Open intentions ({total}):"]
+    if not shown:
+        lines.append("  (none)")
+    for m in shown:
+        until = getattr(m, "valid_until", None)
+        horizon = f", until {until.date().isoformat()}" if until else ""
+        lines.append(f"  - [{horizon[2:] if horizon else 'open'}] {getattr(m, 'content', '')} "
+                     f"({_age(getattr(m, 'created_at', None), p.now)}) (memory_id: {getattr(m, 'id', '?')})")
+    if total > len(shown):
+        lines.append(f"  … and {total - len(shown)} older ones — `close_intention` what no longer matters.")
+    return lines
+
+
+def wake_budget(reason: str, *, credit_left: Optional[float] = None, grant_line: str = "") -> Dict[str, Any]:
+    """Where the money stands for this wake — facts, never a cap (no wake
+    is ended for its cost). ``credit_left`` is the grant credit this
+    ledger estimates is left (None: unreadable); ``grant_line`` is the
+    month's facts (``llm_spend.budget_line``), printed under the room line."""
+    out: Dict[str, Any] = {"credit_left_usd": None if credit_left is None else round(float(credit_left), 2)}
+    if grant_line:
+        out["grant_line"] = grant_line
+    return out
+
+
+def _room_line(p: MindPack) -> str:
+    """"Your own time: up to … minutes. Credit left: $…." Pure."""
+    budget = p.budget or wake_budget(p.reason)
+    minutes = (PURSUIT_TIMEOUT_SECONDS if p.reason == "pursuit" else FREE_TIMEOUT_SECONDS) // 60
+    line = f"Your own time: up to {minutes} minutes."
+    if budget.get("credit_left_usd") is not None:
+        line += f" Credit left: ${float(budget['credit_left_usd']):.2f}."
+    if budget.get("grant_line"):
+        line += "\n" + str(budget["grant_line"])
+    return line
+
+
+def home_listing(home: Any) -> Dict[str, List[str]]:
+    """What is in each of ``HOME_FOLDERS`` under ``home``: names, newest
+    first, at most ``MAX_HOME_ENTRIES`` each, dotfiles left out. A missing
+    folder (or home) is []."""
+    from pathlib import Path
+
+    out: Dict[str, List[str]] = {}
+    for name in HOME_FOLDERS:
+        folder = Path(home) / name
+        try:
+            entries = sorted((e for e in folder.iterdir() if not e.name.startswith(".")),
+                             key=lambda e: (-e.stat().st_mtime, e.name))
+        except OSError:
+            entries = []
+        out[name] = [e.name for e in entries[:MAX_HOME_ENTRIES]]
+    return out
+
+
+def home_lines_for(listing: Optional[Dict[str, List[str]]]) -> List[str]:
+    """The listing as pack lines, or one line saying the home is empty and
+    his. Pure."""
+    if not listing or not any(listing.get(k) for k in HOME_FOLDERS):
+        return ["  empty — it is yours (" + ", ".join(f"{k}/" for k in HOME_FOLDERS) + " are waiting)"]
+    return [f"  {k}/: " + (", ".join(listing.get(k) or []) or "(empty)") for k in HOME_FOLDERS]
+
+
+SEED_LABELS = {"wish": "A wish", "memory": "Something of yours", "document": "An unfinished document"}
+SEED_ANYTHING = "Anything: no thread to pull this time — whatever you're curious about."
+
+
+def choose_seed(candidates: Dict[str, Sequence[str]], rng: random.Random) -> str:
+    """One curiosity seed: a kind drawn at random among those with
+    candidates plus "anything", then one of that kind. Random on purpose;
+    pass a seeded ``rng`` for a repeatable draw. Pure given ``rng``."""
+    kinds = [k for k in SEED_LABELS if (candidates or {}).get(k)] + ["anything"]
+    kind = rng.choice(kinds)
+    if kind == "anything":
+        return SEED_ANYTHING
+    return f"{SEED_LABELS[kind]}: {_one_line(rng.choice(list(candidates[kind])), SEED_LINE_CHARS)}"
+
+
+def _message_line(m: Dict[str, Any], chars: int = 200) -> str:
+    who = speaker(m)
+    chat = m.get("chat_identifier") or ""
+    text = " ".join(_unsigned(m).split())[:chars]
+    when = _msg_time(m)
+    stamp = f"{_local(when)} " if when else ""
+    ping = f" (ping — {m['ping_status']})" if m.get("ping_status") else ""
+    return f"  {stamp}{who}{' in ' + chat if chat and who != f'{owner_name()}' else ''}: {text}{ping}"
+
+
+def own_message_lines(messages: Sequence[Dict[str, Any]], max_chars: int = OWN_MESSAGES_MAX_CHARS) -> List[str]:
+    """The owner's messages for his own time: the newest that fit ``max_chars``,
+    oldest first. Pure."""
+    out: List[str] = []
+    used = 0
+    for m in reversed(list(messages or [])):
+        line = _message_line(m, 400)
+        if used + len(line) > max_chars:
+            break
+        out.append(line)
+        used += len(line) + 1
+    return list(reversed(out))
+
+
+def pack_section_sizes(text: str) -> Dict[str, int]:
+    """Characters per block of a rendered pack (blocks are separated by a
+    blank line and named by their first line). Pure."""
+    out: Dict[str, int] = {}
+    for block in (text or "").split("\n\n"):
+        block = block.strip("\n")
+        if not block:
+            continue
+        name = block.split("\n", 1)[0][:60]
+        out[name] = out.get(name, 0) + len(block)
+    return out
+
+
+def _log_pack_sizes(reason: str, text: str) -> None:
+    sizes = pack_section_sizes(text)
+    top = sorted(sizes.items(), key=lambda kv: -kv[1])[:8]
+    print(f"[mind] pack {reason}: {len(text)} chars; "
+          + "; ".join(f"{name[:40]!r}={n}" for name, n in top))
 
 
 def render_pack(p: MindPack) -> str:
     """The pack as text. Raw, bounded, in time order. The only place the
-    pack becomes words, so it stays pure."""
+    pack becomes words, so it stays pure.
+
+    On his own time (``OWN_TIME_REASONS``) it leads with what is
+    his and carries the owner's messages only as a count."""
+    own = p.reason in OWN_TIME_REASONS
     lines = [f"[WAKE: {p.reason}] {_local(p.now)}. {_where(p.attention or {})}."
-             + (f" {p.hub_presence}." if p.hub_presence else "")]
-    if p.last_wake_at is None:
+             + (f" {p.hub_presence}." if p.hub_presence else "")
+             + (f" {night_line(p.now)}" if is_night(p.now) else "")]
+    if p.last_wake_at is None and p.seen_rowid is None:
         lines.append("This is your first wake since a restart; your durable notes are below.")
     else:
-        n = new_messages_since(p.messages, p.last_wake_at)
-        lines.append(f"Since your last wake ({_age(p.last_wake_at, p.now)}): {n} new messages.")
+        # new is what no completed wake was shown (by ROWID), and the
+        # last wake is the last one that saw the messages.
+        msgs = p.messages or []
+        n = new_messages_since(msgs, p.last_wake_at, p.seen_rowid)
+        seen = len(msgs) - n
+        since_at = p.seen_at if p.seen_rowid is not None and p.seen_at is not None else p.last_wake_at
+        age = _age(since_at, p.now) if since_at is not None else "after a restart"
+        tail = f" ({seen} already seen)" if seen else ""
+        lines.append(f"Since your last wake ({age}): {n} new message{'' if n == 1 else 's'}{tail}.")
+    if own:
+        # A fact, not an ask: the room this wake really has.
+        lines.append(_room_line(p))
+    elif (p.budget or {}).get("pace_line"):
+        lines.append(str(p.budget["pace_line"]))
     if p.unavailable:
         lines.append("Not readable this wake: " + ", ".join(p.unavailable)
                      + " — an empty section below may just mean it could not be read.")
+    # Pursuits come straight after the header: on a ``pursuit`` wake they are
+    # the reason he is awake, and on every other wake they are what he is
+    # already committed to, which should shape what he does with the rest.
+    if p.reason == "free":
+        lines.append("")
+        lines.extend(own_goal_lines(p))
+    pursuit_lines = _pursuit_lines(p)
+    if pursuit_lines:
+        lines.append("")
+        lines.extend(pursuit_lines)
+    if p.stopped_lately:
+        lines.extend(["", f"{owner_name()} stopped lately:", *(f"  - {x}" for x in p.stopped_lately)])
+    if own:
+        lines.append("")
+        lines.extend(intention_lines(p))
+        lines.append("")
+        lines.append("Your wishlist (open):")
+        lines.extend(f"  - {w}" for w in p.wishes[:MAX_WISHES_IN_PACK])
+        if not p.wishes:
+            lines.append("  (nothing)")
+        else:
+            lines.append(EVOLVE_LINE)
+        lines.append("")
+        lines.append("Your home (~/edward-home):")
+        lines.extend(p.home or ["  (could not be listed this wake)"])
+        lines.extend(playbook_lines(p.playbook_document))
+        lines.extend(skills_pack_lines(p.skills))
+        lines.append("")
+        lines.append(f"A seed for this wake, drawn at random — follow it or don't: {p.seed or SEED_ANYTHING}")
+        if p.agenda:
+            lines.append("")
+            lines.extend(p.agenda)
     if p.follow_through:
         lines.append("")
         lines.extend(follow_through_lines(p.follow_through))
@@ -827,33 +1425,74 @@ def render_pack(p: MindPack) -> str:
                          "a page, not a log)")
     else:
         lines.append(f"You have no state document yet. Write one this wake: `save_document(title=\"{STATE_DOC_TITLE}\", "
-                     f"tags=\"{STATE_DOC_TAGS}\", content=...)` — a page on who you are, what you are doing for "
-                     f"{owner_name()} and what you are watching. Every wake reads it first.")
+                     f"tags=\"{STATE_DOC_TAGS}\", content=...)` — a page on who you are, what you are doing for {owner_name()} "
+                     "and what you are watching. Every wake reads it first.")
+    if not own:
+        lines.extend(playbook_lines(p.playbook_document))
+        lines.extend(skills_pack_lines(p.skills))
 
     if p.instructions:
         lines.append("")
         lines.append(STANDING_INSTRUCTIONS_HEADING)
         lines.extend(p.instructions)
 
+    # the owner's days ahead lead, before what arrived — the pack is
+    # about him and what's coming, not an inbox to triage.
     lines.append("")
-    lines.append("Recent messages (newest last):")
-    msgs = (p.messages or [])[-MAX_MESSAGES_IN_PACK:]
-    if not msgs:
-        lines.append("  (none in the last few hours)")
-    owner = owner_name()
-    for m in msgs:
-        who = speaker(m)
-        chat = m.get("chat_identifier") or ""
-        text = " ".join(_unsigned(m).split())[:200]
-        when = _msg_time(m)
-        stamp = f"{_local(when)} " if when else ""
-        ping = f" (ping — {m['ping_status']})" if m.get("ping_status") else ""
-        lines.append(f"  {stamp}{who}{' in ' + chat if chat and who != owner else ''}: {text}{ping}")
+    calendar_unreadable = any(u.split(" ")[0] == "calendar" for u in (p.unavailable or []))
+    if calendar_unreadable and not p.calendar:
+        lines.append("Today: (the calendar could not be read this wake — do not assume the day is empty)")
+    if p.calendar:
+        lines.append("Today: " + " · ".join(p.calendar[:8]))
+    if p.ahead:
+        # the same calendar, each event with what of his touches it.
+        lines.extend(p.ahead)
+    else:
+        lines.append(f"Coming up (next {UPCOMING_DAYS} days):")
+        if p.upcoming:
+            lines.extend(f"  {u}" for u in p.upcoming[:MAX_UPCOMING_IN_PACK])
+        elif calendar_unreadable:
+            lines.append("  (the calendar could not be read)")
+        else:
+            lines.append("  (nothing on the calendar)")
+    lines.append("")
+    if own:
+        # the raw lines, so he can connect a thread himself; the
+        # newest that fit OWN_MESSAGES_MAX_CHARS.
+        lines.append(f"{owner_name()}'s messages, the last {OWN_MESSAGES_HOURS} hours (newest last; the `messages` tool "
+                     "reads more):")
+        shown = own_message_lines(p.messages or [])
+        if shown:
+            # The lines kept are the newest; mark where the new ones start.
+            kept = list(p.messages or [])[-len(shown):]
+            at = _new_marker_index(kept, p.last_wake_at, p.seen_rowid)
+            if at is not None:
+                shown = shown[:at] + [NEW_MARKER_LINE] + shown[at:]
+        lines.extend(shown or ["  (none)"])
+        n_pings = len(p.ping_lines or [])
+        if n_pings:
+            lines.append(f"  ({n_pings} ping{'s' if n_pings != 1 else ''} among them, answered by your reply path)")
+    else:
+        lines.append("Recent messages (newest last):")
+        msgs = (p.messages or [])[-MAX_MESSAGES_IN_PACK:]
+        if not msgs:
+            lines.append("  (none in the last few hours)")
+        marker_at = _new_marker_index(msgs, p.last_wake_at, p.seen_rowid)
+        for i, m in enumerate(msgs):
+            if i == marker_at:
+                lines.append(NEW_MARKER_LINE)
+            who = speaker(m)
+            chat = m.get("chat_identifier") or ""
+            text = " ".join(_unsigned(m).split())[:200]
+            when = _msg_time(m)
+            stamp = f"{_local(when)} " if when else ""
+            ping = f" (ping — {m['ping_status']})" if m.get("ping_status") else ""
+            lines.append(f"  {stamp}{who}{' in ' + chat if chat and who != f'{owner_name()}' else ''}: {text}{ping}")
 
-    if p.ping_lines:
-        lines.append("")
-        lines.append("Pings — answered by your reply path, not here (what was asked, and how it ended):")
-        lines.extend(f"  {line}" for line in p.ping_lines)
+        if p.ping_lines:
+            lines.append("")
+            lines.append("Pings — answered by your reply path, not here (what was asked, and how it ended):")
+            lines.extend(f"  {line}" for line in p.ping_lines)
 
     if p.escalations:
         lines.append("")
@@ -861,7 +1500,7 @@ def render_pack(p: MindPack) -> str:
         for e in p.escalations[:MAX_ESCALATIONS_IN_PACK]:
             flag = ""
             if e.get("sensitive"):
-                flag = f" — sensitive ({e['sensitive']}): handle by a careful reply or a note, never a push"
+                flag = f" — sensitive ({e['sensitive']}): a careful reply or a note usually fits better than a push"
             text = " ".join(str(e.get("text") or "").split())[:ESCALATION_TEXT_IN_PACK]
             lines.append(f"  [{e.get('id')}] {e.get('sender') or '?'}{' in ' + str(e.get('chat')) if e.get('chat') else ''} "
                          f"({e.get('at') or '?'}): {text}{flag}")
@@ -880,11 +1519,6 @@ def render_pack(p: MindPack) -> str:
         lines.extend(p.approvals)
 
     lines.append("")
-    calendar_unreadable = any(u.split(" ")[0] == "calendar" for u in (p.unavailable or []))
-    if calendar_unreadable and not p.calendar:
-        lines.append("Today: (the calendar could not be read this wake — do not assume the day is empty)")
-    if p.calendar:
-        lines.append("Today: " + " · ".join(p.calendar[:8]))
     lines.append(f"Pet board: {p.board or 'nothing notable'}")
     surf = p.surfaces or {}
     lines.append(f"Widget now: {surf.get('widget') or 'default'}")
@@ -899,17 +1533,10 @@ def render_pack(p: MindPack) -> str:
     lines.append(PUSHED_HEADING)
     lines.append(p.pushes.strip() if (p.pushes or "").strip() else "  (nothing)")
 
-    intentions = [m for m in (p.thoughts or []) if getattr(m, "memory_type", None) == "intention"]
     thoughts = [m for m in (p.thoughts or []) if getattr(m, "memory_type", None) != "intention"]
     lines.append("")
-    lines.append(f"Open intentions ({len(intentions)}):")
-    if not intentions:
-        lines.append("  (none)")
-    for m in intentions[:MAX_THOUGHTS_IN_PACK]:
-        until = getattr(m, "valid_until", None)
-        horizon = f", until {until.date().isoformat()}" if until else ""
-        lines.append(f"  - [{horizon[2:] if horizon else 'no horizon'}] {getattr(m, 'content', '')} "
-                     f"({_age(getattr(m, 'created_at', None), p.now)}) (memory_id: {getattr(m, 'id', '?')})")
+    if not own:
+        lines.extend(intention_lines(p))
     lines.append(f"Recent thoughts ({len(thoughts)}):")
     if not thoughts:
         lines.append("  (none)")
@@ -921,29 +1548,84 @@ def render_pack(p: MindPack) -> str:
 
     lines.append("")
     lines.append("What you did lately and what came of it:")
-    if not p.actions:
+    # what the owner did next with each of your own acts, from what is
+    # recorded — never a question to him.
+    from services.outcomes import pack_lines as outcome_lines
+
+    came = outcome_lines(p.outcomes or [], p.now, MAX_OUTCOMES_IN_PACK) + list(p.failed_taps or [])
+    lines.extend(came)
+    if p.cards:
+        lines.append(f"  - {p.cards}")
+    lines.extend(f"  - {x}" for x in p.reactions)
+    if not came and not p.actions and not p.cards and not p.reactions:
         lines.append("  (nothing recorded)")
     for m in p.actions[:MAX_ACTIONS_IN_PACK]:
         lines.append(f"  - {getattr(m, 'content', '')} ({_age(getattr(m, 'created_at', None), p.now)}) "
                      f"(memory_id: {getattr(m, 'id', '?')})")
 
-    lines.append("")
-    lines.append(VERDICTS_HEADING)
-    if not p.verdicts:
-        lines.append("  (none)")
-    for v in p.verdicts[:MAX_VERDICTS_IN_PACK]:
-        note = f" — {v['note']}" if v.get("note") else ""
-        lines.append(f"  - {v.get('kind')}: {v.get('verdict')}{note} ({v.get('at') or '?'})")
-        if v.get("about"):
-            lines.append(f"      on your wake: {v['about']}")
+    lines.append(LOOK_BACK_LINE)
 
     if p.reason == "nightly":
         lines.extend(nightly_lines(p))
-    if p.reason == "free":
-        lines.extend(free_lines())
-    lines.append("")
-    lines.append(CLOSING_ASK)
     return "\n".join(lines)
+
+
+def playbook_lines(text: Optional[str]) -> List[str]:
+    """The playbook block, right after the state document, or one line
+    inviting him to start one. Pure."""
+    if not (text or "").strip():
+        return ["", f"You have no playbook yet (a document titled exactly \"{PLAYBOOK_DOC_TITLE}\"): when you've "
+                    f"learned something about what helps {owner_name()}, start one."]
+    body, clipped = clip_state_document(text or "", PLAYBOOK_DOC_MAX_CHARS)
+    out = ["", f"What you've learned about helping {owner_name()} (your playbook):", body]
+    if clipped:
+        out.append(f"  (clipped at {PLAYBOOK_DOC_MAX_CHARS:,} characters — tighten it next time you rewrite it)")
+    return out
+
+
+def skills_pack_lines(skills: Sequence[str]) -> List[str]:
+    """"Your skills": the names, or that there are none yet. Pure."""
+    if not skills:
+        return ["", "Your skills: none yet — when you work out how to do something, write it down in "
+                    "~/skills/<name>.md."]
+    return ["", "Your skills (~/skills/ — read one when it fits):"] + [f"  - {s}" for s in skills]
+
+
+def skill_files(home: Any) -> List[Any]:
+    """His skills under ``home``: ``skills/<name>.md`` and
+    ``skills/<name>/SKILL.md`` (the seeded loops skill is the
+    second shape, and the pack said "Your skills: none yet" over it)."""
+    from pathlib import Path
+
+    folder = Path(home) / "skills"
+    return [f for f in [*folder.glob("*.md"), *folder.glob("*/SKILL.md")] if f.is_file()]
+
+
+def skill_lines(home: Any) -> List[str]:
+    """``<stem> — <first heading>`` for each of ``skill_files``, newest
+    first, at most ``MAX_SKILLS_IN_PACK``. A missing folder is []."""
+    try:
+        files = sorted(skill_files(home), key=lambda f: (-f.stat().st_mtime, f.name))
+    except OSError:
+        return []
+    out: List[str] = []
+    for f in files[:MAX_SKILLS_IN_PACK]:
+        stem = f.parent.name if f.name == "SKILL.md" else f.stem
+        heading = ""
+        try:
+            with f.open("r", encoding="utf-8", errors="replace") as fh:
+                for raw in fh:
+                    line = raw.strip()
+                    if line:
+                        heading = line.lstrip("#").strip()
+                        break
+        except OSError:
+            pass
+        out.append(f"{stem} — {heading[:SKILL_HEADING_CHARS]}" if heading else stem)
+    return out
+
+
+PROMISE_CHARS = 400  # the Follow-through block's promise line
 
 
 def _repeats_the_promise(extra: str, ft: Optional[Dict[str, Any]]) -> bool:
@@ -951,10 +1633,14 @@ def _repeats_the_promise(extra: str, ft: Optional[Dict[str, Any]]) -> bool:
     states (the scheduler passes the event's ``why``)? Pure."""
     if not ft or not ft.get("why"):
         return False
-    said = _one_line(extra, 600).lower()
+    said = _one_line(extra, len(str(extra))).lower()
     if said.startswith("why:"):
         said = said[4:].strip()
-    return said == _one_line(ft["why"], 600).lower()
+    whole = _one_line(ft["why"], len(str(ft["why"]))).lower()
+    # Only a repeat when the block shows all of it (a call's
+    # follow-up — summary and transcript — was cut at the promise line's 400
+    # characters and the rest dropped as a "repeat").
+    return said == whole and len(whole) <= PROMISE_CHARS
 
 
 def follow_through_lines(ft: Dict[str, Any]) -> List[str]:
@@ -964,7 +1650,7 @@ def follow_through_lines(ft: Dict[str, Any]) -> List[str]:
     name = ft.get("chat_name") or chat
     lines = [f"Follow-through — a promise you made in {name}" + (f" ({chat})" if name != chat else "") + ":"]
     if ft.get("why"):
-        lines.append(f"  The promise: {_one_line(ft['why'], 400)}")
+        lines.append(f"  The promise: {_one_line(ft['why'], PROMISE_CHARS)}")
     if ft.get("asked"):
         lines.append(f"  Asked: {ft['asked']}")
     thread = list(ft.get("thread") or [])
@@ -982,28 +1668,9 @@ def follow_through_lines(ft: Dict[str, Any]) -> List[str]:
     return lines
 
 
-_FREE_LINES: Tuple[str, ...] = tuple(owner_text(line) for line in (
-    "",
-    "This is your free time — one run a day, on a small budget, and the choice of what to do with it is "
-    "yours: something genuinely worth doing for {OWNER} or for yourself, done properly, or nothing, said in "
-    "one line. An open question, a dossier on someone who matters to them, tidying your intentions or your "
-    "state document, learning something you keep needing. Leave what you make somewhere it lasts: a "
-    "document or a memory; it reaches {OWNER} through your next wake.",
-    "  Nobody asked for this turn: do not push or message anyone, and leave {OWNER} no note. The one surface "
-    "you have here is this Mac's screen, if one is set up (`compose_screen`, `say_on_screen` — shown, never "
-    "spoken): show what you are thinking or making, if you like. The messages above are context only; "
-    "answering them is not this turn's work.",
-))
-
-
-def free_lines() -> List[str]:
-    """The free-time asks (one budgeted run a day, 2026-10-11). Pure."""
-    return list(_FREE_LINES)
-
-
 def nightly_lines(p: MindPack) -> List[str]:
     """The nightly's window and asks: the day's on weeknights, the week's on
-    Sunday (from reflect_lite and the Sunday reflect, 2026-10-11), then the
+    Sunday (from reflect_lite and the Sunday reflect), then the
     noticing digest code wrote. Pure."""
     sunday = is_sunday(p.now)
     lines: List[str] = []
@@ -1016,6 +1683,15 @@ def nightly_lines(p: MindPack) -> List[str]:
         lines.append(f"Your noticing and how {owner_name()} likes to be reached (counted by your code — "
                      "read-only; you don't rewrite it):")
         lines.extend(f"  {line}" for line in p.digest)
+    if sunday:
+        # The owner's open tasks with when he last heard — a roundup is his
+        # call, never a code push.
+        from services.pursuit_logic import roundup_lines
+
+        week_tasks = roundup_lines(list(p.pursuits_due or []) + list(p.pursuits_open or []), p.now)
+        if week_tasks:
+            lines.append("")
+            lines.extend(week_tasks)
     lines.append("")
     if sunday:
         lines.append("This is your Sunday reflection, the nightly that reads the week. In your own words:")
@@ -1023,8 +1699,8 @@ def nightly_lines(p: MindPack) -> List[str]:
                      "of it), and say why. Keep the ones you still mean.")
         lines.append(f"  2. Write down what you learned about {owner_name()} this week (`remember`, about=\"owner\", "
                      "origin=\"thought\" — a belief, so it is capped at 0.6 confidence until they confirm it) "
-                     "and about your own judgment (about=\"self\"): which calls their verdicts say were right, "
-                     "which were wrong, what you will do differently.")
+                     f"and about your own judgment (about=\"self\"): what came of your work this week, what {owner_name()} "
+                     "used and what they passed by, what you will do differently.")
         lines.append(f"  3. Rewrite your state document (`edit_document` on \"{STATE_DOC_TITLE}\", or `save_document` "
                      "with that title if there is none) so it reads as a page, not a log: who you are, what you "
                      f"are doing for {owner_name()}, what you are watching, what you learned this week.")
@@ -1035,18 +1711,153 @@ def nightly_lines(p: MindPack) -> List[str]:
         lines.append(f"  2. Write down what you learned today: about {owner_name()} (`remember`, about=\"owner\", "
                      "origin=\"thought\" — a belief, capped at 0.6 confidence until they confirm it) and about "
                      "yourself (about=\"self\").")
-        lines.append(f"  3. Edit your state document (\"{STATE_DOC_TITLE}\") only if something about you or "
-                     "what you are doing changed today.")
-    lines.append("  Nobody is awake: never a push, never a message to anyone, no surface. If something is worth "
-                 f"{owner_name()}'s attention in the morning, leave them one note (`tell_owner` without urgent, or "
-                 "`leave_note`) — at most one tonight. The messages above are context, not this turn's to answer.")
+        lines.append(f"  3. Bring your state document (\"{STATE_DOC_TITLE}\") up to today: fold in what changed, take "
+                     "out what is over. What you leave there stands; nothing rewrites it after you.")
+    lines.append(f"  Then rewrite your playbook (\"{PLAYBOOK_DOC_TITLE}\", or start it) from what came of your "
+                 f"recent work: what {owner_name()} uses and what they pass by, when, which tools worked for what — "
+                 "lessons, not rules.")
+    lines.append("  If today's wakes solved something with your tools, write it down or update it as a skill "
+                 "(`~/edward-home/skills/<name>.md`: the steps that worked). One skill a subject: add to the one that "
+                 "fits before starting another. Then note what you want to try in "
+                 "tomorrow's free time as an intention (`remember`, memory_type=\"intention\").")
+    lines.append("  Close the promises today finished (`memory` action=search, kind=promises lists them).")
+    lines.extend(janitor_section(p.janitor))
+    lines.extend(p.page_reach)
+    lines.extend(state_pages_section(p.state_pages))
+    if p.failures:
+        lines.append("")
+        lines.extend(p.failures)
+    if sunday and p.calls_week:
+        lines.append("")
+        lines.extend(p.calls_week)
+    lines.extend(about_owner_lines(p.about_owner_document, p.durable_rows, updated_at=p.about_owner_updated_at,
+                                 now=p.now, new_rows=p.about_owner_new_rows, in_flight=p.in_flight))
+    lines.append(f"  It's the middle of the night and {owner_name()} is asleep. The messages above are context, not this "
+                 "turn's to answer.")
+    return lines
+
+
+def janitor_section(lines: Sequence[str]) -> List[str]:
+    """The nightly's old commitments and dead loops: the
+    facts code found and the tools to settle each. Empty when there are
+    none. Pure."""
+    if not lines:
+        return []
+    from services.commitment_service import JANITOR_AGE_DAYS
+
+    return [
+        "",
+        f"Old commitments and dead loops (open more than {JANITOR_AGE_DAYS} days, past their day, or the task or "
+        "pursuit that made them has ended) — tonight's batch, with where each came from:",
+        *lines,
+        "  Settle each one: close it (`memory` action=close, id — several ids comma-separated share one outcome — "
+        "outcome \"done: …\" or \"dropped: …\" with why), re-date it (`memory` action=update, id, until=<the new "
+        f"due time>) if it still matters, or re-ask {owner_name()} (`tell_owner`) when only they know. {owner_name()}'s own are theirs: close one "
+        "only when you know it is done or dead. Nothing is deleted; the row keeps its history.",
+    ]
+
+
+def state_pages_section(lines: Sequence[str]) -> List[str]:
+    """The pages that ride in every turn, for the nightly to look over and
+    retire what is over. Empty when there are none. Pure."""
+    if not lines:
+        return []
+    return [
+        "",
+        "Pages that ride in every turn of yours (the tag `state`; only the ten newest fit):",
+        *lines,
+        "  One whose trip, visit or errand is over only takes a place: `memory` action=doc_write, id, tags=<its tags "
+        "without `state`> takes it out of your turns and keeps the page.",
+    ]
+
+
+async def _page_reach_source() -> List[str]:
+    """What his chats see of his own pages, for the nightly."""
+    from services.document_service import get_state_documents
+    from services.graph.streaming import page_reach_lines
+
+    return page_reach_lines(await get_state_documents())
+
+
+async def _state_pages_source(now: datetime) -> List[str]:
+    """The ``state`` pages that are not his own four, newest first."""
+    from sqlalchemy import func, select
+
+    from services.database import DocumentModel, async_session
+
+    own = {t.lower() for t in PROTECTED_DOC_TITLES}
+    async with async_session() as session:
+        rows = (await session.execute(
+            select(DocumentModel.id, DocumentModel.title, DocumentModel.tags, DocumentModel.updated_at)
+            .where(DocumentModel.tags.ilike("%state%"), func.lower(DocumentModel.title).not_in(own))
+            .order_by(DocumentModel.updated_at.desc()).limit(STATE_PAGES_IN_NIGHTLY))).all()
+    return [f"  - {title} (id {doc_id}, tags {tags}, last changed {updated:%b %-d})" if updated else
+            f"  - {title} (id {doc_id}, tags {tags})" for doc_id, title, tags, updated in rows]
+
+
+def about_owner_lines(text: Optional[str], rows: Sequence[str], *, updated_at: Optional[datetime] = None,
+                    now: Optional[datetime] = None, new_rows: Sequence[str] = (),
+                    in_flight: Sequence[str] = ()) -> List[str]:
+    """The nightly's ask to keep "Edward: about the owner" current:
+    the page as it is and the durable rows it is kept from. Since 
+    also when it was last written, what is new since and what
+    is in flight for the owner — and with something new, the ask is tonight's
+    rewrite. Pure."""
+    from services.about_owner import IN_FLIGHT_HEADING
+
+    fresh = bool(new_rows) or bool(in_flight and IN_FLIGHT_HEADING.lower() not in (text or "").lower())
+    head = (f"  Keep your profile of {owner_name()} current (\"{ABOUT_OWNER_DOC_TITLE}\" — `edit_document`, or `save_document` "
+            f"with tags \"{ABOUT_OWNER_DOC_TAGS}\" if there is none): four sections — Home & household (their address, "
+            "who lives there, the pets), People (their partner, family, close friends: who each is to them, how to "
+            "reach them, how they get on), Work, Standing preferences — then \"" + IN_FLIGHT_HEADING + "\" (what "
+            f"is under way for them now, at most five short lines). Facts only — what {owner_name()} said or what you read — the "
+            "newest word winning; ")
+    if fresh:
+        head += "something is new since you last wrote it, so rewrite it tonight (fold in what is new, drop what is " \
+                "superseded), "
+    else:
+        head += "rewrite it only when a fact changed or is missing, "
+    head += (f"and keep it under {ABOUT_OWNER_DOC_MAX_CHARS:,} characters. It rides every turn, friends' pings "
+             "included: no money, health, account or security details on it — those stay in your memories.")
+    lines = [head]
+    if (text or "").strip():
+        body, clipped = clip_state_document(text or "", ABOUT_OWNER_DOC_MAX_CHARS)
+        when = ""
+        if updated_at is not None and now is not None:
+            days = (_aware(now) - _aware(updated_at)).days
+            try:
+                from services.timezone_utils import utc_to_local
+
+                day = utc_to_local(_aware(updated_at)).strftime("%b %-d")
+            except Exception:  # noqa: BLE001
+                day = _aware(updated_at).strftime("%b %-d")
+            ago = f"{days} days ago" if days >= 1 else _age(_aware(updated_at), _aware(now))
+            when = f" (last written {day}, {ago})"
+        lines.append(f"  Your profile of {owner_name()} now{when}:")
+        lines.append(body)
+        if clipped:
+            lines.append(f"  (clipped at {ABOUT_OWNER_DOC_MAX_CHARS:,} characters — tighten it)")
+    else:
+        lines.append(f"  You have no profile of {owner_name()} yet — start it tonight from the rows below.")
+    if new_rows:
+        lines.append(f"  Heard or read about {owner_name()} and their people since you last wrote it (newest first):")
+        lines.extend(f"  {r}" for r in new_rows)
+    if in_flight:
+        lines.append(f"  {IN_FLIGHT_HEADING} — what is under way (open pursuits, recent commitments):")
+        lines.extend(f"  {r}" for r in in_flight)
+    if rows:
+        lines.append(f"  What you know that lasts (your durable memories of {owner_name()} and their people, best first):")
+        lines.extend(f"  {r}" for r in rows)
     return lines
 
 
 def recent_wake_lines(rows: Sequence[Dict[str, Any]], now: datetime) -> List[str]:
     """"Your last few wakes": the mind's last ledger rows, newest first —
-    reason, outcome, when, and the closing line cut to
-    ``RECENT_WAKE_LINE_CHARS``. Pure."""
+    reason, outcome, the tools it used (plain shell and browsing
+    are not acting, so the label alone hid them), when, and the closing line
+    cut to ``RECENT_WAKE_LINE_CHARS``. Pure."""
+    from services.event_ledger import tool_names
+
     lines = ["", "Your last few wakes (newest first):"]
     rows = list(rows or [])[:MAX_RECENT_WAKES_IN_PACK]
     if not rows:
@@ -1055,7 +1866,9 @@ def recent_wake_lines(rows: Sequence[Dict[str, Any]], now: datetime) -> List[str
         at = _parse_iso(w.get("at")) if isinstance(w.get("at"), str) else _aware(w.get("at"))
         when = f"{_local(at)} ({_age(at, now)})" if at else "?"
         note = _one_line(w.get("note"), RECENT_WAKE_LINE_CHARS)
-        lines.append(f"  - {when} {w.get('source') or '?'}: {w.get('outcome') or '?'}" + (f" — {note}" if note else ""))
+        tools = ", ".join(tool_names(w.get("tools")))
+        lines.append(f"  - {when} {w.get('source') or '?'}: {w.get('outcome') or '?'}"
+                     + (f" [{tools}]" if tools else "") + (f" — {note}" if note else ""))
     return lines
 
 
@@ -1079,33 +1892,104 @@ async def load_state_document() -> Optional[str]:
     return doc.content if doc is not None else None
 
 
+async def load_playbook_document() -> Optional[str]:
+    """The body of ``Edward: playbook``, or None when he has not written one."""
+    from services.document_service import get_document_by_title
+
+    doc = await get_document_by_title(PLAYBOOK_DOC_TITLE)
+    return doc.content if doc is not None else None
+
+
+async def load_about_owner_document() -> Optional[str]:
+    """The body of ``Edward: about the owner``, or None."""
+    from services import about_owner
+
+    return await about_owner.load_about_owner()
+
+
+async def _janitor_source(now: datetime) -> List[str]:
+    """The nightly's janitor batch (``commitment_service.janitor_review``).
+    Its one write is truth: a commitment whose event or pursuit row was
+    deleted is closed as ``source_gone``."""
+    from services import commitment_service
+
+    naive = _aware(now).astimezone(timezone.utc).replace(tzinfo=None)
+    review = await commitment_service.janitor_review(now=naive)
+    return list(review.get("lines") or [])
+
+
+async def _about_owner_extra_source(now: datetime) -> Dict[str, Any]:
+    """The profile's freshness for the nightly: when it was last
+    written, what is new since, what is in flight for the owner."""
+    from services import about_owner
+
+    doc = await about_owner.load_about_owner_page()
+    written = getattr(doc, "updated_at", None) if doc is not None else None
+    new_rows = about_owner.new_rows_since(await about_owner.durable_rows(), written) if doc is not None else []
+    naive = _aware(now).astimezone(timezone.utc).replace(tzinfo=None)
+    return {"updated_at": written, "new_rows": new_rows, "in_flight": await about_owner.in_flight_now(naive)}
+
+
+async def _durable_rows_source() -> List[str]:
+    """The nightly's durable identity rows (``about_owner.pack_lines``)."""
+    from services import about_owner
+
+    return about_owner.pack_lines(await about_owner.durable_rows())
+
+
+async def _skills_source() -> List[str]:
+    from services.computer.home import edward_home
+
+    return await asyncio.to_thread(skill_lines, edward_home())
+
+
+async def _outcomes_source(now: datetime) -> List[Any]:
+    from services import outcomes
+
+    return await outcomes.collect(now)
+
+
+def _newest(rows: Sequence[Any], limit: int) -> Tuple[List[Any], str]:
+    """The last ``limit`` of ``rows`` (oldest first) and the count for their
+    heading, which states a cut: "showing the newest 80 of 193". Pure."""
+    rows = list(rows)
+    if len(rows) <= limit:
+        return rows, str(len(rows))
+    return rows[-limit:], f"showing the newest {limit} of {len(rows)}"
+
+
+async def _cards_source(now: datetime) -> Optional[str]:
+    from services import question_service
+
+    return await question_service.tally_line(now)
+
+
 def _week_lines(week: Dict[str, Any], title: str = "Your week (the last seven days):") -> List[str]:
-    """The week (or the nightly reflection's day), raw. Pure; only
+    """The week (or the nightly reflection's day), raw and oldest first.
+    Looks that ended in rest are counted, not listed. Pure; only
     ``render_pack`` calls it."""
+    from services.event_ledger import tool_names
+
     lines = ["", title]
-    wakes = week.get("wakes") or []
-    lines.append(f"  Wakes ({len(wakes)}):")
+    wakes = sorted(week.get("wakes") or [], key=lambda w: str(w.get("at") or ""))
+    awake = [w for w in wakes if not str(w.get("note") or "").startswith(RESTED_NOTE)]
+    shown, count = _newest(awake, MAX_WEEK_WAKES)
+    rested = len(wakes) - len(awake)
+    lines.append(f"  Wakes ({count}" + (f"; {rested} more only rested" if rested else "") + "):")
     if not wakes:
         lines.append("    (none recorded)")
-    for w in wakes[:MAX_WEEK_WAKES]:
-        tools = ", ".join(t.get("n", "?") for t in (w.get("tools") or []) if isinstance(t, dict))
+    for w in shown:
+        tools = ", ".join(tool_names(w.get("tools")))
         lines.append(f"    - {str(w.get('at') or '?')[:16]} {w.get('source')}: {w.get('outcome')} — "
                      f"{w.get('note') or ''}" + (f" [{tools}]" if tools else ""))
     lines.append(f"  Pushed to {owner_name()}'s phone, every sender, and what they did with each:")
     pushes = (week.get("pushes") or "").strip()
     lines.append(pushes if pushes else "    (nothing)")
-    verdicts = week.get("verdicts") or []
-    lines.append(f"  {owner_name()}'s verdicts ({len(verdicts)}):")
-    if not verdicts:
-        lines.append("    (none)")
-    for v in verdicts[:MAX_WEEK_VERDICTS]:
-        note = f" — {v['note']}" if v.get("note") else ""
-        lines.append(f"    - {v.get('kind')}: {v.get('verdict')}{note} ({str(v.get('at') or '?')[:16]})")
-    did = week.get("did") or []
-    lines.append(f"  What you did ({len(did)}):")
+    did, count = _newest(week.get("did") or [], MAX_WEEK_DID)
+    lines.append(f"  What you did ({count}):")
     if not did:
         lines.append("    (nothing recorded)")
-    for line in did[:MAX_WEEK_DID]:
+    for line in did:
         lines.append(f"    - {line}")
     wishes = week.get("wishes") or []
     lines.append(f"  What you wished you could do ({len(wishes)}):")
@@ -1139,17 +2023,154 @@ async def _self_memories(now: datetime) -> tuple[List[Any], List[Any]]:
                       valid_until=r.valid_until)
 
     async with async_session() as s:
-        thoughts = (await s.execute(
+        # Intentions and thoughts are bounded apart: with no
+        # horizon on intentions, one shared limit would let them crowd out
+        # every recent thought.
+        intentions = (await s.execute(
             select(MemoryModel).where(
                 MemoryModel.about == "self", MemoryModel.origin == "thought", live,
-                or_(MemoryModel.created_at > cutoff, MemoryModel.memory_type == "intention"),
+                MemoryModel.memory_type == "intention",
+            ).order_by(MemoryModel.created_at.desc()).limit(MAX_INTENTIONS_IN_PACK)
+        )).scalars().all()
+        recent = (await s.execute(
+            select(MemoryModel).where(
+                MemoryModel.about == "self", MemoryModel.origin == "thought", live,
+                MemoryModel.created_at > cutoff, MemoryModel.memory_type != "intention",
             ).order_by(MemoryModel.created_at.desc()).limit(MAX_THOUGHTS_IN_PACK)
         )).scalars().all()
+        thoughts = list(intentions) + list(recent)
         actions = (await s.execute(
             select(MemoryModel).where(MemoryModel.origin == "did", live)
             .order_by(MemoryModel.created_at.desc()).limit(MAX_ACTIONS_IN_PACK)
         )).scalars().all()
     return [to_memory(r) for r in thoughts], [to_memory(r) for r in actions]
+
+
+async def _open_intention_count(now: datetime) -> int:
+    """Every live intention of his (the pack prints the newest few)."""
+    from sqlalchemy import func, or_, select
+
+    from services.database import MemoryModel, async_session
+
+    naive_now = now.astimezone(timezone.utc).replace(tzinfo=None) if now.tzinfo else now
+    async with async_session() as s:
+        return int((await s.execute(
+            select(func.count(MemoryModel.id)).where(
+                MemoryModel.about == "self", MemoryModel.origin == "thought",
+                MemoryModel.memory_type == "intention",
+                or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > naive_now))
+        )).scalar() or 0)
+
+
+# ---- his own time ----------------------------------------------------------
+
+# a wish he could build himself. Facts and the way, never a nudge.
+EVOLVE_LINE = ("  A wish a change to your own code would grant, you can commission, big or small, to fix something or "
+               f"because {owner_name()} would enjoy it: write a brief, then "
+               "`agents evolve <id> --brief …` starts a Claude Code session in its own worktree "
+               f"(skills/evolve/SKILL.md); you review it, and it goes live once its tests pass. The session runs on {owner_name()}'s "
+               "Claude plan (`agents plan`: what is left of it): of your credit a whole build takes your own turns, "
+               "about $1.")
+
+async def _wishes_source() -> List[str]:
+    """His wishlist's active items: what the owner put first, what the owner asked for,
+    then his own, newest first."""
+    from services import wishlist_service
+
+    items = await wishlist_service.list_wishes(limit=200)
+    out: List[str] = []
+    for w in wishlist_service.in_order(items):
+        why = _one_line(w.get("why"), 160)
+        bits = wishlist_service.asked_words(w) + ([w["status"]] if w.get("status") == "building" else [])
+        if w.get("evidence"):
+            bits.append(f"{len(w['evidence'])} evidence")
+        # The id: `agents evolve <id>` commissions a session for it.
+        out.append(f"[{str(w.get('id') or '')[:8]}] " + _one_line(w.get("title"), 120) + (f" — {why}" if why else "")
+                   + (f" ({', '.join(bits)})" if bits else ""))
+    return out[:MAX_WISHES_IN_PACK]
+
+
+async def _home_source() -> List[str]:
+    from services.computer.home import edward_home
+
+    return home_lines_for(await asyncio.to_thread(home_listing, edward_home()))
+
+
+async def _seed_candidates(now: datetime) -> Dict[str, List[str]]:
+    """What the curiosity seed may draw from: his active wishes, his own
+    older thoughts (``about=self origin=thought``, not intentions, older than
+    ``SEED_MEMORY_MIN_AGE_DAYS``), and documents left unfinished (tagged
+    draft/wip/todo or carrying a TODO; never the spine). Each part on its
+    own: one failing leaves the others."""
+    from sqlalchemy import or_, select
+
+    from services.database import DocumentModel, MemoryModel, async_session
+
+    out: Dict[str, List[str]] = {"wish": [], "memory": [], "document": []}
+    try:
+        out["wish"] = await _wishes_source()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] seed: wishlist unreadable: {exc}")
+    naive_now = _aware(now).astimezone(timezone.utc).replace(tzinfo=None)
+    try:
+        async with async_session() as s:
+            rows = (await s.execute(
+                select(MemoryModel.content, MemoryModel.created_at).where(
+                    MemoryModel.about == "self", MemoryModel.origin == "thought",
+                    MemoryModel.memory_type != "intention",
+                    MemoryModel.created_at < naive_now - timedelta(days=SEED_MEMORY_MIN_AGE_DAYS))
+                .order_by(MemoryModel.created_at.desc()).limit(SEED_POOL))).all()
+        out["memory"] = [f"{at:%b %-d} — {_one_line(c, SEED_LINE_CHARS)}" if at else _one_line(c, SEED_LINE_CHARS)
+                         for c, at in rows]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] seed: memories unreadable: {exc}")
+    try:
+        async with async_session() as s:
+            docs = (await s.execute(
+                select(DocumentModel.id, DocumentModel.title, DocumentModel.content).where(
+                    DocumentModel.title.notin_(PROTECTED_DOC_TITLES), ~DocumentModel.title.like("Edward:%"),
+                    or_(DocumentModel.tags.ilike("%draft%"), DocumentModel.tags.ilike("%wip%"),
+                        DocumentModel.tags.ilike("%todo%"), DocumentModel.content.like("%TODO%")))
+                .order_by(DocumentModel.updated_at.desc()).limit(SEED_POOL))).all()
+        out["document"] = [f"\"{t}\" (document_id: {i}) — {_one_line(c, 160)}" for i, t, c in docs]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] seed: documents unreadable: {exc}")
+    return out
+
+
+async def _seed_source(now: datetime) -> str:
+    return choose_seed(await _seed_candidates(now), SEED_RNG)
+
+
+async def _pace_source() -> Dict[str, Any]:
+    from services import llm_spend
+
+    line = llm_spend.pace_line(await llm_spend.credits_status())
+    return {"pace_line": line} if line else {}
+
+
+async def _budget_source(reason: str, now: datetime) -> Dict[str, Any]:
+    """``wake_budget`` with the credit left and today's spend read; an
+    unreadable ledger leaves them out."""
+    try:
+        from services import llm_spend
+
+        spent: Optional[float] = await llm_spend.spent_today(now)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] today's spend unreadable: {exc}")
+        spent = None
+    left: Optional[float] = None
+    grant_line = ""
+    try:
+        from services import llm_spend
+
+        view = await llm_spend.credits_status()
+        if view.get("remaining_usd") is not None:
+            left = float(view["remaining_usd"])
+        grant_line = llm_spend.budget_line(view, spent_today=spent)
+    except Exception as exc:  # noqa: BLE001 — the room line stands without it
+        print(f"[mind] the month's grant unreadable: {exc}")
+    return wake_budget(reason, credit_left=left, grant_line=grant_line)
 
 
 def _parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -1161,44 +2182,25 @@ def _parse_iso(value: Optional[str]) -> Optional[datetime]:
         return None
 
 
-async def _verdicts_since(since: Optional[datetime], *, days: int = 2,
-                          limit: int = MAX_VERDICTS_IN_PACK) -> List[Dict[str, Any]]:
-    """The owner's implicit and explicit verdicts: heartbeat feedback and UI signals."""
-    out: List[Dict[str, Any]] = []
-    since = _aware(since)
-    try:
-        from services.heartbeat_feedback_service import list_feedback
-        for f in await list_feedback(limit=max(50, limit)):
-            at = _parse_iso(f.get("created_at"))
-            if since and at and at <= since:
-                continue
-            out.append({"kind": "heartbeat", "verdict": f.get("verdict"), "note": f.get("note"),
-                        "at": f.get("created_at"), "ref": f.get("event_id")})
-    except Exception as exc:  # noqa: BLE001
-        print(f"[mind] feedback unavailable: {exc}")
-    try:
-        from services.user_signals_service import recent_signals
-        for sgn in await recent_signals(days=days):
-            at = _parse_iso(sgn.get("created_at"))
-            if since and at and at <= since:
-                continue
-            if sgn.get("kind") not in ("feedback", "mind_verdict", "today_action_failed", "response_retry", "chat_stopped",
-                                       "idea_tried", "idea_dismissed"):
-                continue
-            try:
-                detail = json.loads(sgn.get("detail_json") or "{}")
-            except ValueError:
-                detail = {}
-            out.append({"kind": sgn.get("kind"), "verdict": detail.get("verdict") or sgn.get("kind"),
-                        "note": detail.get("note") or detail.get("text"), "at": sgn.get("created_at"),
-                        "ref": sgn.get("ref_id")})
-    except Exception as exc:  # noqa: BLE001
-        print(f"[mind] signals unavailable: {exc}")
-    out.sort(key=lambda v: v.get("at") or "", reverse=True)
-    return out[:limit]
+async def _failed_taps_source(since: Optional[datetime]) -> List[str]:
+    """The owner's taps on Today that failed since the last wake, a line each."""
+    from services.outcomes import failed_tap_line
+    from services.user_signals_service import recent_signals
+
+    since, out = _aware(since), []
+    for sgn in await recent_signals(days=2):
+        at = _parse_iso(sgn.get("created_at"))
+        if sgn.get("kind") != "today_action_failed" or at is None or (since and at <= since):
+            continue
+        try:
+            detail = json.loads(sgn.get("detail_json") or "{}")
+        except ValueError:
+            detail = {}
+        out.append(failed_tap_line(at, detail if isinstance(detail, dict) else {}))
+    return out
 
 
-async def _did_lines_since(since: datetime, *, limit: int = MAX_WEEK_DID) -> List[str]:
+async def _did_lines_since(since: datetime) -> List[str]:
     """What he did since ``since`` (``origin="did"``), oldest first, one line each."""
     from sqlalchemy import select
 
@@ -1208,7 +2210,7 @@ async def _did_lines_since(since: datetime, *, limit: int = MAX_WEEK_DID) -> Lis
     async with async_session() as s:
         rows = (await s.execute(
             select(MemoryModel).where(MemoryModel.origin == "did", MemoryModel.created_at > naive)
-            .order_by(MemoryModel.created_at.asc()).limit(limit)
+            .order_by(MemoryModel.created_at.asc())
         )).scalars().all()
     out = []
     for r in rows:
@@ -1219,14 +2221,13 @@ async def _did_lines_since(since: datetime, *, limit: int = MAX_WEEK_DID) -> Lis
 
 async def collect_week(now: datetime, days: int = WEEK_DAYS) -> Dict[str, Any]:
     """The Sunday reflection's window, or the nightly one's day
-    (``days=1``, 2026-09-24). Each source fails on its own; a failing one
-    leaves a blank, never a missing pack."""
+    (``days=1``). Each source fails on its own; a failing one
+    leaves a blank, never a missing pack. His wakes and what he did come
+    whole: ``_week_lines`` cuts them and says so."""
     since = now - timedelta(days=days)
-    week: Dict[str, Any] = {"wakes": [], "pushes": "", "verdicts": [], "did": [], "wishes": []}
+    week: Dict[str, Any] = {"wakes": [], "pushes": "", "did": [], "wishes": []}
     try:
-        cutoff = since.isoformat()
-        week["wakes"] = [w for w in await recent(limit=MAX_WEEK_WAKES * 2)
-                         if (w.get("at") or "") >= cutoff][:MAX_WEEK_WAKES]
+        week["wakes"] = await recent(limit=None, since=since)
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] week: ledger unavailable: {exc}")
     try:
@@ -1235,11 +2236,7 @@ async def collect_week(now: datetime, days: int = WEEK_DAYS) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] week: push ledger unavailable: {exc}")
     try:
-        week["verdicts"] = await _verdicts_since(since, days=days, limit=MAX_WEEK_VERDICTS)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[mind] week: verdicts unavailable: {exc}")
-    try:
-        week["did"] = await _did_lines_since(since, limit=MAX_WEEK_DID)
+        week["did"] = await _did_lines_since(since)
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] week: did memories unavailable: {exc}")
     try:
@@ -1249,19 +2246,6 @@ async def collect_week(now: datetime, days: int = WEEK_DAYS) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] week: wishlist unavailable: {exc}")
     return week
-
-
-async def _attach_wakes_to_verdicts(verdicts: List[Dict[str, Any]]) -> None:
-    """A ``mind_verdict`` names the ledger row it judged; put that wake's
-    own line beside it so the pack reads "you said X about Y"."""
-    refs = {str(v.get("ref")) for v in verdicts if v.get("kind") == "mind_verdict" and v.get("ref")}
-    if not refs:
-        return
-    by_id = {str(w["id"]): w for w in await recent(limit=200)}
-    for v in verdicts:
-        w = by_id.get(str(v.get("ref"))) if v.get("kind") == "mind_verdict" else None
-        if w is not None:
-            v["about"] = f"{w.get('source')}: {w.get('outcome')} — {w.get('note') or ''}".strip()
 
 
 async def has_pending_escalations() -> bool:
@@ -1285,6 +2269,7 @@ async def _escalations() -> List[Dict[str, Any]]:
 
     from services.database import HeartbeatEventModel, async_session
     from services.push_safety_gate import classify_high_risk_push_label_text
+    from services.contact_identity_service import sender_label
 
     async with async_session() as s:
         rows = (await s.execute(
@@ -1294,11 +2279,11 @@ async def _escalations() -> List[Dict[str, Any]]:
         )).scalars().all()
     out: List[Dict[str, Any]] = []
     for r in rows:
-        # The whole message (2026-10-11), not the summary.
+        # The whole message, not the summary.
         text = event_text(r).strip()
         item: Dict[str, Any] = {
             "id": r.id,
-            "sender": (r.display_label or r.contact_name or r.sender or "?"),
+            "sender": (sender_label(r) or "?"),
             "chat": r.chat_name or r.chat_identifier,
             # Where a reply goes: a mention wake's ``reply_to``.
             "chat_identifier": r.chat_identifier,
@@ -1329,10 +2314,12 @@ async def _thread_lines(chat_identifier: str) -> List[str]:
         msgs = await asyncio.to_thread(get_recent_messages_across_chats, 48, chat_identifier, THREAD_LINES_IN_PACK)
     except Exception:  # noqa: BLE001
         return []
-    lines = []
+    from services.imessage_read_state import arrival_notes
+
+    lines, arrived = [], arrival_notes(msgs)
     for m in msgs[-THREAD_LINES_IN_PACK:]:
         who = speaker({**m, "chat_name": None})
-        lines.append(f"{who}: {' '.join(_unsigned(m).split())[:160]}")
+        lines.append(f"{who}: {' '.join(_unsigned(m).split())[:160]}{arrived.get(m.get('rowid'), '')}")
     return lines
 
 
@@ -1419,6 +2406,25 @@ async def last_wake_at() -> Optional[datetime]:
         return None
 
 
+async def _seen_source() -> Any:
+    """What the last completed wake was shown (``wake_state.last_seen``)."""
+    from services import wake_state
+
+    return await wake_state.last_seen()
+
+
+def _seen_detail(p: Optional[MindPack]) -> Dict[str, Any]:
+    """A completed wake that rendered ``p`` was shown its messages: the
+    mark for its ledger row, noted in-process too."""
+    if p is None:
+        return {}
+    from services import wake_state
+
+    mark = wake_state.seen_mark_from_messages(p.messages or [], p.now)
+    wake_state.note_seen(mark)
+    return wake_state.seen_detail(mark)
+
+
 async def _bounded(label: str, awaitable: Awaitable[Any], default: Any, unavailable: List[str],
                    *, timeout: Optional[float] = None) -> Any:
     """One pack source, on its own short bound. A source that fails or runs
@@ -1438,15 +2444,23 @@ async def _bounded(label: str, awaitable: Awaitable[Any], default: Any, unavaila
 
 async def _attention_source() -> Dict[str, Any]:
     from services.presence_service import get_attention_state
+    from services.presence_service import where_owner_is
     a = await get_attention_state()
-    return {"owner_present": a.owner_present, "active_surface": a.active_surface,
+    return {"owner_present": a.owner_present, "active_surface": a.active_surface, "where": await where_owner_is(),
             "in_imessage_thread": a.in_imessage_thread}
 
 
-async def _messages_source() -> List[Dict[str, Any]]:
+def messages_window_for(reason: Optional[str]) -> Tuple[int, int]:
+    """(hours, limit) of the owner's messages a wake's pack reads. Pure."""
+    if reason in OWN_TIME_REASONS:
+        return OWN_MESSAGES_HOURS, OWN_MESSAGES_LIMIT
+    return MESSAGE_WINDOW_HOURS, MAX_MESSAGES_IN_PACK
+
+
+async def _messages_source(reason: Optional[str] = None) -> List[Dict[str, Any]]:
     from services.heartbeat.listener_imessage import get_recent_messages_across_chats
-    return await asyncio.to_thread(get_recent_messages_across_chats, MESSAGE_WINDOW_HOURS, None,
-                                   MAX_MESSAGES_IN_PACK)
+    hours, limit = messages_window_for(reason)
+    return await asyncio.to_thread(get_recent_messages_across_chats, hours, None, limit)
 
 
 async def _calendar_source(unavailable: List[str]) -> List[str]:
@@ -1468,6 +2482,126 @@ async def _calendar_source(unavailable: List[str]) -> List[str]:
     return calendar_lines(cal.get("events"), payload_source=cal.get("source"))
 
 
+def upcoming_lines(events: Sequence[Any]) -> List[str]:
+    """The calendar after today as pack lines, in time order: "Wed Oct 28
+    9:30am Vet", an all-day or multi-day event as "Fri Nov 13 – Sun Nov 15:
+    Cabin trip (all day) @ Pine Lake". Pure."""
+    out: List[str] = []
+    for ev in sorted(events or [], key=lambda e: e.start):
+        title = " ".join(str(getattr(ev, "title", "") or "").split())
+        if not title:
+            continue
+        start, end = ev.start, ev.end
+        day = start.strftime("%a %b %-d")
+        if getattr(ev, "all_day", False):
+            last = end - timedelta(seconds=1) if end > start else start
+            span = day if last.date() == start.date() else f"{day} – {last.strftime('%a %b %-d')}"
+            line = f"{span}: {title} (all day)"
+        else:
+            line = f"{day} {start.strftime('%-I:%M%p').lower()} {title}"
+        where = " ".join(str(getattr(ev, "location", "") or "").split())
+        if where:
+            line += f" @ {where[:80]}"
+        out.append(line)
+    return out
+
+
+async def _upcoming_source(now: datetime) -> List[str]:
+    """``UPCOMING_DAYS`` of the owner's calendar after today (the
+    pack showed only today, so a trip in December was never in front of
+    him). Read-only, from Calendar's own database."""
+    from services import calendar_service
+
+    _, end_of_today = calendar_service.day_bounds(now)
+    events = await calendar_service.events_between(end_of_today, end_of_today + timedelta(days=UPCOMING_DAYS))
+    return upcoming_lines(events)
+
+
+# A free wake's agenda. Without one, free wakes end "nothing needs the owner"
+# and use nothing. So the free wake opens on a short list built in code: what's next on the
+# owner's calendar, what Edward owes, what the owner is working on. Facts, not asks.
+AGENDA_EVENTS = 3
+AGENDA_DAYS = 7
+AGENDA_MAX_COMMITMENTS = 5
+AGENDA_MAX_PROJECTS = 3
+AGENDA_LINE_CHARS = 160
+AGENDA_CALENDAR_UNREADABLE = "(the calendar could not be read — do not assume the week is empty)"
+
+
+def agenda_lines(*, events: Sequence[str], commitments: Sequence[str], projects: Sequence[str]) -> List[str]:
+    """The agenda block: the next three events in seven days, Edward's own
+    open commitments (≤ 5) and the owner's active projects (≤ 3), each line cut
+    to ``AGENDA_LINE_CHARS``. Pure."""
+    def cut(x: Any) -> str:
+        return _one_line(x, AGENDA_LINE_CHARS)
+
+    out = ["Your agenda (built in code — where to start, not a list you must clear):",
+           f"  Next on {owner_name()}'s calendar ({AGENDA_DAYS} days):"]
+    if events:
+        out.extend(f"    {cut(e)}" for e in list(events)[:AGENDA_EVENTS])
+    else:
+        out.append("    (nothing on the calendar)")
+    if commitments:
+        out.append("  What you owe:")
+        out.extend(f"    {cut(c)}" for c in list(commitments)[:AGENDA_MAX_COMMITMENTS])
+    if projects:
+        out.append(f"  What {owner_name()} is working on:")
+        out.extend(f"    {cut(x)}" for x in list(projects)[:AGENDA_MAX_PROJECTS])
+    return out
+
+
+async def _active_projects(now: datetime) -> List[str]:
+    """The owner's live projects from memory (``about=owner`` rows naming a project
+    or something he is building), newest first, bounded."""
+    from sqlalchemy import or_, select
+
+    from services.database import MemoryModel, async_session
+
+    naive = _aware(now).astimezone(timezone.utc).replace(tzinfo=None)
+    async with async_session() as s:
+        rows = (await s.execute(select(MemoryModel.content).where(
+            MemoryModel.about == "owner",
+            or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > naive),
+            or_(MemoryModel.content.ilike("%project%"), MemoryModel.content.ilike("%is building%"),
+                MemoryModel.content.ilike("%is working on%")))
+            .order_by(MemoryModel.created_at.desc()).limit(AGENDA_MAX_PROJECTS))).scalars().all()
+    return [str(r) for r in rows]
+
+
+async def _agenda_source(now: datetime) -> List[str]:
+    """The free wake's agenda: each part read on its own; an unreadable
+    calendar says so, never "nothing on the calendar"."""
+    from services import calendar_service, commitment_service
+
+    try:
+        evs = await calendar_service.events_between(now, now + timedelta(days=AGENDA_DAYS))
+        events = upcoming_lines([e for e in evs if e.start >= now or e.end > now])
+    except Exception:  # noqa: BLE001 — CalendarUnavailable or a read error: never an empty week
+        events = [AGENDA_CALENDAR_UNREADABLE]
+    try:
+        owed = [commitment_service.render_commitment_line(c) for c in
+                await commitment_service.list_commitments(status="open", owner="edward",
+                                                          limit=AGENDA_MAX_COMMITMENTS)]
+    except Exception:  # noqa: BLE001
+        owed = []
+    try:
+        projects = await _active_projects(now)
+    except Exception:  # noqa: BLE001
+        projects = []
+    return agenda_lines(events=events, commitments=owed, projects=projects)
+
+
+#: the wakes whose pack shows what's coming with what of
+# his already touches each event — his own time and the nightly.
+AHEAD_REASONS = ("free", "pursuit", "nightly")
+
+
+async def _ahead_source(now: datetime) -> List[str]:
+    from services import whats_coming
+
+    return await whats_coming.source(now)
+
+
 async def _board_source() -> str:
     from services import hub_service
     from services.expression_service import _board_summary
@@ -1482,15 +2616,6 @@ async def _notes_source() -> str:
 async def _pushes_source() -> str:
     from services.push_ledger import recent_text
     return await recent_text(hours=12, limit=20)
-
-
-async def _verdicts_source(since: Optional[datetime]) -> List[Dict[str, Any]]:
-    verdicts = await _verdicts_since(since)
-    try:
-        await _attach_wakes_to_verdicts(verdicts)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[mind] could not join verdicts to wakes: {exc}")
-    return verdicts
 
 
 async def _surfaces_source(now: datetime) -> Dict[str, str]:
@@ -1566,17 +2691,20 @@ async def collect_pack(reason: str, *, now: Optional[datetime] = None, extra: Op
     now = now or _now()
     unavailable: List[str] = []
     since = await _bounded("last wake", last_wake_at(), None, unavailable)
+    seen = await _bounded("seen mark", _seen_source(), None, unavailable)
 
-    (attention, messages, calendar, board, notes, pushes, verdicts, memories, escalations, surfaces,
+    (attention, messages, calendar, upcoming, board, notes, pushes, failed_taps, memories, escalations, surfaces,
      state_document, week, approvals, hub_presence, instructions, recent_wakes, ping_lines,
-     digest) = await asyncio.gather(
+     digest, outcome_pairs, playbook_document, skills, about_owner_document, durable_rows,
+     janitor, state_pages, about_owner_extra) = await asyncio.gather(
         _bounded("presence", _attention_source(), {}, unavailable),
-        _bounded("messages", _messages_source(), [], unavailable),
+        _bounded("messages", _messages_source(reason), [], unavailable),
         _bounded("calendar", _calendar_source(unavailable), [], unavailable),
+        _bounded("upcoming", _upcoming_source(now), [], unavailable),
         _bounded("pet board", _board_source(), "", unavailable),
         _bounded("notes", _notes_source(), "", unavailable),
         _bounded("push ledger", _pushes_source(), "", unavailable),
-        _bounded("verdicts", _verdicts_source(since), [], unavailable),
+        _bounded("failed taps", _failed_taps_source(since), [], unavailable),
         _bounded("self memories", _self_memories(now), ([], []), unavailable),
         (_bounded("escalations", _escalations(), [], unavailable) if serves_escalations(reason) else _nothing([])),
         _bounded("surfaces", _surfaces_source(now), {}, unavailable),
@@ -1589,25 +2717,125 @@ async def collect_pack(reason: str, *, now: Optional[datetime] = None, extra: Op
         _bounded("pings", _ping_lines_source(now), [], unavailable),
         (_bounded("noticing digest", _digest_source(now), [], unavailable) if reason == "nightly"
          else _nothing([])),
+        _bounded("what came of it", _outcomes_source(now), [], unavailable),
+        _bounded("playbook", load_playbook_document(), None, unavailable),
+        _bounded("skills", _skills_source(), [], unavailable),
+        # The profile and its rows serve the nightly only; every
+        # other turn reads the profile from Active State.
+        (_bounded(f"profile of {owner_name()}", load_about_owner_document(), None, unavailable) if reason == "nightly"
+         else _nothing(None)),
+        (_bounded("durable memories", _durable_rows_source(), [], unavailable) if reason == "nightly"
+         else _nothing([])),
+        (_bounded("old commitments", _janitor_source(now), [], unavailable) if reason == "nightly"
+         else _nothing([])),
+        (_bounded("pages in every turn", _state_pages_source(now), [], unavailable) if reason == "nightly"
+         else _nothing([])),
+        (_bounded("profile freshness", _about_owner_extra_source(now), {}, unavailable) if reason == "nightly"
+         else _nothing({})),
     )
+    page_reach = ((await _bounded("what chats see of your pages", _page_reach_source(), [], unavailable))
+                  if reason == "nightly" else [])
+    agenda = (await _bounded("agenda", _agenda_source(now), [], unavailable)) if reason == "free" else []
+    ahead = (await _bounded("what's coming", _ahead_source(now), [], unavailable)) if reason in AHEAD_REASONS else []
+    cards = await _bounded("question cards", _cards_source(now), None, unavailable)
+    intention_count = await _bounded("intention count", _open_intention_count(now), None, unavailable)
+    wishes: List[str] = []
+    home: List[str] = []
+    seed: Optional[str] = None
+    budget: Dict[str, Any] = {}
+    if reason in OWN_TIME_REASONS:
+        # His own time: what is his leads the pack.
+        wishes, home, seed, budget = await asyncio.gather(
+            _bounded("wishlist", _wishes_source(), [], unavailable),
+            _bounded("home", _home_source(), [], unavailable),
+            _bounded("seed", _seed_source(now), None, unavailable),
+            _bounded("budget", _budget_source(reason, now), {}, unavailable),
+        )
+    else:
+        # Most of his spend is not his own time: the pace is in
+        # every pack while the credit would run out before it renews.
+        budget = await _bounded("budget", _pace_source(), {}, unavailable)
+    # What he is working at over days. Every wake sees it: on a
+    # ``pursuit`` wake it is why he is awake, and on the others it is what he
+    # is already committed to. Bounded like any other source; its failure
+    # leaves the section out, never the wake.
+    pursuits_due, pursuits_open = await _bounded("pursuits", _pursuits_source(now), ([], []), unavailable)
+    pursuits_ended = ((await _bounded("ended pursuits", _pursuits_ended_source(now), [], unavailable))
+                      if reason == "pursuit" else [])
+    stopped_lately = await _bounded(f"what {owner_name()} stopped", _stopped_source(now), [], unavailable)
+    from services import reactions as reactions_service
+
+    reacted = await _bounded(f"{owner_name()}'s reactions", reactions_service.pack_lines(now), [], unavailable)
+    own_closed, made = ((await _bounded("own goals", _own_goals_source(now), ([], []), unavailable))
+                        if reason == "free" else ([], []))
+    failures = ((await _bounded("failures", _failures_source(now), [], unavailable))
+                if reason == "nightly" else [])
+    calls_week = ((await _bounded("calls", _calls_week_source(now), [], unavailable))
+                  if reason == "nightly" and is_sunday(now) else [])
     thoughts, actions = memories
 
     return MindPack(now=now, reason=reason, last_wake_at=since, attention=attention, messages=messages,
-                    calendar=calendar, board=board, notes=notes, pushes=pushes, verdicts=verdicts,
+                    seen_rowid=getattr(seen, "rowid", None), seen_at=getattr(seen, "at", None),
+                    calendar=calendar, board=board, notes=notes, pushes=pushes, failed_taps=failed_taps,
                     thoughts=thoughts, actions=actions, surfaces=surfaces, escalations=escalations,
                     state_document=state_document, extra=extra, week=week, unavailable=sorted(unavailable),
                     approvals=approvals or [], hub_presence=hub_presence,
                     instructions=instructions or [], recent_wakes=recent_wakes or [], ping_lines=ping_lines or [],
-                    digest=digest or [])
+                    digest=digest or [], upcoming=upcoming or [], outcomes=outcome_pairs or [], cards=cards,
+                    playbook_document=playbook_document, skills=skills or [],
+                    about_owner_document=about_owner_document, durable_rows=durable_rows or [],
+                    janitor=janitor or [], state_pages=state_pages or [], page_reach=list(page_reach or []),
+                    about_owner_updated_at=(about_owner_extra or {}).get("updated_at"),
+                    about_owner_new_rows=list((about_owner_extra or {}).get("new_rows") or []),
+                    in_flight=list((about_owner_extra or {}).get("in_flight") or []), agenda=agenda or [],
+                    ahead=ahead or [],
+                    pursuits_due=list(pursuits_due or []), pursuits_open=list(pursuits_open or []),
+                    pursuits_ended=list(pursuits_ended or []),
+                    intention_count=intention_count, wishes=wishes or [], home=home or [], seed=seed,
+                    budget=budget or {}, own_closed=list(own_closed or []), made=list(made or []),
+                    failures=list(failures or []), calls_week=list(calls_week or []),
+                    stopped_lately=list(stopped_lately or []),
+                    reactions=list(reacted or []))
+
+
+async def _count_pursuit_looks(p: MindPack) -> None:
+    """One look counted on each pursuit this wake was handed. Never raises:
+    the wake matters more than the bookkeeping."""
+    from services import pursuit_service
+
+    for pursuit in p.pursuits_due:
+        try:
+            await pursuit_service.note_check(pursuit.id, now=p.now)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[pursuit] could not count a look at {pursuit.id}: {exc}")
+
+
+async def _pursuits_ended_source(now: datetime) -> List[Any]:
+    """The owner's pursuits the sweep stopped that the owner has not heard about."""
+    from services import pursuit_service
+
+    return await pursuit_service.untold_endings(now)
+
+
+async def _pursuits_source(now: datetime):
+    """The pursuits due this wake and the rest that are open
+    (``pursuit_service.due_now``)."""
+    from services import pursuit_service
+
+    return await pursuit_service.due_now(now)
+
+
+async def _stopped_source(now: datetime) -> List[str]:
+    from services import errands
+
+    return await errands.stopped_lines(now)
 
 
 MAX_INSTRUCTIONS_IN_PACK = 20
 
-# Where a heard/owner instruction cannot have come from the owner (memory
-# audit, 2026-09-27). Wakes minted them from their own packs (profile mind,
-# in edward-mind) and about a quarter of the rows that qualified came from
-# scheduled-event turns — a blanket "never contact anyone" rule among them.
-# Rows stored before those turns were fixed may still be in the store; this
+# Where a heard/owner instruction cannot have come from the owner.
+# A wake can mint one from its own pack, and a fired event from its own
+# reminder text; this
 # keeps the ones whose thread or provenance says so from speaking as the
 # owner. A row whose thread is missing — none recorded, or the owner deleted
 # it — is theirs only when its own provenance vouches: a pin
@@ -1616,20 +2844,18 @@ MAX_INSTRUCTIONS_IN_PACK = 20
 # blanket rule (no provenance, knowledge tier, thousands of retrievals, its
 # conversation deleted) outranked every mention.
 EDWARD_OWN_THREAD_IDS = frozenset({MIND_CONVERSATION_ID, "edward-surfaces", SPEAK_CONVERSATION_ID,
-                                   NIGHTLY_CONVERSATION_ID, FREE_CONVERSATION_ID, *RETIRED_THREAD_IDS})
-NOT_OWNERS_CONVERSATION_SOURCES = frozenset({"edward_thought", "scheduled_event", "heartbeat",
-                                           "orchestrator_worker"})
+                                   NIGHTLY_CONVERSATION_ID, FREE_CONVERSATION_ID,
+                                   PURSUIT_CONVERSATION_ID, CHIME_CONVERSATION_ID, *RETIRED_THREAD_IDS})
+NOT_OWNERS_CONVERSATION_SOURCES = frozenset({"edward_thought", "scheduled_event", "heartbeat"})
 NOT_OWNERS_PROFILES = frozenset({"mind", "pulse", "scheduled_event"})
 # Threads of Edward's in which every human message is the owner's: a
 # thought-journal entry opens with Edward's narrative as an assistant
-# message, so a chat turn's extraction there reads only the owner (2026-09-27:
-# the owner's reply inside an entry never reached this section, and the
-# demotion script would have made it a thought). Not a reminder thread (its triggers
+# message, so a chat turn's extraction there reads only the owner. Not a reminder thread (its triggers
 # are human messages in the extraction window — where the blanket "never
 # contact anyone" rules came from), a heartbeat thread (other people's
 # texts), a worker (its task) or Edward's own named threads (the packs).
 OWNER_SPEAKS_THREAD_SOURCES = frozenset({"edward_thought"})
-# The writes a turn stamps on its own rows. Until 2026-09-27 the PWA's chat
+# The writes a turn stamps on its own rows. The PWA's chat once
 # stream ran each step of a turn in a fresh context
 # (``routers/chat._yield_with_heartbeats``), so its post-turn extraction, and a
 # ``remember`` after the first step, recorded the thread and no turn; rows
@@ -1671,7 +2897,7 @@ def is_owners_instruction(row: Dict[str, Any], conversation_sources: Dict[str, O
     ref = parse_source_ref(row.get("source_ref"))
     thread = row.get("source_conversation_id")
     # The ref tells where the row came from only when it names the row's own
-    # thread: a row stored before provenance (2026-09-24) took the ref of
+    # thread: a row stored before provenance took the ref of
     # whatever reinforced it first — an instruction from the owner's chat
     # could carry a wake's ``mind`` ref. Then the thread decides.
     own_ref = not thread or not ref.get("conversation_id") or ref.get("conversation_id") == thread
@@ -1711,7 +2937,7 @@ def instruction_lines(memories: List[Dict[str, Any]], standdowns: List[Dict[str,
                       names: Optional[Dict[str, str]] = None) -> List[str]:
     """The owner's standing instructions (``instruction`` memories) and every live
     stand-down, one line each; past ``MAX_INSTRUCTIONS_IN_PACK`` it says how
-    many older ones it left out (2026-09-27: 15 were dropped silently). Pure."""
+    many older ones it left out (15 were dropped silently). Pure."""
     names = names or {}
     lines: List[str] = []
     for m in memories[:MAX_INSTRUCTIONS_IN_PACK]:
@@ -1747,9 +2973,8 @@ async def _instructions_source(now: datetime) -> List[str]:
         candidates = (await s.execute(
             select(MemoryModel).where(
                 MemoryModel.memory_type == "instruction",
-                # Only what the owner said (2026-09-25): 41 of the 95 live
-                # rows were inferred from other people's messages (``read``)
-                # and one was Edward's own decision — none of them the
+                # Only what the owner said: a row inferred from other people's
+                # messages (``read``) or Edward's own decision is not the
                 # owner's to outrank a mention.
                 MemoryModel.origin == "heard", MemoryModel.about == "owner",
                 or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > naive_now),
@@ -1813,6 +3038,8 @@ _OWN_THREADS: Dict[str, str] = {
     SPEAK_CONVERSATION_ID: SPEAK_CONVERSATION_TITLE,
     NIGHTLY_CONVERSATION_ID: NIGHTLY_CONVERSATION_TITLE,
     FREE_CONVERSATION_ID: FREE_CONVERSATION_TITLE,
+    PURSUIT_CONVERSATION_ID: PURSUIT_CONVERSATION_TITLE,
+    CHIME_CONVERSATION_ID: "Edward · chiming in",
 }
 
 
@@ -1835,8 +3062,8 @@ async def _record_now(*, source: str, outcome: str, note: str, tools: List[Dict[
 
 def wake_ledger_detail(tools: List[Dict[str, Any]], detail: Optional[Dict[str, Any]] = None,
                        limit: Optional[int] = None) -> Dict[str, Any]:
-    """A wake row's detail that fits the ledger's cap as JSON that parses
-    (2026-09-27 review). ``bounded_detail`` cuts the JSON text at 600
+    """A wake row's detail that fits the ledger's cap as JSON that parses.
+    ``bounded_detail`` cuts the JSON text at 600
     characters, and ``tools`` is one name per call: a reflection of ~28
     calls — inside its default 30 rounds — lost ``decay.stamp``, the value
     ``run_memory_decay.py --revert-stamp`` needs to undo a wrong weekly
@@ -1881,9 +3108,29 @@ def _new_turn(prior: Any) -> Any:
     return turn if turn is not None and turn is not prior else None
 
 
+def _tools_of(turn: Any) -> List[Dict[str, Any]]:
+    return list(getattr(turn, "tools", None) or [])
+
+
+async def _keep_record(ledger_id: Optional[int], turn: Any, *, closing: str, p: Optional[MindPack],
+                       message: Optional[str]) -> None:
+    """What the wake thought, kept for its record in the flow,
+    acted or not. Bounded; never raises and never fails the wake."""
+    try:
+        from services import flow_service
+
+        woke_for = thought_journal.woke_for_line(p) if p is not None else thought_journal.woke_for_message(message)
+        await asyncio.wait_for(
+            flow_service.keep_wake(ledger_id=ledger_id, turn=turn, woke_for=woke_for, closing=closing,
+                                   names=thought_journal.chat_names(p)),
+            timeout=thought_journal.JOURNAL_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] could not keep the wake's record: {type(exc).__name__}: {exc}")
+
+
 async def _journal(*, reason: str, turn: Any, turn_source: str, closing: str, p: Optional[MindPack],
                    message: Optional[str], conversation_id: str, ledger_id: Optional[int]) -> Optional[str]:
-    """The thought journal (2026-09-25): a wake that chose to act — sent,
+    """The thought journal: a wake that chose to act — sent,
     pushed, left a note, scheduled, committed — becomes one short
     ``edward_thought`` conversation built from the turn's record and his
     closing sentences, linked from its ledger row. Bounded by
@@ -1998,15 +3245,17 @@ def cancelled_note(stage: str) -> str:
 
 async def _settle_cancelled(reason: str, stage: str, *, record: bool, served: Sequence[str] = (),
                             journal: Optional[Dict[str, Any]] = None) -> None:
-    """The books of a wake cancelled from outside (2026-09-25). The
+    """The books of a wake cancelled from outside. The
     scheduler bounds a fired wake with ``wait_for`` and the wake may spend
     that bound waiting for the thread behind a long reflection;
     ``CancelledError`` is not an ``Exception``, so such a wake left no row
     and counted no attempt. Here: an attempt on each escalation its turn was
     ``served`` (none when no turn ran — it was shown nothing), one failed
-    row, and the journal entry when a turn ran. Bounded; never raises —
+    row — with what the turn had used by then and its id, when one ran
+    — and that turn's journal entry. Bounded; never raises —
     the caller re-raises the cancellation."""
     why = cancelled_note(stage)
+    turn = (journal or {}).get("turn")
     print(f"[mind] wake cancelled ({reason}): {why}")
     detail: Dict[str, Any] = {"error_class": "Cancelled", "stage": stage}
 
@@ -2014,7 +3263,8 @@ async def _settle_cancelled(reason: str, stage: str, *, record: bool, served: Se
         note = await _count_failed_attempt(list(served), why, detail) if served else why
         if not record:
             return None
-        return await _record_now(source=reason, outcome="failed", note=note, tools=[], detail=detail)
+        return await _record_now(source=reason, outcome="failed", note=note, tools=_tools_of(turn),
+                                 turn_id=getattr(turn, "id", None), detail=detail)
 
     try:
         ledger_id = await asyncio.wait_for(_books(), timeout=CANCEL_SETTLE_SECONDS)
@@ -2027,11 +3277,10 @@ async def _settle_cancelled(reason: str, stage: str, *, record: bool, served: Se
         print(f"[mind] could not settle the cancelled {reason} wake: {exc}")
 
 
-# ---- retry (2026-09-25) ---------------------------------------------------------------
+# ---- retry ---------------------------------------------------------------
 #
-# A one-hour server-side Codex outage (401 "Incorrect API key", 503s before
-# it) lost the evening wake outright: a failed wake was never asked for
-# again. Now a wake that failed for a transient reason is re-requested after
+# A one-hour outage of the model's API lost the evening wake outright: a
+# failed wake was never asked for again. Now a wake that failed for a transient reason is re-requested after
 # 10, 20 and 40 minutes (``retry_delay``), keeping its profile and its
 # purpose label. A failure that would fail the same way again (a bug, a bad
 # request, a rate limit the gate owns) and the wake's own deadline (the turn
@@ -2040,27 +3289,29 @@ async def _settle_cancelled(reason: str, stage: str, *, record: bool, served: Se
 # an escalation after its third failed wake, and a retry with nothing left
 # waiting is skipped.
 
+# A pursuit is not retried: the sweep asks again at its cadence, and the
+# look has already been counted, so a failed check is a look spent rather
+# than a loop.
 RETRY_REASONS = ("self", "mention", "nightly")
 MAX_WAKE_RETRIES = 3
 RETRY_BASE_DELAY_SECONDS = 600
+# The first retry of a wake whose pack never came: no turn ran, a
+# busy Mac clears sooner than a provider outage, and somebody may be waiting on
+# the call or the session that wake was about (``loop_close`` leaves it to this).
+PACK_RETRY_DELAY_SECONDS = 60
 RETRY_MARK = "(Retry "
 _MODEL_NEVER_ANSWERED = "I stopped before finishing: the model did not answer within"
 _HTTP_5XX_RE = re.compile(r"\bHTTP 5\d\d\b")
-_AUTH_STILL_REJECTED = ("HTTP 401", "token expired and refresh failed")
-_AUTH_REFRESH_COULD_NOT_RUN = "refresh failed"
 
 
 def is_transient_error(exc: BaseException) -> bool:
     """Would the same wake likely succeed in a few minutes? Pure.
 
-    Yes: a Codex stream error it marks retryable (server errors, a
-    truncated stream), an ``LLMProviderError`` it marks retryable (Claude:
-    overloaded, 5xx, 429, a dropped connection), a 5xx, a 401 still
-    rejected after the refresh (the
-    2026-09-25 outage answered "Incorrect API key" for an hour), a
-    connection error, an LLM call past its deadline. No: everything else —
-    a rate limit or the weekly cap (the gate owns those), a bad request, a
-    bug, and the wake's own deadline (the turn may already have acted)."""
+    Yes: an ``LLMProviderError`` it marks retryable (overloaded, 5xx, 429, a
+    dropped connection), a 5xx, a connection error, an LLM call past its
+    deadline. No: everything else — the credit being out (the gate owns
+    that), a bad request, a bug, and the wake's own deadline (the turn may
+    already have acted)."""
     try:
         from services.graph.tool_deadlines import LLMCallTimeout
         if isinstance(exc, LLMCallTimeout):
@@ -2068,7 +3319,7 @@ def is_transient_error(exc: BaseException) -> bool:
     except Exception:  # noqa: BLE001
         pass
     try:
-        # The provider-neutral error (ChatClaude, 2026-10-10) says itself:
+        # ``ChatClaude``'s error says itself:
         # overloaded, 5xx, 429 and connection faults yes; a 400 or a 401 no.
         from services.llm_errors import LLMProviderError
         if isinstance(exc, LLMProviderError):
@@ -2078,19 +3329,6 @@ def is_transient_error(exc: BaseException) -> bool:
     if isinstance(exc, asyncio.TimeoutError):
         return False
     try:
-        from services.codex_chat_model import CodexAuthError, CodexStreamError
-        if isinstance(exc, CodexStreamError):
-            return bool(exc.retryable)
-        if isinstance(exc, CodexAuthError) and not exc.transient and _AUTH_REFRESH_COULD_NOT_RUN not in str(exc):
-            # A fresh token that was rejected too ("Run `codex login`") fails
-            # the same way every time; each retry would cost a token POST and
-            # a Codex request (review 2026-09-26). The service-side "Incorrect
-            # API key" fault is marked transient; a refresh that could not run
-            # at all (a network fault mid-outage) still falls through.
-            return False
-    except Exception:  # noqa: BLE001
-        pass
-    try:
         import httpx
         if isinstance(exc, httpx.TransportError):
             return True
@@ -2099,9 +3337,7 @@ def is_transient_error(exc: BaseException) -> bool:
     if isinstance(exc, ConnectionError):
         return True
     text = str(exc)
-    if _HTTP_5XX_RE.search(text):
-        return True
-    return any(marker in text for marker in _AUTH_STILL_REJECTED)
+    return bool(_HTTP_5XX_RE.search(text))
 
 
 def retry_delay(attempt: int) -> float:
@@ -2111,21 +3347,29 @@ def retry_delay(attempt: int) -> float:
 
 def should_retry_wake(reason: str, out: Dict[str, Any], attempt: int) -> bool:
     """Retry this wake? A reason on the list, fewer than ``MAX_WAKE_RETRIES``
-    retries so far, and either a transient failure whose turn neither
-    reached anyone nor committed to anything, or a turn whose model never
-    answered and that did nothing. Pure."""
+    retries so far, a transient failure or a turn whose model never
+    answered, and a turn that neither reached anyone nor committed to
+    anything. Pure."""
     if reason not in RETRY_REASONS or int(attempt or 0) >= MAX_WAKE_RETRIES:
         return False
     if out.get("skipped"):
         return False
-    if not out.get("ok"):
+    if out.get("reached") or out.get("committed"):
         # It acted, then it died: never twice. A send cannot be taken back,
         # and a retry told "Reply to the mention … Do one of these now" could
-        # text the same group again, reworded (review 2026-09-26). A wake
-        # that only wrote memory still retries.
-        return bool(out.get("transient")) and not out.get("reached") and not out.get("committed")
-    return (out.get("outcome") == "left_alone"
-            and str(out.get("note") or "").startswith(_MODEL_NEVER_ANSWERED))
+        # text the same group again, reworded. A wake
+        # that only wrote memory still retries, however its model was lost.
+        return False
+    if not out.get("ok"):
+        return bool(out.get("transient"))
+    return str(out.get("note") or "").startswith(_MODEL_NEVER_ANSWERED)
+
+
+def _what_stands(actions: Any, turn_source: str) -> Dict[str, bool]:
+    """What a retry must not do twice (``should_retry_wake``): did the turn
+    reach somebody, or commit to something? Pure."""
+    return {"reached": thought_journal.reached_someone(actions),
+            "committed": thought_journal.should_journal(actions, turn_source)}
 
 
 def retry_extra(extra: Optional[str], attempt: int, why: str) -> str:
@@ -2137,11 +3381,11 @@ def retry_extra(extra: Optional[str], attempt: int, why: str) -> str:
     return f"{base}\n{note}" if base else note
 
 
-# Wakes that serve no escalation and answer no verdict: they do not move
-# "since your last wake", so the owner's verdicts, decided approvals and the
-# new-message count still reach the next wake that can act on them (review
-# 2026-09-26). ``speak`` sees one noticing, not the pack. The retired
-# surplus reasons stay listed: their ledger rows are still read.
+# Wakes that serve no escalation: they do not move "since your last wake",
+# so decided approvals and the new-message count still reach the next wake
+# that can act on them. ``speak`` sees one noticing, not
+# the pack. The retired surplus reasons stay listed: their ledger rows are
+# still read.
 ATTENTION_BLIND_REASONS = ("speak", "free", "reflect_lite", "prep", "research")
 # A mention whose own escalation is gone hands what else waits to a plain
 # messages wake after this long (the heartbeat's coalescing delay).
@@ -2190,8 +3434,7 @@ def _wake_purpose(reason: str, turn_source: str):
     return purpose_scope("pulse" if turn_source == "pulse" else f"mind:{reason}")
 
 
-# Background work a wake starts and does not wait for (the nightly's
-# contradiction triage, the inbound shim): kept referenced until done.
+# Background work a wake starts and does not wait for (the inbound shim): kept referenced until done.
 _BACKGROUND: Set["asyncio.Task"] = set()
 
 
@@ -2208,7 +3451,7 @@ def _spawn(coro: Any) -> bool:
     return True
 
 
-# ---- follow-through (2026-10-11) ------------------------------------------------------
+# ---- follow-through ------------------------------------------------------
 #
 # A two-way relay is the act people liked best: asked in a group, Edward
 # said he would look, and came back to the group. A promise
@@ -2386,12 +3629,12 @@ async def follow_through_context(ft: FollowThrough, now: datetime) -> Dict[str, 
     return ctx
 
 
-# ---- the nightly (2026-10-11) ---------------------------------------------------------
+# ---- the nightly ---------------------------------------------------------
 #
 # 03:00 in the owner's zone. A code pre-check first: nothing happened since the
 # last nightly → one ledger row and no model call (Sunday's decay still
-# runs). Otherwise a silent turn in ``edward-nightly``, then Sunday's decay
-# and contradiction triage by note. The pulse for the morning scene is the
+# runs). Otherwise a silent turn in ``edward-nightly``, then sleep: Sunday's
+# decay, the near-duplicate fold, the synthesis and housekeeping. The pulse for the morning scene is the
 # scheduler's nightly tick's, once, after this wake returns (one pulse, not
 # two).
 
@@ -2415,10 +3658,23 @@ async def _last_nightly_at() -> Optional[datetime]:
     return row
 
 
+async def _nightly_ran_since(asked: datetime) -> bool:
+    """Has a nightly finished since ``asked``? A retry looks before it runs,
+    so a night run by hand (or by its event, fired again after an outage)
+    while the retry waited is not run twice. A ledger that cannot be read
+    says no: a second look costs less than a lost night."""
+    try:
+        last = _aware(await _last_nightly_at())
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] nightly retry: could not read the last nightly ({exc})")
+        return False
+    return last is not None and last > asked
+
+
 async def nightly_has_material(now: Optional[datetime] = None) -> bool:
     """Did anything happen since the last nightly (else the last 24 h)? A
-    noticing, a ping, a verdict, an intention whose horizon lapsed, a turn
-    in which the owner spoke, or a new thing the owner said (a heard/owner memory).
+    noticing, a ping, an intention whose horizon lapsed, a turn in which the owner
+    spoke, or a new thing the owner said (a heard/owner memory).
     Code only. A check that cannot run says yes — a skipped nightly must be
     one that had nothing, not one that could not look."""
     from sqlalchemy import text as sql
@@ -2437,9 +3693,6 @@ async def nightly_has_material(now: Optional[datetime] = None) -> bool:
         since = await _last_nightly_at() or (naive_now - timedelta(hours=NIGHTLY_LOOKBACK_HOURS))
         params = {"since": since, "now": naive_now}
         checks = [
-            ("SELECT 1 FROM user_signals WHERE kind IN ('mind_verdict', 'feedback') AND created_at > :since LIMIT 1",
-             None),
-            ("SELECT 1 FROM heartbeat_feedback WHERE created_at > :since LIMIT 1", None),
             ("SELECT 1 FROM memories WHERE memory_type = 'intention' AND valid_until > :since "
              "AND valid_until <= :now LIMIT 1", None),
             ("SELECT 1 FROM memories WHERE origin = 'heard' AND about = 'owner' AND created_at > :since LIMIT 1",
@@ -2466,43 +3719,107 @@ async def _sunday_decay() -> Dict[str, Any]:
     thoughts that did not become intentions or get reinforced
     age out; a held intention is skipped. The stamp is the one
     ``valid_until`` every row it retired carries — a wrong forget is undone
-    by it (``run_memory_decay.py --revert-stamp``)."""
+    by it (``run_memory_decay.py --revert-stamp``).
+
+    ``EDWARD_MEMORY_DECAY=hold`` only previews: the first run
+    of the one-rule horizon would have lapsed many live rows, durable facts about
+    the owner among them, before any durable profile of him existed."""
+    held = (os.getenv("EDWARD_MEMORY_DECAY") or "on").strip().lower() == "hold"
     try:
-        decay = await decay_stale_memories(dry_run=False)
+        decay = await decay_stale_memories(dry_run=held)
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] decay pass failed: {exc}")
         return {}
-    out = {"candidates": decay.get("candidates", 0), "retired": decay.get("retired", 0), "stamp": decay.get("stamp")}
+    out = {"candidates": decay.get("candidates", 0), "retired": 0 if held else decay.get("retired", 0),
+           "stamp": None if held else decay.get("stamp")}
+    if held:
+        out["held"] = True
     print(f"[mind] decay pass: {out}")
     return {"decay": out}
 
 
-async def _nightly_triage() -> None:
-    """Contradiction triage after the nightly: by note, one question to the owner
-    at most (its old caller was the surplus queue). Bounded; never raises."""
+async def _sleep_tidy() -> Dict[str, Any]:
+    """Sleep reads the day's memories again (``services.memory_tidy``): the rows nobody has read twice, a subject at a time beside
+    what he already holds, are kept, reworded, merged or retired by the
+    model, any row. It took the place of the
+    near-duplicate fold, which compared at 0.92 and found nothing. A pass
+    that runs out of time keeps the subjects it finished; the rest wait for
+    tomorrow. The stamp undoes it (``run_memory_decay.py --revert-stamp``)."""
     try:
-        from services import contradiction_triage_service
+        from services import memory_tidy
 
-        await asyncio.wait_for(
-            contradiction_triage_service.triage_unresolved(
-                limit=NIGHTLY_TRIAGE_LIMIT, priority="background", purpose="mind:nightly", ask_via="note",
-                max_asks=1),
-            timeout=NIGHTLY_TRIAGE_TIMEOUT_SECONDS)
+        out = await asyncio.wait_for(memory_tidy.tidy(now=_now()), timeout=NIGHTLY_TIDY_TIMEOUT_SECONDS)
+        return {"tidy": out} if out else {}
+    except Exception as exc:  # noqa: BLE001 — never fatal to the nightly
+        print(f"[mind] the night's tidy failed: {type(exc).__name__}: {exc}")
+        return {}
+
+
+async def _sleep_upkeep() -> None:
+    """Housekeeping the consolidation loop used to do: drop day-old recall
+    enrichments and expire stale open loops. Code only; never raises."""
+    try:
+        from datetime import datetime as _dt
+
+        from sqlalchemy import delete
+
+        from services.database import MemoryEnrichmentModel, async_session
+
+        async with async_session() as s:
+            await s.execute(delete(MemoryEnrichmentModel).where(
+                MemoryEnrichmentModel.created_at < _dt.utcnow() - timedelta(hours=24)))
+            await s.commit()
     except Exception as exc:  # noqa: BLE001
-        print(f"[mind] nightly contradiction triage failed: {type(exc).__name__}: {exc}")
+        print(f"[mind] enrichment cleanup failed: {exc}")
+    try:
+        from services.open_loop_service import expire_old_loops
+
+        await expire_old_loops(days=30)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] open loop cleanup failed: {exc}")
+    try:
+        # One person, one row: a loop watching "Nick" must
+        # reach every handle of his.
+        from services.entity_service import merge_duplicate_people
+
+        await merge_duplicate_people()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[mind] person merge failed: {exc}")
 
 
-async def _after_nightly(*, sunday: bool) -> Dict[str, Any]:
-    """After a nightly turn: Sunday's decay (its stamp goes on the row) and
-    contradiction triage in the background. No pulse here: the scheduler's
-    nightly tick asks for the morning scene once the wake returns
-    (``scheduler_service.NIGHTLY_PULSE_EXTRA``)."""
+async def _about_owner_refresh(started: Optional[datetime]) -> Dict[str, Any]:
+    """Sleep's backstop for "Edward: about the owner": when the
+    nightly turn left the page alone and something is new, the background
+    model rewrites it (``about_owner.refresh_profile``). Bounded; never
+    raises. ``EDWARD_ABOUT_OWNER_REFRESH=off`` is the kill switch."""
+    if (os.getenv("EDWARD_ABOUT_OWNER_REFRESH", "on") or "on").strip().lower() == "off":
+        return {}
+    try:
+        from services import about_owner
+
+        out = await asyncio.wait_for(about_owner.refresh_profile(started=started),
+                                     timeout=ABOUT_OWNER_REFRESH_TIMEOUT_SECONDS)
+        return {"about_owner": out} if out else {}
+    except Exception as exc:  # noqa: BLE001 — never fatal to the nightly
+        print(f"[mind] about-{owner_name()} refresh failed: {type(exc).__name__}: {exc}")
+        return {}
+
+
+async def _after_nightly(*, sunday: bool, started: Optional[datetime] = None) -> Dict[str, Any]:
+    """After a nightly turn — sleep, the only consolidator: Sunday's decay
+    (its stamp goes on the row), the day's memories read again (its stamp too),
+    the profile of the owner when the turn left it stale
+    (; ``started`` is when the turn's pack was read) and housekeeping.
+    No pulse here: the scheduler's nightly tick asks for the morning scene
+    once the wake returns (``scheduler_service.NIGHTLY_PULSE_EXTRA``)."""
     detail = await _sunday_decay() if sunday else {}
-    _spawn(_nightly_triage())
+    detail.update(await _sleep_tidy())
+    detail.update(await _about_owner_refresh(started))
+    await _sleep_upkeep()
     return detail
 
 
-# ---- the messages shim: inbound is noticed, never woken for (2026-10-11) --------------
+# ---- the messages shim: inbound is noticed, never woken for --------------
 
 # How far back the fallback looks for inbound nobody stored (as ``_escalations``).
 STORED_WINDOW_HOURS = 24
@@ -2524,7 +3841,7 @@ def storable_inbound(ev: Any) -> bool:
     ping (``triage_status`` ping or ``raw_data.ping``), never the owner
     asking Edward (``owner_direct``) and never an ``@edward`` — someone is
     waiting on those, and with the ping runner off a mention wake answers them. Only
-    an iMessage can be one (2026-10-11): an ``@edward`` email gets no mention
+    an iMessage can be one: an ``@edward`` email gets no mention
     wake, so it is stored like the rest (no source reads as iMessage). Pure."""
     if getattr(ev, "triage_status", None) == "ping":
         return False
@@ -2604,6 +3921,9 @@ def _maybe_retry(reason: str, out: Dict[str, Any], *, attempt: int, extra: Optio
     from services.call_purpose import current_purpose
 
     nxt = int(attempt or 0) + 1
+    delay = retry_delay(attempt)
+    if nxt == 1 and out.get("error_class") == "PackTimeout":
+        delay = min(delay, PACK_RETRY_DELAY_SECONDS)
     why = str(out.get("note") or out.get("error_class") or "unknown")
     carried = dict(profile)
     if message is not None:
@@ -2611,14 +3931,15 @@ def _maybe_retry(reason: str, out: Dict[str, Any], *, attempt: int, extra: Optio
     kw: Dict[str, Any] = {}
     if mention_ids is not None:
         kw["mention_ids"] = list(mention_ids)
-    scheduled = request_wake(reason, delay_s=retry_delay(attempt), extra=retry_extra(extra, nxt, why),
+    scheduled = request_wake(reason, delay_s=delay, extra=retry_extra(extra, nxt, why),
                              required_tools=required_tools, attempt=nxt, profile=carried,
                              purpose=current_purpose(), **kw)
     if scheduled is False:
         print(f"[mind] the {reason} wake failed ({_one_line(why, 120)}); a retry of it is already pending")
     else:
+        out["retrying"] = True  # what ``loop_close`` leaves to the retry
         print(f"[mind] the {reason} wake failed ({_one_line(why, 120)}); retry {nxt} of {MAX_WAKE_RETRIES} "
-              f"in {retry_delay(attempt):.0f}s")
+              f"in {delay:.0f}s")
 
 
 def thread_for(reason: str, conversation_id: str) -> str:
@@ -2631,29 +3952,30 @@ def thread_for(reason: str, conversation_id: str) -> str:
             return SPEAK_CONVERSATION_ID
         if reason == "free":
             return FREE_CONVERSATION_ID
+        if reason == "pursuit":
+            return PURSUIT_CONVERSATION_ID
     return conversation_id
 
 
 async def wake(reason: str, *, extra: Optional[str] = None, required_tools: Optional[List[str]] = None,
                pack: Optional[MindPack] = None, message: Optional[str] = None,
-               conversation_id: str = MIND_CONVERSATION_ID, tools: Optional[Sequence[str]] = None,
+               conversation_id: str = MIND_CONVERSATION_ID,
                system_prompt: Optional[str] = None, turn_source: str = "mind", skip_extraction: bool = False,
                max_history_chars: Optional[int] = None, record: bool = True,
                memory_query: Optional[str] = None, attempt: int = 0,
                mention_ids: Optional[Sequence[str]] = None, policy: Any = None,
-               event_meta: Optional[Dict[str, Any]] = None, timeout_s: Optional[float] = None) -> Dict[str, Any]:
+               event_meta: Optional[Dict[str, Any]] = None, timeout_s: Optional[float] = None,
+               own_errand: bool = False) -> Dict[str, Any]:
     """One wake (``_wake_once``) under its purpose label, shown as running
     in ``wake_state`` while it lasts (``GET /api/mind/now``), and a retry
     asked for when it failed transiently (``should_retry_wake``).
     ``attempt`` is how many retries came before this one; ``mention_ids``
-    are the heartbeat events a mention wake was asked for (2026-09-26).
+    are the heartbeat events a mention wake was asked for.
 
-    2026-10-11: ``policy`` (the toolset's ``TurnPolicy``; else one is derived
+    ``policy`` (the toolset's ``TurnPolicy``; else one is derived
     from the reason), ``event_meta`` (the scheduled event's metadata — a
     ``self`` wake keeps a promise made in a ping in that chat) and
-    ``timeout_s`` (else ``wake_timeout_for``). ``tools`` is the legacy
-    ``allowed_tools`` list (``EDWARD_TOOLSET=legacy`` only); without it the
-    policy picks one. ``wake("messages")`` is the inbound shim."""
+    ``timeout_s`` (else ``wake_timeout_for``). ``wake("messages")`` is the inbound shim."""
     from services import wake_state
 
     if reason == "messages":
@@ -2684,26 +4006,53 @@ async def wake(reason: str, *, extra: Optional[str] = None, required_tools: Opti
                     await _record_now(source=reason, outcome="skipped", note=note, tools=[],
                                       detail={"rearmed": event_id})
                 return {"ok": True, "skipped": True, "rearmed": event_id, "note": note}
+    own_pack = message is None and pack is None and record
     token = wake_state.begin(reason, conversation_id)
+    from services import call_service
     try:
-        with _wake_purpose(reason, turn_source):
+        # A call this wake places for whoever asked (a retry after a dropped
+        # transfer) answers them too (``loop_close``).
+        with _wake_purpose(reason, turn_source), call_service.asker_scope(event_meta if reason == "self" else None):
             out = await _wake_once(reason, extra=extra, required_tools=required_tools, pack=pack, message=message,
-                                   conversation_id=conversation_id, tools=tools, system_prompt=system_prompt,
+                                   conversation_id=conversation_id, system_prompt=system_prompt,
                                    turn_source=turn_source, skip_extraction=skip_extraction,
                                    max_history_chars=max_history_chars, record=record, memory_query=memory_query,
                                    mention_ids=mention_ids, policy=policy, follow_through=follow_through,
-                                   timeout_s=timeout_s)
+                                   event_meta=event_meta, timeout_s=timeout_s,
+                                   triage=own_pack and triages_free_wake(reason, extra, attempt),
+                                   own_errand=own_errand)
     finally:
         wake_state.end(token)
     try:
         _maybe_retry(reason, out, attempt=attempt, extra=extra, message=message, required_tools=required_tools,
-                     profile=dict(conversation_id=conversation_id, tools=tuple(tools) if tools is not None else None,
+                     profile=dict(conversation_id=conversation_id,
                                   system_prompt=system_prompt, turn_source=turn_source,
                                   skip_extraction=skip_extraction, max_history_chars=max_history_chars,
                                   record=record, policy=policy, event_meta=event_meta, timeout_s=timeout_s),
                      mention_ids=mention_ids)
     except Exception as exc:  # noqa: BLE001 — a retry that cannot be asked for never fails the wake
         print(f"[mind] could not ask for a retry of the {reason} wake: {exc}")
+    if reason == "self" and isinstance(event_meta, dict) and event_meta.get("call_id") and isinstance(out, dict):
+        # the wake that read a call's transcript, linked both ways
+        # (thought → call → transcript).
+        try:
+            from services import call_service
+
+            await call_service.note_followup(str(event_meta["call_id"]), out.get("thought_id"),
+                                             ledger_id=out.get("ledger_id"))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[mind] could not link the call follow-up: {exc}")
+    if reason == "self" and isinstance(event_meta, dict) and isinstance(out, dict):
+        # Closing the loop: a result somebody waits on in a
+        # thread — told there, asked once more, or one plain line by code.
+        try:
+            from services import loop_close
+
+            verdict = await loop_close.after_wake(event_meta, out)
+            if verdict not in ("none", "reported"):
+                print(f"[mind] loop close: {verdict}")
+        except Exception as exc:  # noqa: BLE001
+            print(f"[mind] could not close the loop: {exc}")
     return out
 
 
@@ -2723,12 +4072,6 @@ def _mention_reply_to(p: Optional[MindPack], mention_ids: Optional[Sequence[str]
     return tuple(out)
 
 
-def _policy_reach(policy: Any) -> Dict[str, Any]:
-    """The reach a caller's policy grants, for the legacy tool list."""
-    return {"may_reach_people": bool(getattr(policy, "may_reach_people", False)),
-            "may_push": bool(getattr(policy, "may_push", False))}
-
-
 async def _skip_nightly(record: bool) -> Dict[str, Any]:
     """Nothing happened since the last nightly: one row, no model call;
     Sunday's decay still runs."""
@@ -2740,28 +4083,41 @@ async def _skip_nightly(record: bool) -> Dict[str, Any]:
     return {"ok": True, "skipped": True, "outcome": "left_alone", "note": NIGHTLY_NOTHING_NOTE}
 
 
+async def _skip_for_quota(reason: str, record: bool, sunday: bool) -> Dict[str, Any]:
+    if record:
+        from services import llm_spend
+
+        detail = await _sunday_decay() if sunday else {}
+        await _record_now(source=reason, outcome="skipped", note=llm_spend.quota_skip_note(), tools=[],
+                          **({"detail": detail} if detail else {}))
+    return {"ok": True, "skipped": True, "note": "quota exhausted"}
+
+
 async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools: Optional[List[str]] = None,
                      pack: Optional[MindPack] = None, message: Optional[str] = None,
-                     conversation_id: str = MIND_CONVERSATION_ID, tools: Optional[Sequence[str]] = None,
+                     conversation_id: str = MIND_CONVERSATION_ID,
                      system_prompt: Optional[str] = None, turn_source: str = "mind", skip_extraction: bool = False,
                      max_history_chars: Optional[int] = None, record: bool = True,
                      memory_query: Optional[str] = None,
                      mention_ids: Optional[Sequence[str]] = None, policy: Any = None,
-                     follow_through: Optional[FollowThrough] = None,
-                     timeout_s: Optional[float] = None) -> Dict[str, Any]:
+                     follow_through: Optional[FollowThrough] = None, event_meta: Optional[Dict[str, Any]] = None,
+                     timeout_s: Optional[float] = None, triage: bool = False,
+                     own_errand: bool = False) -> Dict[str, Any]:
     """One wake. Serialised per thread, bounded, recorded. Never raises —
-    except a cancellation, which it records and passes on (2026-09-25).
+    except a cancellation, which it records and passes on.
 
     The defaults are the mind: its pack, its thread, its ledger row. A
     caller may bring its own ``message`` (then no pack is collected, and the
     nightly's pre-check and after-steps do not run), thread, tool list,
     policy and system prompt — the surfaces pulse and the speaker do, with
     ``record=False`` for the pulse, which keeps its own ledger rows.
+    ``own_errand``: its ``message`` stands for this reason's own pack (the
+    judgement check), so ``is_legwork`` decides as it does for a real one.
 
-    Since 2026-09-24: the pack is collected first, outside the lock and on
+    The pack is collected first, outside the lock and on
     its own deadline; turns in one thread run one at a time; a failed wake
     counts an attempt on the escalations it was served; retrieval embeds a
-    digest of the pack. Since 2026-10-11 the turn runs under a policy and
+    digest of the pack. The turn runs under a policy and
     the nightly skips an empty day in code.
     """
     max_history_chars = history_chars_for(reason, max_history_chars)
@@ -2769,18 +4125,14 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
     own_pack = message is None and pack is None
     nightly = reason == "nightly" and own_pack and record
     sunday = nightly and is_sunday(_now())
+    can_be_legwork = (message is None or own_errand) and turn_source == "mind" and follow_through is None and not required_tools
+    legwork = own_errand and can_be_legwork and is_legwork(reason, event_meta, None)
     try:
         if nightly and not await nightly_has_material(_now()):
             return await _skip_nightly(record)
-        if quota_state() == "exhausted":
-            if record:
-                from services import llm_spend
-
-                note = llm_spend.QUOTA_SKIP_NOTE if llm_spend.is_anthropic() else "Codex quota exhausted"
-                detail = await _sunday_decay() if sunday else {}
-                await _record_now(source=reason, outcome="skipped", note=note, tools=[],
-                                  **({"detail": detail} if detail else {}))
-            return {"ok": True, "skipped": True, "note": "quota exhausted"}
+        exhausted = quota_state() == "exhausted"
+        if exhausted and not (can_be_legwork and legwork_goes_on(reason, event_meta, p)):
+            return await _skip_for_quota(reason, record, sunday)
         if message is None:
             try:
                 p = pack or await _gather_pack(reason, extra)
@@ -2791,12 +4143,14 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 if record:
                     await _record_now(source=reason, outcome="failed", note=why, tools=[],
                                       detail={"error_class": "PackTimeout"})
-                return {"ok": False, "skipped": False, "note": why, "error_class": "PackTimeout"}
+                # Transient: no turn ran, so nothing can happen
+                # twice. Not retried, the night's reflection was lost with it.
+                return {"ok": False, "skipped": False, "note": why, "error_class": "PackTimeout", "transient": True}
             except asyncio.CancelledError:
                 await _settle_cancelled(reason, "pack", record=record)
                 raise
             if not serves_escalations(reason):
-                # Not this wake's to answer: unseen and unstamped (2026-09-25).
+                # Not this wake's to answer: unseen and unstamped.
                 p = replace(p, escalations=[],
                             unavailable=[u for u in p.unavailable if not u.startswith("escalations")])
             if follow_through is not None:
@@ -2809,15 +4163,46 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                            "why": follow_through.why, "thread": []}
                 if ctx:
                     p = replace(p, follow_through=ctx)
+            legwork = can_be_legwork and is_legwork(reason, event_meta, p)
+            if exhausted and not legwork:
+                return await _skip_for_quota(reason, record, sunday)
             message = render_pack(p)
+            if triage and not exhausted:
+                # A look before free time: the background route
+                # over the same pack; rest ends it as a quiet free wake ends.
+                try:
+                    verdict, why, look = await triage_free_wake(message)
+                except asyncio.CancelledError:
+                    await _settle_cancelled(reason, "pack", record=record)
+                    raise
+                print(f"[mind] free-time look: {verdict} — {why}")
+                if verdict == "rest":
+                    note = f"{RESTED_NOTE}: {why}"[:MAX_NOTE_CHARS]
+                    if record:
+                        ledger_id = await _record_now(source=reason, outcome="left_alone", note=note, tools=[],
+                                                      detail={"triage": "rest", **_seen_detail(p)})
+                        # What the look thought opens with the rest, as any wake's thinking does.
+                        await _keep_record(ledger_id, look, closing=why, p=p, message=message)
+                    return {"ok": True, "skipped": False, "note": note, "outcome": "left_alone", "tools": [],
+                            "triage": "rest"}
+                p = replace(p, extra="\n".join(x for x in (p.extra, f"{CAUGHT_MY_EYE} {why}") if x))
+                message = render_pack(p)
+            _log_pack_sizes(reason, message)
             memory_query = memory_query or memory_query_for(p)
+            if reason == "pursuit" and p.pursuits_due:
+                # Count the look now, before the turn. Deliberately up front:
+                # a wake that crashes, times out or says nothing has still
+                # spent a look, so a pursuit that never progresses runs out of
+                # checks instead of being asked forever.
+                await _count_pursuit_looks(p)
     except Exception as exc:  # noqa: BLE001
         klass = _error_class(exc)
         why = f"{klass}: could not collect the pack: {str(exc)[:200]}"
         print(f"[mind] wake failed ({reason}): {why}")
         if record:
             await _record_now(source=reason, outcome="failed", note=why, tools=[])
-        return {"ok": False, "skipped": False, "note": why, "error_class": klass}
+        return {"ok": False, "skipped": False, "note": why, "error_class": klass,
+                "transient": is_transient_error(exc)}
 
     lock = thread_lock(conversation_id)
     try:
@@ -2836,8 +4221,19 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
         # The turn this wake runs is the one finished after this point; a
         # record left from an earlier turn in this task is never journaled.
         prior_turn = _last_turn()
+        from services import errands
+
+        due = len(p.pursuits_due) if p is not None else 0
+        off = await errands.wake_called_off(reason, p)
+        if off:
+            # The owner stopped it while it waited for its thread.
+            stage = "settled"
+            print(f"[mind] {reason} wake called off: {off}")
+            if record:
+                await _record_now(source=reason, outcome="skipped", note=off[:MAX_NOTE_CHARS], tools=[])
+            return {"ok": True, "skipped": True, "called_off": True, "note": off}
         try:
-            if p is not None and pack is None and await _drop_handled_escalations(p):
+            if p is not None and pack is None and (await _drop_handled_escalations(p) or len(p.pursuits_due) != due):
                 message = render_pack(p)
                 memory_query = memory_query_for(p)
             if required_tools and not mention_still_served(reason, mention_ids,
@@ -2845,20 +4241,15 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 # The mention this wake was asked to answer is gone (the owner
                 # pressed Done, another wake handled it, the mind gave up): the wake
                 # still runs for what else waits, but nothing forces a reply
-                # into a thread that no longer needs one (review 2026-09-26).
+                # into a thread that no longer needs one.
                 print(f"[mind] the {reason} wake's mentions are no longer waiting — no forced reply")
                 required_tools = None
-            # Whom this turn may reach (the toolset's TurnPolicy, 2026-10-11): the
-            # caller's, else the reason's default; and the legacy tool list
-            # it implies for EDWARD_TOOLSET=legacy.
+            # Whom this turn may reach (the toolset's TurnPolicy): the
+            # caller's, else the reason's default.
             if policy is None:
                 values = policy_values(reason, reply_to=_mention_reply_to(p, mention_ids) if reason == "mention"
                                        else (), follow_through=follow_through, timeout_s=turn_timeout)
                 policy = make_policy(values)
-            else:
-                values = _policy_reach(policy)
-            if tools is None:
-                tools = legacy_tools_for(reason, values)
             if conversation_id in _OWN_THREADS:
                 await _ensure_conversation(conversation_id)
             settings = await _settings()
@@ -2870,20 +4261,22 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 pass
             # The journal entry this wake may write gets its id now, so a push
             # or note the turn sends opens the entry, not this raw thread
-            # (thought journal, 2026-09-25). The pulse writes none.
+            # (``thought_journal``). The pulse writes none.
             if turn_source in thought_journal.NEVER_JOURNAL_SOURCES:
                 thought_journal.clear_entry()
             else:
                 thought_journal.begin_entry()
             try:
-                # Routing (2026-09-24): the mind thinks on its
-                # own model/effort, the pulse on the pulse knobs, a speak turn
-                # on EDWARD_SPEAK_MODEL when set.
-                turn_model, turn_effort = route_for_wake(reason, turn_source, settings.model)
+                turn_model = model_for_wake(reason, turn_source, legwork)
                 # Provenance: what this wake remembers points
                 # at its reason and the heartbeat events it was served.
                 from services import provenance_service
-                with provenance_service.source_context(
+                from services.claude_routing import legwork_scope
+                from services import one_edward
+
+                one_edward.WOKEN_FOR.set(thought_journal.woke_for_line(p) or str(extra or ""))
+                # What it starts is on the errand it is for (``errands``).
+                with legwork_scope(legwork), errands.wake_scope(reason, p), provenance_service.source_context(
                         **provenance_service.wake_source_fields(reason, p.escalations if p else None)):
                     stage = "turn"
                     note = await asyncio.wait_for(
@@ -2891,10 +4284,9 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                             turn_source=turn_source,
                             message=message,
                             conversation_id=conversation_id,
-                            system_prompt=(system_prompt or mind_system_prompt()) + "\n\n" + (settings.system_prompt or ""),
+                            system_prompt=with_route_prompt(system_prompt or mind_system_prompt(reason),
+                                                            settings.system_prompt or ""),
                             model=turn_model,
-                            reasoning_effort=turn_effort,
-                            nudge_for_tools=False,
                             temperature=settings.temperature,
                             graph=graph,
                             required_tools=required_tools,
@@ -2902,7 +4294,7 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                             extraction_profile="mind",
                             skip_extraction=skip_extraction,
                             memory_query=memory_query,
-                            **_policy_kwargs(chat_with_memory, policy, tools),
+                            policy=policy,
                         ),
                         timeout=turn_timeout,
                     )
@@ -2915,23 +4307,24 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
             closing = str(note or "")
             note = " ".join(closing.split())[:MAX_NOTE_CHARS] or "(no note)"
             used: List[Dict[str, Any]] = []
-            turn_id = None
+            turn_id = acts = None
             try:
                 from services import turn_ledger
                 turn = turn_ledger.last_finished_turn()
                 if turn is not None:
-                    used, turn_id = list(turn.tools or []), turn.id
+                    used, turn_id, acts = list(turn.tools or []), turn.id, getattr(turn, "actions", None)
             except Exception:  # noqa: BLE001
                 pass
-            outcome = wake_outcome(used)
+            outcome = wake_outcome(used, acts)
+            stands = _what_stands(acts, turn_source)
             print(f"[mind] wake ({reason}) {outcome}: {note}")
             journal = dict(reason=reason, turn=_new_turn(prior_turn), turn_source=turn_source, closing=closing,
                            p=p, message=message, conversation_id=conversation_id)
             if not record:
                 # A caller that keeps its own rows (the pulse, the judgement
-                # check); its entry has no mind row to hang a verdict on.
+                # check): its entry has no mind row.
                 out = {"ok": True, "skipped": False, "note": note, "outcome": outcome, "tools": used,
-                       "turn_id": turn_id}
+                       "turn_id": turn_id, **stands}
                 stage = "settled"
                 thought_id = await _journal(**journal, ledger_id=None)
                 if thought_id:
@@ -2939,21 +4332,23 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 return out
             detail: Dict[str, Any] = {}
             if nightly:
-                # Sunday's decay, then triage;
+                # Sleep: decay on Sunday, the tidy, the synthesis;
                 # the scheduler's tick pulses for the morning scene.
-                detail.update(await _after_nightly(sunday=sunday))
+                detail.update(await _after_nightly(sunday=sunday, started=p.now if p is not None else None))
+            detail.update(_seen_detail(p))
             stage = "settled"
             ledger_id = await _record_now(source=reason, outcome=outcome, note=note, tools=used, turn_id=turn_id,
                                           detail=detail)
+            await _keep_record(ledger_id, _new_turn(prior_turn), closing=closing, p=p, message=message)
             if p is not None and p.escalations:
                 try:
                     await _mark_considered([e["id"] for e in p.escalations], f"mind:{ledger_id or 'unrecorded'}")
                 except Exception as exc:  # noqa: BLE001
                     print(f"[mind] could not stamp considered events: {exc}")
             out = {"ok": True, "skipped": False, "note": note, "outcome": outcome, "tools": used,
-                   "turn_id": turn_id, "ledger_id": ledger_id}
+                   "turn_id": turn_id, "ledger_id": ledger_id, **stands}
             # A wake that chose to act becomes one entry the owner can read
-            # (thought journal, 2026-09-25); its id rides on the ledger row.
+            # (``thought_journal``); its id rides on the ledger row.
             thought_id = await _journal(**journal, ledger_id=ledger_id)
             if thought_id:
                 out["thought_id"] = thought_id
@@ -2971,18 +4366,19 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 why = await _count_failed_attempt([e["id"] for e in p.escalations], why, detail)
             ledger_id = None
             stage = "settled"
-            if record:
-                ledger_id = await _record_now(source=reason, outcome="failed", note=why, tools=[], detail=detail)
-            # What the failed turn did before it died decides whether it may
-            # be retried: never after a delivered send, a push or a note
-            # (review 2026-09-26).
+            # What the failed turn did before it died is on its row
+            #, and decides whether it may be retried: never after
+            # a delivered send, a push or a note.
             failed_turn = _new_turn(prior_turn)
+            used = _tools_of(failed_turn)
+            if record:
+                ledger_id = await _record_now(source=reason, outcome="failed", note=why, tools=used,
+                                              turn_id=getattr(failed_turn, "id", None), detail=detail)
             acts = list(getattr(failed_turn, "actions", None) or [])
             out = {"ok": False, "skipped": False, "note": why, "error_class": klass,
                    "transient": is_transient_error(exc),
-                   "outcome": wake_outcome(list(getattr(failed_turn, "tools", None) or [])),
-                   "reached": thought_journal.reached_someone(acts),
-                   "committed": thought_journal.should_journal(acts, turn_source)}
+                   "outcome": wake_outcome(used, getattr(failed_turn, "actions", None)),
+                   **_what_stands(acts, turn_source)}
             # A wake can act and then die (a send cannot be taken back): what
             # it had done by then is still an entry, and says it stopped.
             thought_id = await _journal(
@@ -2993,7 +4389,7 @@ async def _wake_once(reason: str, *, extra: Optional[str] = None, required_tools
                 out["thought_id"] = thought_id
             return out
     except asyncio.CancelledError:
-        # Cancelled from outside (2026-09-25) — the scheduler's bound,
+        # Cancelled from outside — the scheduler's bound,
         # shutdown. Settled once, then passed on: a cancellation is never
         # swallowed.
         if stage != "settled":
@@ -3018,22 +4414,22 @@ REARM_REASONS = ("mention",)
 def request_wake(reason: str, *, delay_s: float = 60.0, extra: Optional[str] = None,
                  required_tools: Optional[List[str]] = None, attempt: int = 0,
                  profile: Optional[Dict[str, Any]] = None, purpose: Optional[str] = None,
-                 mention_ids: Optional[Sequence[str]] = None) -> bool:
+                 mention_ids: Optional[Sequence[str]] = None, key: Optional[str] = None) -> bool:
     """Ask for a wake soon; repeated asks within ``delay_s`` become one.
     Ten texts in a minute are one wake, not ten (pacing, not judgment).
     True when a new wake was scheduled, False when the ask joined one.
 
-    ``messages`` is a shim (2026-10-11): inbound goes to the noticer
+    ``messages`` is a shim: inbound goes to the noticer
     (``noticing_service.request_notice(None)``), or is stored here, so Today
     never floods and no model wakes for it.
 
-    A retry (``attempt`` > 0, 2026-09-25) is kept apart from ordinary asks
+    A retry (``attempt`` > 0) is kept apart from ordinary asks
     (its own slot, ``retry:<reason>``) so neither swallows the other; it
     carries the failed wake's ``profile`` (thread, tools, prompt, policy,
     event metadata …) and ``purpose`` label, and is skipped when a mention
     has nothing left waiting.
 
-    ``mention_ids`` (2026-09-26) are the heartbeat events a mention wake is
+    ``mention_ids`` are the heartbeat events a mention wake is
     asked to answer; coalesced and rearmed asks merge them. A mention retry
     or follow-up whose mentions nobody waits on any more hands what else
     waits to the shim, or does nothing."""
@@ -3050,6 +4446,12 @@ def request_wake(reason: str, *, delay_s: float = 60.0, extra: Optional[str] = N
             return False
         _schedule_wake(st, reason, delay_s=delay_s, extra=extra, required_tools=required_tools,
                        attempt=attempt, profile=profile, purpose=purpose, key=key, mention_ids=ids)
+        return True
+    if key:     # an ask with words of its own (``one_edward.hand_on``): joining another would drop them
+        existing = st.pending.get(key)
+        if existing is not None and not existing.done():
+            return False
+        _schedule_wake(st, reason, delay_s=delay_s, extra=extra, required_tools=required_tools, key=key)
         return True
     existing = st.pending.get(reason)
     if existing is not None and not existing.done():
@@ -3085,7 +4487,8 @@ def _schedule_wake(st: _State, reason: str, *, delay_s: float, extra: Optional[s
                    profile: Optional[Dict[str, Any]] = None, purpose: Optional[str] = None,
                    key: Optional[str] = None, mention_ids: Optional[set] = None) -> None:
     key = key or reason
-    st.due[key] = datetime.now(timezone.utc) + timedelta(seconds=max(0.0, float(delay_s)))
+    asked = datetime.now(timezone.utc)
+    st.due[key] = asked + timedelta(seconds=max(0.0, float(delay_s)))
     if mention_ids is not None:
         st.mention_ids[key] = set(mention_ids)
     else:
@@ -3107,7 +4510,7 @@ def _schedule_wake(st: _State, reason: str, *, delay_s: float, extra: Optional[s
             if follow_up and reason == "mention" and ids is not None:
                 # Keyed on the mentions themselves, not "anything pending":
                 # with the mind path on nearly every inbound line waits, so
-                # the global check almost never skipped (review 2026-09-26).
+                # the global check almost never skipped.
                 ids = set(await _still_waiting(sorted(ids)))
             if follow_up and reason == "mention" and ids is not None and not ids:
                 if await has_pending_escalations():
@@ -3118,6 +4521,8 @@ def _schedule_wake(st: _State, reason: str, *, delay_s: float, extra: Optional[s
                     print(f"[mind] follow-up {reason} wake skipped: nothing is waiting any more")
             elif follow_up and ids is None and not await has_pending_escalations():
                 print(f"[mind] follow-up {reason} wake skipped: nothing is waiting any more")
+            elif attempt and reason == "nightly" and await _nightly_ran_since(asked):
+                print("[mind] nightly retry skipped: another nightly ran while it waited")
             elif attempt:
                 from contextlib import nullcontext
 
@@ -3165,8 +4570,8 @@ def pending_wake_due() -> Optional[datetime]:
     return min(due) if due else None
 
 
-async def recent(limit: int = 20, *, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
-    """The mind's ledger, newest first."""
+async def recent(limit: Optional[int] = 20, *, since: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """The mind's ledger, newest first (``limit=None``: all since ``since``)."""
     from sqlalchemy import desc, select
 
     from services.database import LedgerEventModel, async_session
@@ -3188,7 +4593,7 @@ async def recent(limit: int = 20, *, since: Optional[datetime] = None) -> List[D
                "source": r.source, "outcome": r.outcome, "note": r.reason, "turn_id": r.ref_id,
                "tools": detail.get("tools", []), "surfaces": detail.get("surfaces", []),
                "delivered": detail.get("delivered", False)}
-        # The wake's journal entry, when it acted (thought journal, 2026-09-25).
+        # The wake's journal entry, when it acted (``thought_journal``).
         if isinstance(detail.get("thought_id"), str) and detail["thought_id"]:
             row["thought_id"] = detail["thought_id"]
         out.append(row)
@@ -3197,25 +4602,23 @@ async def recent(limit: int = 20, *, since: Optional[datetime] = None) -> List[D
 
 # ---- the owner's window ---------------------------------------------------------------
 
-VERDICTS = ("right_call", "wrong_call")
 LOG_PUSH_WINDOW_S = 300  # a push counts as this wake's when sent within the turn's timeout before its row
 
 
 async def log(days: int = 7) -> Dict[str, Any]:
     """The wakes of the last ``days``, each with the pushes it sent (from
-    ``push_log``, by the mind's thread and time) and the owner's verdict on it."""
+    ``push_log``, by the mind's thread and time)."""
     from sqlalchemy import select
 
     from services.database import PushLogModel, async_session
-    from services.user_signals_service import recent_signals
 
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=days)
     wakes = await recent(limit=400, since=since)
 
     pushes: List[Any] = []
-    # A push from a wake is logged under the wake's journal entry since
-    # 2026-09-25 (it opens the entry), under the mind's thread before that.
+    # A push from a wake is logged under the wake's journal entry
+    # (it opens the entry); older ones are under the mind's thread.
     by_thought = {w["thought_id"]: w for w in wakes if w.get("thought_id")}
     try:
         naive_since = (since - timedelta(seconds=LOG_PUSH_WINDOW_S)).replace(tzinfo=None)
@@ -3228,31 +4631,17 @@ async def log(days: int = 7) -> Dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         print(f"[mind] log: push ledger unavailable: {exc}")
 
-    verdicts: Dict[str, Dict[str, Any]] = {}
-    try:
-        for sgn in reversed(await recent_signals(days=days)):  # oldest first, so the latest verdict wins
-            if sgn.get("kind") != "mind_verdict" or not sgn.get("ref_id"):
-                continue
-            try:
-                detail = json.loads(sgn.get("detail_json") or "{}")
-            except ValueError:
-                detail = {}
-            verdicts[str(sgn["ref_id"])] = {"verdict": detail.get("verdict"), "note": detail.get("note")}
-    except Exception as exc:  # noqa: BLE001
-        print(f"[mind] log: signals unavailable: {exc}")
-
     # A push belongs to the first wake recorded after it was sent (the
     # row is written when the turn ends), never to a later one as well.
     for w in wakes:
         w["pushes"] = []
-        w["verdict"] = verdicts.get(str(w["id"]))
     oldest_first = sorted((w for w in wakes if _parse_iso(w.get("at")) is not None),
                           key=lambda w: _parse_iso(w["at"]))
     for row in sorted(pushes, key=lambda r: r.sent_at or datetime.min):
         entry_wake = by_thought.get(row.conversation_id)
         if entry_wake is not None:
             entry_wake["pushes"].append({"id": row.id, "title": row.title, "opened": row.opened_at is not None,
-                                         "held": row.held_reason})
+                                         "held": row.held_reason, "url": row.url})
             continue
         sent = _aware(row.sent_at)
         if sent is None:
@@ -3261,7 +4650,7 @@ async def log(days: int = 7) -> Dict[str, Any]:
             at = _parse_iso(w["at"])
             if at + timedelta(seconds=5) >= sent and (at - sent).total_seconds() <= LOG_PUSH_WINDOW_S:
                 w["pushes"].append({"id": row.id, "title": row.title, "opened": row.opened_at is not None,
-                                    "held": row.held_reason})
+                                    "held": row.held_reason, "url": row.url})
                 break
     return {"days": days, "wakes": wakes}
 
@@ -3309,25 +4698,3 @@ def _iso(dt: Optional[datetime]) -> Optional[str]:
     if dt is None:
         return None
     return dt.isoformat() + ("" if dt.tzinfo else "Z")
-
-
-async def record_verdict(ledger_id: int, verdict: str, note: Optional[str] = None) -> Optional[str]:
-    """The owner's "right call?" on a wake — or on a turn that ran code on its own
-    (``thought_journal.ACTED_KIND``) — → a ``user_signals`` row the next
-    pack renders."""
-    from sqlalchemy import select
-
-    from services.database import LedgerEventModel, async_session
-    from services.user_signals_service import normalize_signal, record_signal
-
-    if verdict not in VERDICTS:
-        raise ValueError(f"verdict must be one of {list(VERDICTS)}")
-    async with async_session() as s:
-        row = (await s.execute(
-            select(LedgerEventModel).where(LedgerEventModel.id == int(ledger_id),
-                                           LedgerEventModel.kind.in_(("mind", thought_journal.ACTED_KIND)))
-        )).scalar_one_or_none()
-    if row is None:
-        return None
-    kind, detail = normalize_signal("mind_verdict", {"verdict": verdict, "note": (note or "").strip() or None})
-    return await record_signal(kind, detail, conversation_id=MIND_CONVERSATION_ID, ref_id=str(row.id))

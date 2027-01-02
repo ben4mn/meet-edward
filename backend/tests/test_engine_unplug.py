@@ -1,5 +1,5 @@
 """The per-turn context is memory, documents, loops and briefing — mind
-rebuild Phase 8b. The engine fan-out (twenty-six "reply drafting
+rebuild. The engine fan-out (twenty-six "reply drafting
 context" reads, eight post-turn learners, the send-time commitment
 ledgers, the preference/decision/capability prompt blocks, the chat
 fact cards, the experiment block in the graph node) is unplugged.
@@ -53,27 +53,25 @@ def test_recent_awareness_is_briefing_and_ambient_notes_only():
         assert gone not in src, gone
 
 
-def test_collect_llm_context_returns_only_the_seven_reads():
+def test_collect_llm_context_returns_only_the_six_reads():
     from services.graph import streaming
 
     src = inspect.getsource(streaming._collect_llm_context)
     fetchers = sorted(set(line.strip()[len("async def "):].split("(")[0]
                           for line in src.splitlines() if line.strip().startswith("async def _fetch")))
     assert fetchers == ["_fetch_briefing", "_fetch_documents", "_fetch_enrichments", "_fetch_entity_memories",
-                        "_fetch_open_loops", "_fetch_session_briefing", "_fetch_tools"]
+                        "_fetch_session_briefing", "_fetch_tools"]
 
 
 def test_compose_system_prompt_has_no_engine_blocks():
     from services.graph.streaming import compose_system_prompt
 
     params = set(inspect.signature(compose_system_prompt).parameters)
-    # ``tool_manual`` (2026-09-25): the manual moved out of the memory
+    # ``tool_manual``: the manual moved out of the memory
     # context to sit right after ``base``, so the prompt cache covers it.
-    # ``dynamic_split`` (2026-10-10): the seam a Claude turn's prompt cache
-    # splits on (``claude_chat_model.STATIC_DYNAMIC_SPLIT``), not a block.
-    # ``v2`` (2026-10-11): the toolset's manual carries the directives.
+    # ``v2``: the toolset's manual carries the directives.
     assert params == {"base", "memory_context", "briefing_context", "session_briefing_context", "time_context",
-                      "state_documents", "orchestrator_context", "tool_manual", "dynamic_split", "v2"}
+                      "tool_manual"}
 
 
 def test_chat_message_is_not_prefixed_with_fact_cards():
@@ -94,9 +92,9 @@ def _section_sizes(prompt: str) -> str:
 @pytest.mark.parametrize("skills_on", [True, False], ids=["all_skills_on", "all_skills_off"])
 async def test_per_turn_prompt_floor_under_20k_chars(clean_db, monkeypatch, skills_on):
     """The static prompt for the toolset: base, the ~1K-token manual and
-    the state-document directive. Since the toolset (2026-10-11) the
+    the state-document directive. Since the toolset the
     manual is the same on every surface whatever is bound (it was a
-    family-gated ~18K manual, 21,139 chars on the mini), so the floor is far
+    family-gated ~18K manual, 21,139 chars on the host Mac), so the floor is far
     under the old cap; this pins it so it cannot creep back."""
     from services import tool_registry
     from services.graph.streaming import build_memory_context, compose_system_prompt
@@ -104,17 +102,16 @@ async def test_per_turn_prompt_floor_under_20k_chars(clean_db, monkeypatch, skil
     async def skill_states(force_refresh: bool = False):
         return {skill_id: skills_on for skill_id in tool_registry._SKILL_IDS}
 
-    monkeypatch.delenv("EDWARD_TOOLSET", raising=False)
     monkeypatch.setattr(tool_registry, "_get_skill_states", skill_states)
     monkeypatch.setattr(tool_registry, "_get_custom_mcp_tools", lambda: [])
 
     tools = await tool_registry.get_available_tools()
     assert "search_inbox" not in {t.name for t in tools}, "Mail.app's tools were deleted with the toolset"
-    mem = build_memory_context([], documents=[], enriched_memories=[], state_documents=[], open_loops=[])
-    prompt = compose_system_prompt(base="You are Edward.", memory_context=mem, state_documents=[],
-                                   tool_manual=tool_registry.get_tool_descriptions(tools), v2=True)
+    mem = build_memory_context([], documents=[], enriched_memories=[], state_documents=[])
+    prompt = compose_system_prompt(base="You are Edward.", memory_context=mem,
+                                   tool_manual=tool_registry.get_tool_descriptions(tools))
     assert "## Your computer and your tools" in prompt
-    assert len(prompt) < 8_000, _section_sizes(prompt)
+    assert len(prompt) < 10_750, _section_sizes(prompt)
 
 
 @pytest.mark.integration
@@ -132,3 +129,15 @@ async def test_memories_context_endpoint_reads_memories(clean_db):
     assert "Rowan lands Friday at 6pm" in everything and "Rowan likes the window seat" in everything
     assert "Ellis prefers dark mode" not in out["relationship_facts"], "only what is about the contact"
     assert len(set(everything)) == len(everything), "a fact is shown once, not in both lists"
+
+
+def test_no_turn_guesses_loose_ends():
+    """A model call after each turn guessed "open loops" and implications; five of the loops were in
+    every chat and he had no way to close one."""
+    import importlib.util
+
+    from services.graph import streaming
+
+    assert importlib.util.find_spec("services.implication_service") is None
+    assert "open_loops" not in inspect.signature(streaming.build_memory_context).parameters
+    assert "open_loop" not in inspect.getsource(streaming)

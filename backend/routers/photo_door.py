@@ -9,6 +9,7 @@ here except the three auth ones; while the door is off (no
 """
 
 import asyncio
+import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Cookie, Depends, File, HTTPException, Request, Response, UploadFile
@@ -24,6 +25,8 @@ from services import client_ip, photo_door_auth
 
 # Who the door's edits are recorded as.
 UPDATED_BY = "photo_door"
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/photo-door", tags=["photo-door"])
 
@@ -108,15 +111,27 @@ async def photo_thumb(name: str):
     return FileResponse(path, headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"})
 
 
+async def _noted(coro) -> None:
+    """The album's own bookkeeping (order, dates, captions); a failure is
+    logged, never the request's."""
+    try:
+        await coro
+    except Exception:  # noqa: BLE001
+        logger.warning("photo door: the album could not be updated", exc_info=True)
+
+
 @_gated.post("/photos")
 async def upload(files: List[UploadFile] = File(...)):
-    from services import hub_photos_service
+    from services import hub_album_service, hub_photos_service
 
     results = []
     for f in files:
         data = await f.read()
-        results.append(hub_photos_service.save_upload(data, f.filename or ""))
+        result = await asyncio.to_thread(hub_photos_service.save_upload, data, f.filename or "")
+        results.append(result)
         await f.close()
+        if result["ok"]:
+            await _noted(hub_album_service.note_upload(result["name"], UPDATED_BY))
     saved = [r for r in results if r["ok"]]
     return {
         "saved": saved,
@@ -128,10 +143,11 @@ async def upload(files: List[UploadFile] = File(...)):
 
 @_gated.delete("/photos/{name}")
 async def delete(name: str):
-    from services import hub_photos_service
+    from services import hub_album_service, hub_photos_service
 
     if not hub_photos_service.delete_photo(name):
         raise HTTPException(status_code=404, detail="Not found")
+    await _noted(hub_album_service.note_deleted(name))
     return {"deleted": name}
 
 
@@ -141,13 +157,14 @@ class RotateRequest(BaseModel):
 
 @_gated.post("/photos/{name}/rotate")
 async def rotate(name: str, body: RotateRequest):
-    from services import hub_photos_service
+    from services import hub_album_service, hub_photos_service
 
     if body.direction not in hub_photos_service.ROTATIONS:
         raise HTTPException(status_code=422, detail="direction must be left or right")
     new = hub_photos_service.rotate_photo(name, body.direction)
     if new is None:
         raise HTTPException(status_code=404, detail="That photo can't be rotated")
+    await _noted(hub_album_service.note_rotated(name, new))
     return {"name": new, "previous": name}
 
 

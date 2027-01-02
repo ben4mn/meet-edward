@@ -3,13 +3,17 @@
 // Every slug that exists today lives in exactly one room, and
 // /settings/<slug> URLs are unchanged — with one exception: the self-
 // evolution panels (`evolution`, `dreams`) were retired in Sep 2026.
-// Edward asks for features now (`wishlist`, Work) instead of coding them,
-// and memory consolidation moved to Memory as `dreaming`.
+// The changes he makes to himself are `wishlist` (Work, "Improving myself"),
+// and the overnight memory tidy moved to Memory as `dreaming` — then was
+// deleted on 2026-10-25 (the slug redirects to the Memory room).
 //
 // 2026-09-26 (the Edward tab's frame): Mind leads with his thoughts and the
 // journal beside them; his servers (`mcp`) sit next to his skills — both are
-// what he can do; token usage moved next to the Codex quota in Work ("Fuel");
+// what he can do; token usage moved next to the quota in Work ("Fuel");
 // the timezone went to House with the household. Nothing was removed.
+//
+// 2026-12-20: what he is working on over days leads Work, then coding sessions
+// (his and yours) and his phone calls.
 
 export type RoomId = "mind" | "memory" | "attention" | "work" | "house";
 
@@ -20,19 +24,19 @@ export interface Room {
 }
 
 export const ROOMS: readonly Room[] = [
-  { id: "mind", label: "Mind", question: "How he thinks" },
-  { id: "memory", label: "Memory", question: "What he knows" },
-  { id: "attention", label: "Attention", question: "What he watches" },
-  { id: "work", label: "Work", question: "What he does on his own" },
+  { id: "mind", label: "Mind", question: "How I think" },
+  { id: "memory", label: "Memory", question: "What I know" },
+  { id: "attention", label: "Attention", question: "What I watch" },
+  { id: "work", label: "Work", question: "What I do on my own" },
   { id: "house", label: "House", question: "The machine and the household" },
 ] as const;
 
 export const ROOM_SLUGS: Record<RoomId, readonly string[]> = {
   mind: ["thoughts", "journal", "model", "skills", "mcp"],
-  memory: ["memories", "documents", "files", "databases", "dreaming"],
+  memory: ["memories", "documents", "files", "databases"],
   attention: ["heartbeat", "notifications", "proactive", "gmail", "alexa"],
-  work: ["events", "orchestrator", "wishlist", "usage"],
-  house: ["locale", "hub-photos"],
+  work: ["pursuits", "sessions", "calls", "events", "wishlist", "usage"],
+  house: ["locale", "mac", "version", "hub-photos"],
 };
 
 const ROOM_OF: Record<string, RoomId> = Object.fromEntries(

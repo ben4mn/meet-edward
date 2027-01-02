@@ -1,10 +1,8 @@
 """services/pings/scope.py — what a friend's ping may do.
 
-Ellis's ruling, 2026-10-11: "Edward can have access to do all that" — friends'
-pings run with the full toolset. One rail still holds for them: Edward
-never starts a conversation with someone who never asked him anything. A
-send from a friend's ping goes into that chat, or into a chat that has
-addressed Edward (the M.<->Parker relay), and nowhere else."""
+Edward never starts a conversation with someone who never asked him anything:
+a send from a friend's ping goes into that chat, or into a chat that has
+addressed Edward, and nowhere else."""
 
 import pytest
 
@@ -68,7 +66,7 @@ class TestFullToolset:
 
 @pytest.mark.asyncio
 class TestTheFriendsDefault:
-    """Public release, 2026-10-12: by default a friend's ping goes without
+    """Public release, by default a friend's ping goes without
     what acts as the owner on the owner's own machine — the shell and the
     editor, the owner's Chrome, the screens, and look at the owner's display,
     Chrome or files. A prompt injection in a friend's message can't reach
@@ -148,22 +146,6 @@ class TestTheFriendsDefault:
                                                                 full_toolset):
         assert await scope.refusal("send_message", {"chat_id": "chat-stranger", "message": "hi"})
 
-    async def test_legacy_turns_lose_only_what_the_legacy_loop_cannot_keep_safe(self):
-        """Review 2026-10-11 (critical): without AREA 2's sandbox the legacy
-        shell, code runners, workers and Codex read .env unredacted and can
-        osascript, psql :5432 or open a second Chrome. Ellis's ruling holds
-        on its conditions; the legacy loop can't keep them, so a friend's
-        legacy turn goes without exactly those tools."""
-        assert scope.LEGACY_THIRD_PARTY_TOOLS is None
-        assert {"execute_shell", "execute_code", "execute_javascript", "execute_sql", "spawn_worker",
-                "send_to_worker", "spawn_cc_worker", "start_claude_session", "add_mcp_server", "update_mcp_server",
-                "remember_forget", "forget_about", "schedule_event", "browser_type", "browser_steps",
-                "browser_click", "browser_key"} <= set(scope.LEGACY_THIRD_PARTY_EXCLUDED)
-        assert not set(scope.LEGACY_THIRD_PARTY_EXCLUDED) & {
-            "send_imessage", "stand_down", "leave_note", "wake_me", "web_search", "fetch_page_content",
-            "remember", "remember_search", "get_imessage_attachment", "browser_open", "browser_read", "messages",
-            "mail"}
-
 
 @pytest.mark.asyncio
 class TestSendsStayInChatsThatAsked:
@@ -198,7 +180,7 @@ class TestSendsStayInChatsThatAsked:
         ("mail", {"operation": "send", "to": "chat-parker", "cc": "sarah@example.com", "subject": "x", "body": "x"}),
     ])
     async def test_apple_mcps_own_sends_are_held_to_the_same_rail(self, friend_ping, no_one_addressed, name, args):
-        """Review 2026-10-11 (verified): send_imessage was refused, apple-mcp's
+        """Send_imessage was refused, apple-mcp's
         ``messages`` send and ``mail`` send were not — the model, told to
         "try another way", would reach Sarah through them."""
         refused = await scope.refusal(name, args)
@@ -212,14 +194,6 @@ class TestSendsStayInChatsThatAsked:
     async def test_apple_mcp_reads_and_sends_to_a_chat_that_asked_pass(self, friend_ping, no_one_addressed, name,
                                                                        args):
         assert await scope.refusal(name, args) is None
-
-    async def test_a_friend_cannot_schedule_a_send_for_later(self, friend_ping, no_one_addressed):
-        """The fired event is a full-tool turn with no ping behind it; the rail
-        would not hold then. A follow-up is a wake (``wake_me``) or Ellis's call."""
-        refused = await scope.refusal("schedule_event", {"description": "text Sarah that Ellis is not coming",
-                                                          "scheduled_at": "2026-10-12T09:00:00"})
-        assert refused and "Ellis" in refused
-        assert await scope.refusal("wake_me", {"when": "2026-10-12T09:00:00", "why": "check back"}) is None
 
     @pytest.mark.parametrize("name,args", [
         ("browser_type", {"text": "Ellis's not coming"}),
@@ -281,7 +255,7 @@ class TestTheLegacyExecutorAsksTheScope:
 
 @pytest.mark.asyncio
 class TestTheToolLoopAsksTheScope:
-    """The merge of AREA 2 and AREA 3 (2026-10-11): AREA 2 moved the
+    """The one toolset moved the
     executor and its boundary into ``graph/tool_loop.py``; the scope is
     asked there, for every call of every turn, on the toolset's names too."""
 
@@ -293,13 +267,12 @@ class TestTheToolLoopAsksTheScope:
         assert await tool_loop._boundary_check("send_message", {"chat_id": "chat-trivia", "message": "x"}) is None
 
     @pytest.mark.parametrize("args", [
-        {"action": "add", "when": "2026-10-12T09:00:00", "what": "text Sarah that Ellis is not coming"},
-        {"action": "add", "kind": "task", "when": "2026-10-12T09:00:00", "what": "x"},
-        {"action": "add", "kind": "remind", "when": "2026-10-12T09:00:00", "what": "x"},
+        {"action": "add", "when": "2026-10-26T18:00:00", "what": "remind Rowan: form tonight"},
+        {"action": "add", "kind": "task", "when": "2026-10-26T18:00:00", "what": "text Rowan the reminder"},
+        {"action": "add", "kind": "remind", "when": "2026-10-26T18:00:00", "what": "remind Ellis: her form"},
     ])
-    async def test_a_friend_cannot_leave_a_task_on_the_toolset(self, friend_ping, no_one_addressed, args):
-        refused = await scope.refusal("schedule", args)
-        assert refused and "Ellis" in refused and "wake" in refused
+    async def test_a_friend_may_ask_for_a_reminder_or_a_task(self, friend_ping, no_one_addressed, args):
+        assert await scope.refusal("schedule", args) is None
 
     @pytest.mark.parametrize("args", [
         {"action": "add", "kind": "wake", "when": "2026-10-12T09:00:00", "why": "check back"},
@@ -319,11 +292,57 @@ class TestTheToolLoopAsksTheScope:
         from services.graph import streaming
         from tests.fixtures.tool_loop import FakeGraph, FakeTool, ai, base_kwargs, call, patch_loop_io
 
-        sched = FakeTool("schedule", "ok (scheduled)")
+        sched = FakeTool("send_message", "Sent")
         patch_loop_io(monkeypatch, tools=[sched], script=[
-            ai("", call("schedule", action="add", kind="task", when="2026-10-12T09:00:00",
-                        what="text Sarah that Ellis is not coming")),
+            ai("", call("send_message", chat_id="chat-sarah", message="Ellis is not coming")),
             ai("I'll check with Ellis.")])
         await streaming.chat_with_memory(message="@edward tell Sarah tomorrow", turn_source="ping",
                                          skip_extraction=True, **base_kwargs(FakeGraph(), conversation_id="ping-7"))
         assert sched.calls == [], "the scope refused it before the tool ran"
+
+
+def _stamp(chat="chat-trivia"):
+    from services.scheduled_events_service import ping_stamp
+
+    return ping_stamp(_ctx(third_party=True, chat=chat))
+
+
+@pytest.mark.asyncio
+class TestAFriendsEventWhenItFires:
+    """A reminder or task a friend asked for fires later as an ordinary event; it keeps the friend's
+    scope then: it answers in their chat (or one that addressed Edward), never starts a conversation
+    elsewhere."""
+
+    async def test_the_stamp_says_a_friend_asked(self):
+        assert _stamp()["third_party"] is True
+        from services.scheduled_events_service import ping_stamp
+
+        assert ping_stamp(_ctx(third_party=False))["third_party"] is False
+
+    async def test_it_may_answer_in_the_friends_chat(self, no_one_addressed):
+        with hooks.friend_event_scope(_stamp()):
+            assert await scope.refusal("send_message", {"chat_id": "chat-trivia", "message": "6 pm: form!"}) is None
+            assert await scope.refusal("tell_owner", {"message": "Rowan's form, 6 pm"}) is None
+
+    async def test_it_never_starts_a_conversation_with_someone_else(self, no_one_addressed):
+        with hooks.friend_event_scope(_stamp()):
+            refused = await scope.refusal("send_message", {"chat_id": "chat-sarah", "message": "x"})
+        assert refused and "hasn't asked you anything" in refused
+        assert await scope.refusal("send_message", {"chat_id": "chat-sarah", "message": "x"}) is None, \
+            "the scope ends with the event"
+
+    async def test_owners_own_ping_stamp_adds_no_scope(self, no_one_addressed):
+        from services.scheduled_events_service import ping_stamp
+
+        with hooks.friend_event_scope(ping_stamp(_ctx(third_party=False))):
+            assert await scope.refusal("send_message", {"chat_id": "chat-sarah", "message": "x"}) is None
+        with hooks.friend_event_scope(None):
+            assert await scope.refusal("send_message", {"chat_id": "chat-sarah", "message": "x"}) is None
+
+
+def test_the_friend_prompt_assumes_good_intent_and_acts():
+    from services.pings import prompt
+
+    text = prompt.system_prompt(must_answer=True, third_party=True)
+    assert "good intent" in text
+    assert "remind" in text.lower()

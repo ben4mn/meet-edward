@@ -1,13 +1,4 @@
-"""Entity extraction gets a budget it can finish in (2026-09-25 audit).
-
-``ENTITY_TIMEOUT_SECONDS`` was 30, under the call's p90 latency: 48 % of
-entity extractions timed out — each one a paid Codex request whose answer
-was thrown away. The call runs off the critical path (a background task
-since 2026-09-05), so it can wait: 90 s, ``effort="low"`` (it lists names,
-it does not need to deliberate), and each message clipped to
-``ENTITY_MESSAGE_MAX_CHARS`` so one pasted document cannot make the
-prompt enormous.
-"""
+"""Entity extraction gets a budget it can finish in."""
 
 from __future__ import annotations
 
@@ -33,22 +24,6 @@ def test_the_budget_clears_the_p90():
 
     assert entity_service.ENTITY_TIMEOUT_SECONDS == 90
     assert 3000 <= entity_service.ENTITY_MESSAGE_MAX_CHARS <= 5000
-
-
-async def test_the_call_asks_for_low_effort(monkeypatch):
-    from services import entity_service
-
-    built = {}
-    llm = _Capture()
-
-    def _build(**kw):
-        built.update(kw)
-        return llm
-
-    monkeypatch.setattr(entity_service, "build_background_llm", _build)
-    out = await entity_service.extract_entities([{"role": "user", "content": "Parker called"}])
-    assert built.get("effort") == "low"
-    assert out and out[0]["name"] == "Parker"
 
 
 async def test_each_message_is_clipped(monkeypatch):

@@ -1,4 +1,4 @@
-// R/G red for lib/presenceHero — the scroll-aware hero and the presence sheet.
+// For lib/presenceHero — the scroll-aware hero and the presence sheet.
 //
 // Design system §1/§4: Edward is the status bar, but a page with a hero
 // Edward (Today's presence hero, chat's empty state, the Edward tab hero,

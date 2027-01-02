@@ -1,4 +1,4 @@
-// R/G red: the chat composer's primary button.
+// The chat composer's primary button.
 //
 // One slot on the right of the box. What it does depends on what is in
 // the box — the ChatGPT pattern: nothing typed → talk live, something

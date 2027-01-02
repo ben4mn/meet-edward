@@ -29,7 +29,6 @@ function sig(over: Partial<SignalsResponse> = {}): SignalsResponse {
     pending_interrupt: null,
     voice_state: "idle",
     active_chat_streams: 0,
-    active_orchestrator_tasks: 0,
     recent_alert_at: null,
     calendar_near_fire_at: null,
     fetched_at: NOW.toISOString(),
@@ -84,36 +83,18 @@ describe("screenPresence: mood and line from real signals", () => {
     assert.equal(at({ signals: sig({ voice_state: "listening" }) }).mood, "listen");
   });
 
-  it("a running worker is work, counted honestly", () => {
-    assert.equal(at({ signals: sig({ active_orchestrator_tasks: 1 }) }).line, "Working · 1 worker");
-    const two = at({ signals: sig({ active_orchestrator_tasks: 2 }) });
-    assert.equal(two.mood, "work");
-    assert.equal(two.line, "Working · 2 workers");
-  });
-
-  it("a wake outranks a background worker, and so does something waiting on Ellis", () => {
-    const waking = at({
-      signals: sig({ active_orchestrator_tasks: 1 }),
-      mindNow: mind({ waking: { reason: "mention", started_at: null, conversation_id: "edward-mind" } }),
-    });
-    assert.equal(waking.line, "Thinking · answering a mention");
-    const waiting = at({ signals: sig({ active_orchestrator_tasks: 1 }), mindNow: mind({ approvals_waiting: 1 }) });
-    assert.equal(waiting.mood, "attention");
-    assert.equal(waiting.line, "Waiting on your approval");
-    assert.equal(waiting.tone, "warn");
-  });
-
-  it("unread thoughts are attention", () => {
-    const p = at({ mindNow: mind({ unread_thoughts: 2 }) });
-    assert.equal(p.line, "Wants you · 2 new thoughts");
+  it("a need on Today is attention; unread thoughts alone are not", () => {
+    const p = at({ mindNow: mind({ needs_waiting: 2 }) });
+    assert.equal(p.line, "Wants you · 2 things");
+    assert.notEqual(at({ mindNow: mind({ unread_thoughts: 2 }) }).mood, "attention");
   });
 
   it("a spent quota is resting until the reset, amber not alarming", () => {
-    const p = at({ mindNow: mind({ quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-27T03:00:00Z" } }) });
+    const p = at({ mindNow: mind({ quota: { exhausted: true, resets_at: "2026-09-27T03:00:00Z" } }) });
     assert.equal(p.mood, "resting");
     assert.equal(p.line, "Resting until tomorrow 10:00 pm");
     assert.equal(p.tone, "warn");
-    assert.match(p.label, /week's quota spent/);
+    assert.match(p.label, /Claude credit out/);
   });
 
   it("his hands down is said plainly", () => {
@@ -215,8 +196,8 @@ describe("lastWakeCard: what he did last, in his words", () => {
   it("a skipped wake says why in plain words", () => {
     const c = lastWakeCard(row({ outcome: "skipped", line: "Codex quota exhausted" }), NOW);
     assert.ok(c && !/Codex|exhausted/.test(c.body), c?.body);
-    const day = lastWakeCard(row({ outcome: "skipped", line: "today's Claude spend cap reached" }), NOW);
-    assert.equal(day?.body, "I sat that one out — today's budget is spent.");
+    const day = lastWakeCard(row({ outcome: "skipped", line: "the Claude credit is out" }), NOW);
+    assert.equal(day?.body, "I sat that one out — my Claude credit was out.");
   });
 
   it("left alone without a line still says something true", () => {
@@ -229,8 +210,7 @@ describe("lastWakeCard: what he did last, in his words", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Review fixes (2026-09-26)
+// Review fixes
 // ---------------------------------------------------------------------------
 
 describe("his hands down are never hidden behind a busy line", () => {
@@ -242,12 +222,6 @@ describe("his hands down are never hidden behind a busy line", () => {
     assert.equal(p.line, "Thinking · morning wake · Chrome link down");
     assert.equal(p.tone, "warn");
     assert.equal(p.handsDown, true);
-  });
-
-  it("a worker running with the link down says so too", () => {
-    const p = at({ signals: sig({ active_orchestrator_tasks: 1 }), mindNow: mind(handsDown) });
-    assert.equal(p.line, "Working · 1 worker · Chrome link down");
-    assert.equal(p.tone, "warn");
   });
 
   it("at rest it is said once, not twice", () => {
@@ -274,7 +248,7 @@ describe("the household hub never wears Ellis's private signals", () => {
     );
 
   it("unread thoughts for Ellis are no amber 'wants you' at the pet station", () => {
-    const p = house({ mindNow: mind({ unread_thoughts: 3 }) });
+    const p = house({ mindNow: mind({ unread_thoughts: 3, needs_waiting: 2 }) });
     assert.equal(p.mood, "idle");
     assert.doesNotMatch(p.label, /wants you|thought/i);
   });
@@ -294,11 +268,11 @@ describe("the household hub never wears Ellis's private signals", () => {
   it("what he is really doing still shows: a wake, speaking, a spent quota", () => {
     assert.equal(house({ mindNow: mind({ unread_thoughts: 2, waking: { reason: "morning", started_at: null, conversation_id: "edward-mind" } }) }).mood, "think");
     assert.equal(house({ signals: sig({ voice_state: "speaking" }) }).mood, "speak");
-    assert.equal(house({ mindNow: mind({ quota: { used_percent: 100, exhausted: true, resets_at: null } }) }).mood, "resting");
+    assert.equal(house({ mindNow: mind({ quota: { exhausted: true, resets_at: null } }) }).mood, "resting");
   });
 
   it("Ellis's own screen still sees them", () => {
-    assert.equal(at({ mindNow: mind({ unread_thoughts: 3 }) }).mood, "attention");
+    assert.equal(at({ mindNow: mind({ needs_waiting: 3 }) }).mood, "attention");
   });
 });
 
@@ -321,27 +295,19 @@ describe("poking him: what he says is true", () => {
     assert.ok(p.say && !/ready|still here/i.test(p.say));
   });
 
-  it("resting: when the quota comes back, and why", () => {
-    const p = at({ mindNow: mind({ quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-27T03:00:00Z" } }) }).poke;
-    assert.equal(p.say, "Resting until tomorrow 10:00 pm — the week's quota is spent.");
+  it("resting: when the credit comes back, and that he still answers", () => {
+    const p = at({ mindNow: mind({ quota: { exhausted: true, resets_at: "2026-09-27T03:00:00Z" } }) }).poke;
+    assert.equal(p.say, "Resting until tomorrow 10:00 pm — my Claude credit is out. I still answer you if I have a backup model.");
     assert.notEqual(p.beat, "nod");
-    const noReset = at({ mindNow: mind({ quota: { used_percent: 100, exhausted: true, resets_at: null } }) }).poke;
-    assert.equal(noReset.say, "Resting — the week's quota is spent.");
-  });
-
-  it("resting at the Claude day's cap says the day's budget, back at midnight", () => {
-    const p = at({ mindNow: mind({ quota: { used_percent: 104, exhausted: true, resets_at: "2026-09-26T05:00:00Z",
-      period: "day" } }) }).poke;
-    assert.equal(p.say, "Resting until tomorrow 12:00 am — today's budget is spent.");
-    const noReset = at({ mindNow: mind({ quota: { used_percent: 104, exhausted: true, resets_at: null, period: "day" } }) }).poke;
-    assert.equal(noReset.say, "Resting — today's budget is spent.");
+    const noReset = at({ mindNow: mind({ quota: { exhausted: true, resets_at: null } }) }).poke;
+    assert.equal(noReset.say, "Resting — my Claude credit is out. I still answer you if I have a backup model.");
   });
 
   it("waiting on Ellis: the waiting thing, not small talk", () => {
     assert.equal(at({ mindNow: mind({ approvals_waiting: 1 }) }).poke.say, "1 send is waiting for your approval.");
     assert.equal(at({ mindNow: mind({ approvals_waiting: 3 }) }).poke.say, "3 sends are waiting for your approval.");
-    assert.equal(at({ mindNow: mind({ unread_thoughts: 1 }) }).poke.say, "1 new thought for you — it's in Chat.");
-    assert.equal(at({ mindNow: mind({ unread_thoughts: 2 }) }).poke.say, "2 new thoughts for you — they're in Chat.");
+    assert.equal(at({ mindNow: mind({ needs_waiting: 1 }) }).poke.say, "1 thing is waiting for you on Today.");
+    assert.equal(at({ mindNow: mind({ needs_waiting: 2 }) }).poke.say, "2 things are waiting for you on Today.");
     assert.notEqual(at({ mindNow: mind({ approvals_waiting: 1 }) }).poke.beat, "nod");
   });
 
@@ -354,12 +320,6 @@ describe("poking him: what he says is true", () => {
     assert.equal(at({ signals: sig({ active_chat_streams: 1 }) }).poke.say, "In the middle of a chat — one moment.");
     assert.equal(at({ signals: sig({ voice_state: "speaking" }) }).poke.say, "Mid-sentence — one moment.");
     assert.equal(at({ signals: sig({ voice_state: "listening" }) }).poke.say, "I'm listening.");
-  });
-
-  it("a background worker leaves him free to answer", () => {
-    const p = at({ signals: sig({ active_orchestrator_tasks: 2 }) }).poke;
-    assert.equal(p.say, "2 workers are on it — I'm here.");
-    assert.equal(p.beat, "nod");
   });
 
   it("hands down at rest: he says the browser is out, with a wince", () => {

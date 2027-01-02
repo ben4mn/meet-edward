@@ -1,5 +1,5 @@
 """``/api/health/report["pings"]``: did every ping get an answer, and how
-fast (AREA 3, pings-media-spec §2.13, 2026-10-11).
+fast.
 
 The section is the runner's daily ping-answer metric: counts by status and
 by who asked, answered within 2 minutes, the median latency, pings open too

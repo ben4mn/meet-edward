@@ -1,13 +1,4 @@
-"""Regression tests for the heartbeat briefing datetime crash.
-
-Production logs showed 2,132 instances of:
-    Heartbeat briefing failed: can't subtract offset-naive and offset-aware datetimes
-
-Root cause: ``_time_ago`` builds a naive ``now`` (datetime.utcnow()) but
-coerces the incoming event timestamp to tz-aware UTC, then subtracts —
-naive minus aware raises TypeError. DB rows carry tz-aware created_at,
-so every briefing call crashed.
-"""
+"""The briefing copes with tz-aware rows: ``_time_ago`` never subtracts naive from aware."""
 
 from datetime import datetime, timedelta, timezone
 

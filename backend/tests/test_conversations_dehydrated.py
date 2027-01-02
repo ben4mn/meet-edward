@@ -1,6 +1,5 @@
 """routers/conversations.py — a PWA upload whose image left saved history
-(media.dehydrate) still shows as its photo chip, not as text (pings-media-spec
-§3.5)."""
+(media.dehydrate) still shows as its photo chip, not as text."""
 
 import pytest
 from langchain_core.messages import HumanMessage

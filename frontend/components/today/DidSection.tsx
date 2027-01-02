@@ -6,7 +6,7 @@
 // to do is in his colour, one tap from the thought entry that says why.
 // Rows wrap to two lines; a row whose point is its detail expands in place.
 
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
@@ -22,8 +22,11 @@ import {
 } from "lucide-react";
 import { Card, EmptyState, SectionLabel, TONE_CHIP } from "@/components/ui";
 import { cn } from "@/lib/utils";
+import { useEdwardPresence } from "@/lib/presenceHooks";
+import { newThoughtIds, thoughtIdOf, useMarkThoughtsSeen } from "@/lib/thoughtsSeen";
 import { clockOnly } from "./heroModel";
-import { bucketDid, didDetail, didRowModel, didTitle, splitDid, wakesDetail, type TodayDid } from "./todayModel";
+import { splitDid, type TodayDid } from "./todayModel";
+import { bucketDid, didDetail, didRowModel, didTitle, wakesDetail } from "./didModel";
 
 const ICON: Record<string, React.ComponentType<{ className?: string }>> = {
   action: Zap,
@@ -38,7 +41,18 @@ const ROW =
   "block w-full px-3 py-2.5 text-left transition-colors duration-fast hover:bg-surface-3/50 active:bg-surface-3/80 " +
   "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-terminal/60";
 
-function DidRow({ item, tz }: { item: TodayDid; tz: string | undefined }) {
+/** "New since you looked": a small emerald dot and a word — his
+ *  colour, never red, never a number. Seen once on screen. */
+function NewMark() {
+  return (
+    <span data-new-mark="" className="ml-1.5 inline-flex items-center gap-1 align-middle text-caption font-medium text-terminal-strong">
+      <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-terminal" />
+      new
+    </span>
+  );
+}
+
+function DidRow({ item, tz, isNew = false }: { item: TodayDid; tz: string | undefined; isNew?: boolean }) {
   const [open, setOpen] = useState(false);
   const m = didRowModel(item);
   const Icon = ICON[item.kind] ?? Activity;
@@ -63,6 +77,7 @@ function DidRow({ item, tz }: { item: TodayDid; tz: string | undefined }) {
             {mine ? <span className="sr-only">Edward did: </span> : null}
             {didTitle(item)}
             {count ? <span className="font-normal text-text-muted"> ×{count}</span> : null}
+            {isNew ? <NewMark /> : null}
           </span>
           <span className="flex-none text-caption tabular-nums text-text-muted" suppressHydrationWarning>
             {clockOnly(item.at, tz)}
@@ -118,10 +133,23 @@ function DidRow({ item, tz }: { item: TodayDid; tz: string | undefined }) {
   return <div className={cn(ROW, "border-b border-border last:border-b-0 hover:bg-transparent active:bg-transparent")}>{head}</div>;
 }
 
+/** The ids marked new on this page: once a row wears the mark it keeps it
+ *  until the owner leaves the page, even after the server has been told it was
+ *  seen (a mark that vanished under his eyes would read as a glitch). */
+function useStickyNew(ids: string[]): ReadonlySet<string> {
+  const kept = useRef<Set<string>>(new Set());
+  ids.forEach((i) => kept.current.add(i));
+  return kept.current;
+}
+
 export function DidSection({ did, now, tz }: { did: TodayDid[]; now: Date; tz: string | undefined }) {
   const { wakes, rows } = splitDid(did);
   const buckets = bucketDid(rows, now, tz);
   const wakesLine = wakes ? wakesDetail(wakes) : null;
+  const presence = useEdwardPresence();
+  const fresh = newThoughtIds(rows, presence.mindNow?.unread_thought_ids ?? []);
+  const shownNew = useStickyNew(fresh);
+  useMarkThoughtsSeen(fresh, presence.refresh);
 
   return (
     <section aria-labelledby="today-did">
@@ -160,7 +188,7 @@ export function DidSection({ did, now, tz }: { did: TodayDid[]; now: Date; tz: s
               <div key={b.label} role="group" aria-label={b.label}>
                 <p className="px-3 pb-0.5 pt-3 text-caption font-medium text-text-muted">{b.label}</p>
                 {b.items.map((d) => (
-                  <DidRow key={d.id} item={d} tz={tz} />
+                  <DidRow key={d.id} item={d} tz={tz} isNew={shownNew.has(thoughtIdOf(d.href) ?? "")} />
                 ))}
               </div>
             ))}

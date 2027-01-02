@@ -1,6 +1,6 @@
 "use client";
 
-// The household photo door (2026-10-11): /photos.
+// The household photo door: /photos.
 //
 // A small home-screen app with its own password for someone else in the
 // household. They see the photos the hub's screensaver shows, add more,

@@ -10,8 +10,6 @@ Handles:
 
 import os
 import uuid
-import shutil
-import mimetypes
 from pathlib import Path
 from typing import Optional, List, Tuple
 from dataclasses import dataclass
@@ -50,13 +48,6 @@ ALLOWED_MIME_TYPES = {
     "audio/webm", "audio/mp4", "audio/mpeg", "audio/wav", "audio/ogg",
     "audio/flac", "audio/aac",
 }
-
-# Text-readable MIME types
-TEXT_MIME_TYPES = {
-    "text/plain", "text/csv", "text/html", "text/markdown",
-    "text/tab-separated-values", "application/json", "application/xml",
-}
-
 
 @dataclass
 class StoredFile:
@@ -319,87 +310,3 @@ async def delete_file(file_id: str) -> bool:
         await session.delete(row)
         await session.commit()
         return True
-
-
-async def move_sandbox_file_to_storage(
-    conversation_id: str,
-    sandbox_filename: str,
-    category: str = "generated",
-    description: Optional[str] = None,
-    tags: Optional[str] = None,
-) -> Optional[StoredFile]:
-    """
-    Move a file from the code execution sandbox to persistent storage.
-
-    Args:
-        conversation_id: The conversation that created the file
-        sandbox_filename: Filename within the sandbox directory
-        category: File category (default: "generated")
-        description: Optional description
-        tags: Optional comma-separated tags
-
-    Returns:
-        StoredFile if successful, None if source file not found
-    """
-    import tempfile
-
-    sandbox_dir = os.path.join(tempfile.gettempdir(), "edward_sandbox", conversation_id)
-    source_path = os.path.join(sandbox_dir, os.path.basename(sandbox_filename))
-
-    if not os.path.exists(source_path):
-        return None
-
-    # Read file data
-    with open(source_path, "rb") as f:
-        file_data = f.read()
-
-    # Detect MIME type
-    mime_type, _ = mimetypes.guess_type(sandbox_filename)
-    if not mime_type:
-        mime_type = "application/octet-stream"
-
-    # If MIME type not in allowlist, use a generic one
-    if mime_type not in ALLOWED_MIME_TYPES:
-        # Still allow it for sandbox files, but mark it
-        ALLOWED_MIME_TYPES.add(mime_type)
-
-    return await store_file(
-        file_data=file_data,
-        filename=sandbox_filename,
-        mime_type=mime_type,
-        category=category,
-        description=description,
-        tags=tags,
-        source="sandbox",
-        conversation_id=conversation_id,
-    )
-
-
-async def read_text_file(file_id: str) -> Optional[str]:
-    """
-    Read the text content of a stored file.
-
-    Only works for text-based MIME types (text/plain, text/csv, application/json, etc.).
-
-    Returns:
-        File contents as string, or None if not found or not a text file
-    """
-    async with async_session() as session:
-        result = await session.execute(
-            select(FileModel).where(FileModel.id == file_id)
-        )
-        row = result.scalar_one_or_none()
-        if not row:
-            return None
-
-        if row.mime_type not in TEXT_MIME_TYPES:
-            return None
-
-        absolute_path = _get_absolute_path(row.stored_path)
-        if not absolute_path.exists():
-            return None
-
-        try:
-            return absolute_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            return None

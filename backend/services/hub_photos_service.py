@@ -201,6 +201,14 @@ PHOTOS_DIR = Path(
 )
 
 
+def unsupported_names(limit: int = 50) -> List[str]:
+    """The files ``skipped_unsupported`` counts, by name."""
+    try:
+        return sorted(p.name for p in PHOTOS_DIR.iterdir() if p.is_file() and _is_unsupported_photo(p.name))[:limit]
+    except OSError:
+        return []
+
+
 def list_photos(seed: int = 0) -> Dict[str, Any]:
     """Everything the screensaver needs to run the album."""
     try:

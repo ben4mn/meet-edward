@@ -6,7 +6,7 @@ panel (``user``) and Edward via ``update_display_settings`` (``edward``).
 """
 
 import json
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from sqlalchemy import select
 

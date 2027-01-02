@@ -206,6 +206,7 @@ async def setup_password(session: AsyncSession, password: str) -> bool:
     if await is_password_configured(session):
         return False
 
+    password_hash = await asyncio.to_thread(hash_password, password)
     result = await session.execute(
         select(SettingsModel).where(SettingsModel.id == "default")
     )

@@ -138,7 +138,7 @@ describe("whenLine", () => {
   const now = new Date("2026-09-26T15:00:00Z"); // 10:00 am in Springfield
   const tz = "America/Chicago";
   it("says today, tomorrow, yesterday, then the date", () => {
-    // The app's one clock format, "7:34 pm" (L1, 2026-09-27).
+    // The app's one clock format, "7:34 pm".
     assert.equal(whenLine("2026-09-26T20:45:00Z", { now, tz }), "Today at 3:45 pm");
     assert.equal(whenLine("2026-09-27T12:00:00Z", { now, tz }), "Tomorrow at 7:00 am");
     assert.equal(whenLine("2026-09-25T23:00:00Z", { now, tz }), "Yesterday at 6:00 pm");

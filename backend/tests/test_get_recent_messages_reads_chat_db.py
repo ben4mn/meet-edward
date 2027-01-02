@@ -1,24 +1,4 @@
-"""
-Regression: get_recent_messages never returned a single message body.
-
-Found 2026-08-22. Asked "what did Rowan say?", Edward called the tool most
-obviously named for the job and got back ~130 lines of this:
-
-    Recent chats: chatName:missing value, chatId:iMessage;-;+15555550171,
-    chatName:Team Weekend, chatId:iMessage;+;chat100000000000000001, ...
-
-services/imessage_service.py:308 ran an AppleScript that enumerated every chat's
-name and id and nothing else. It also ignored BOTH its parameters — `contact` was
-never referenced, `limit` was never referenced — and the tool wrapper silently
-dropped its own `hours` argument on the floor.
-
-So Edward burned a lot of context on a wall of phone numbers and then correctly
-reported that he could not see any message content.
-
-Meanwhile the heartbeat listener has been reading chat.db properly this whole
-time (1,277 events in 14 days, zero empty). This rewires the tool onto that same
-reader and makes `contact` and `hours` actually mean something.
-"""
+"""``get_recent_messages`` reads chat.db, not the heartbeat feed."""
 
 from __future__ import annotations
 

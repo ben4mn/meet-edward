@@ -1,5 +1,4 @@
-"""An extractor re-lifting a retired row does not bring it back (review of
-batch A1, 2026-09-27).
+"""An extractor re-lifting a retired row does not bring it back.
 
 Conflict detection was limited to live rows (``live_only=True``) so that a
 decision taken again after ``close_intention`` — or a fact Ellis restated
@@ -26,7 +25,7 @@ Contract pinned here:
     in Ellis's turn only what Ellis said (``heard``) counts as restated: an
     intention, a thought or a record lifted from Edward's own earlier
     answer, or from a journal entry's narrative, in the 10-message window
-    is a re-lift like a wake's (pre-deploy review, 2026-09-27: one more
+    is a re-lift like a wake's (pre-deploy One more
     message from Ellis reopened an intention a wake had closed, open-ended);
   * ``close_intention`` keeps the intention's embedding: its content gains
     the outcome, but a re-lift of what the intention said still finds it
@@ -89,7 +88,7 @@ class _Turn:
         from services import turn_ledger
 
         rec = turn_ledger.TurnRecord.start(conversation_id=self.conversation_id, source=self.source,
-                                           model=None, provider=None)
+                                           model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 
@@ -253,8 +252,7 @@ async def test_closing_keeps_what_the_intention_said_findable(clean_db):
     assert [m.id for m, s in await find_similar_memories(TEXT, threshold=0.92)] == [mid]
 
 
-
-# Ellis's turn, Edward's words (pre-deploy review, 2026-09-27). The chat
+# Ellis's turn, Edward's words (pre-deploy The chat
 # extractor reads the last 10 messages, Edward's own earlier answers
 # included (and, in a journal entry, the seeded narrative), and keeps what
 # the assistant decided as intention/thought/self. With every chat turn

@@ -1,8 +1,8 @@
 "use client";
 
-// Small pieces shared by the Memory and House panels (2026-09-26): a chip
-// radio group for filter sheets, a status dot, a label/value list, and the
-// search field (16px so iOS does not zoom, its own clear button).
+// Small pieces shared by the Memory and House panels: a chip radio group for
+// filter sheets, a status dot, a label/value list, and the search field (16px so
+// iOS does not zoom, its own clear button).
 
 import React, { forwardRef } from "react";
 import Link from "next/link";

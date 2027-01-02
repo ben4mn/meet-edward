@@ -2,7 +2,7 @@
 
 Why (2026-09-03): photos and files sent over iMessage arrived as a
 U+FFFC glyph, or were dropped. The model side already accepts images
-(Codex `input_image`); this module is the bridge from a path on disk (or
+(an image block); this module is the bridge from a path on disk (or
 bytes from Twilio) to (a) a base64 JPEG block for a chat turn, and (b) a
 one-paragraph description for triage text, thread views and tools.
 
@@ -13,10 +13,9 @@ downsizes to ``MAX_EDGE`` so a 12MP shot does not cost 12MP of tokens.
 from __future__ import annotations
 
 import base64
-import json
 import shutil
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from services.llm_utils import build_background_llm
 
@@ -61,31 +60,6 @@ def prepare_image_for_model(path: Path | str, *, mime_type: Optional[str] = None
             "data": base64.b64encode(jpeg).decode("ascii"), "size": len(jpeg)}
 
 
-def attachments_from_raw_data(raw_data: Optional[str]) -> List[Dict[str, Any]]:
-    """Image blocks for every readable image attachment on a heartbeat event."""
-    if not raw_data:
-        return []
-    try:
-        atts = (json.loads(raw_data) or {}).get("attachments") or []
-    except (ValueError, TypeError):
-        return []
-    blocks: List[Dict[str, Any]] = []
-    for a in atts:
-        if not isinstance(a, dict) or not a.get("path"):
-            continue
-        if not str(a.get("mime_type") or "").startswith("image/"):
-            continue
-        # The ref in the name: ``[Uploaded image: attachment:<rowid> · …]`` is
-        # where saved history finds how to see it again (media.dehydrate).
-        name = a.get("name")
-        if a.get("rowid") is not None:
-            name = f"attachment:{a['rowid']} · {name or 'image'}"
-        block = prepare_image_for_model(a["path"], mime_type=a.get("mime_type"), name=name)
-        if block:
-            blocks.append(block)
-    return blocks[:4]
-
-
 async def describe_image(path: Path | str, *, priority: str = "background") -> str:
     """One short paragraph about the image, from a vision-capable LLM.
 
@@ -102,7 +76,7 @@ async def describe_image(path: Path | str, *, priority: str = "background") -> s
     if not block:
         return "(image could not be read)"
     from langchain_core.messages import HumanMessage
-    llm = build_background_llm(max_tokens=200, priority=priority, vision=True)
+    llm = build_background_llm(max_tokens=200, priority=priority)
     msg = HumanMessage(content=[
         {"type": "text", "text": (
             "Describe this photo in one or two plain sentences for someone who cannot see it: "
@@ -117,18 +91,3 @@ async def describe_image(path: Path | str, *, priority: str = "background") -> s
     if text:
         _description_cache[key] = text
     return text or "(no description)"
-
-
-async def store_attachment_copy(path: Path | str, *, description: str = "", source: str = "imessage") -> Optional[Dict[str, Any]]:
-    """Keep a JPEG copy in file storage so the web UI can show it."""
-    block = prepare_image_for_model(path)
-    if not block:
-        return None
-    from services.file_storage_service import store_file
-    stem = Path(block["filename"]).stem
-    record = await store_file(
-        file_data=base64.b64decode(block["data"]), filename=f"{stem}.jpg", mime_type="image/jpeg",
-        category="attachment", source=source, description=description[:500] or None, tags="imessage,attachment",
-    )
-    fid = record.get("id") if isinstance(record, dict) else getattr(record, "id", None)
-    return {"id": fid, "url": f"/api/files/{fid}/download"} if fid else None

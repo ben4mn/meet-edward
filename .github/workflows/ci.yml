@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ["site/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EDWARD_FAKE_EMBEDDINGS: "1"
+      EDWARD_TEST_PG_BIN: /usr/lib/postgresql/16/bin
+      LANG: C.UTF-8
+      TZ: America/Chicago
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/constraints.txt }
+      - name: Postgres 16 with pgvector
+        run: |
+          sudo apt-get install -y -q postgresql-common zsh
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -q postgresql-16 postgresql-16-pgvector
+          sudo systemctl stop postgresql || true
+      - name: Install (without torch; the tests use fake embeddings)
+        run: |
+          cd backend && python -m venv .venv
+          grep -vE '^(sentence-transformers|torch)\b' requirements.txt > /tmp/linux.txt
+          .venv/bin/pip install -q -c constraints.txt -r /tmp/linux.txt pytest pytest-asyncio
+      - name: Test
+        run: |
+          git config --global user.name ci && git config --global user.email ci@example.invalid
+          cd backend
+          skip=$(grep -v '^#' tests/macos-only.txt | sed 's/^/--deselect=/')
+          PATH="$EDWARD_TEST_PG_BIN:$PATH" ../scripts/with-test-db-lock.sh .venv/bin/python -m pytest tests -q --no-header $skip
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  mac-app:
+    name: Edward for Mac
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: cd desktop && swift test
+      - run: bash desktop/scripts/build-app.sh --adhoc
+      - run: test -d "$HOME/Applications/Edward.app"
+
+  fresh-mac:
+    name: Clone and run on a fresh Mac
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: ./setup.sh
+        env:
+          EDWARD_OWNER_NAME: Ellis
+          ANTHROPIC_API_KEY: not-a-real-key
+          TIMEZONE: America/New_York
+        run: ./setup.sh --non-interactive
+      - name: Start Edward
+        run: |
+          (cd backend && nohup ./start.sh > /tmp/backend.log 2>&1 &)
+          for i in $(seq 1 60); do curl -fsS http://localhost:8000/health && break; sleep 5; done
+          curl -fsS http://localhost:8000/health || { tail -n 80 /tmp/backend.log; exit 1; }
+          curl -fsS http://localhost:8000/api/auth/status
+      - name: Open the app
+        run: |
+          (cd frontend && nohup bash run-launchd.sh > /tmp/frontend.log 2>&1 &)
+          for i in $(seq 1 60); do curl -fsS -o /dev/null http://localhost:3000/login && break; sleep 5; done
+          curl -fsS -o /dev/null http://localhost:3000/login || { tail -n 80 /tmp/frontend.log; exit 1; }
+      - name: Keep him running with launchd
+        run: |
+          bash scripts/install-launchagents.sh
+          for i in $(seq 1 40); do curl -fsS http://localhost:8000/health && curl -fsS -o /dev/null http://localhost:3000/login && break; sleep 5; done
+          launchctl print "gui/$UID/com.meet-edward.backend" | grep -m1 'state = running'
+          launchctl print "gui/$UID/com.meet-edward.frontend" | grep -m1 'state = running'
+          curl -fsS http://localhost:8000/health && curl -fsS -o /dev/null http://localhost:3000/login || { tail -n 80 /tmp/edward-backend.log /tmp/edward-frontend.log; exit 1; }
+          bash scripts/install-launchagents.sh --uninstall
+      - name: The tests that need a Mac
+        run: |
+          cd backend
+          grep -v '^#' tests/macos-only.txt | xargs env EDWARD_FAKE_EMBEDDINGS=1 ../scripts/with-test-db-lock.sh .venv/bin/python -m pytest -q --no-header

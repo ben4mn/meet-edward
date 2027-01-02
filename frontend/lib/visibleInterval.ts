@@ -1,4 +1,4 @@
-// A poll that rests while the tab is hidden (review 2026-09-26,
+// A poll that rests while the tab is hidden (
 // pollers-not-visibility-gated): ticks are skipped while hidden, and one
 // catch-up runs when the page comes back. Pinned in
 // __tests__/visibleInterval.test.ts. Returns the stop function.

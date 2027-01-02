@@ -1,10 +1,8 @@
-"""The lane is never empty (the stage, round 2, 2026-09-28).
+"""The lane is never empty.
 
-Ellis: "it should always show what he is thinking or dreaming". Between
-turns the /screen lane drifts through Edward's own recent thoughts, so
+Between turns the /screen lane drifts through Edward's own recent thoughts, so
 ``GET /api/screen/live`` carries ``recent``: the closing lines of his
-wakes (the ``mind`` ledger rows; the surplus queue's free time and
-research went with the queue on 2026-10-11 — ``test_screen_lane_private``),
+wakes (the ``mind`` ledger rows),
 from the last 12 hours, newest last, at most 12 — durable rows, so a
 restart keeps them.
 Never the pulse's decisions (they are about surfaces, not thoughts) and
@@ -231,7 +229,7 @@ async def test_the_live_route_carries_recent(monkeypatch):
 
     monkeypatch.setattr(screen_thoughts, "recent", fake)
     out = await screen_router.get_live()
-    assert set(out) == {"thinking", "folded", "now", "recent"}
+    assert set(out) == {"thinking", "folded", "now", "recent", "moving"}
     assert out["recent"][0]["about"] == "free"
 
 

@@ -16,7 +16,7 @@ async def _client():
 
 @pytest.mark.integration
 async def test_router_wake_and_recent(clean_db, monkeypatch):
-    """``Wake now`` answers at once (2026-09-25): a wake runs for minutes and
+    """``Wake now`` answers at once: a wake runs for minutes and
     the PWA reaches the backend through the Cloudflare tunnel, which gives up
     on a request after 100 s (a 524). The wake runs as a tracked task; the
     ledger shows it when it is done."""

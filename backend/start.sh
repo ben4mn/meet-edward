@@ -6,10 +6,17 @@
 # other feature that needs macOS system access. setup.sh builds the venv;
 # scripts/install-launchagents.sh runs this under launchd.
 
-cd "$(dirname "$0")"
+# PATH before anything runs, even dirname (review 2026-10-12): this process
+# runs outside Edward's sandbox, and his shell (running as the owner) can write
+# ~/.local/bin, ~/bin and Homebrew's bin, so nothing is found on the PATH
+# launchd or a terminal hands us. The service PATH is set below.
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
 
 # The virtual environment (setup.sh builds it). Its programs are run by
-# absolute path below, never found on PATH.
+# absolute path below, never found on PATH; it is not `source`d (activate
+# only sets PATH and VIRTUAL_ENV, done here).
+cd -P "$(dirname "$0")"
 if [ ! -d .venv ]; then
     echo "Error: .venv not found. Create it first:"
     echo "  ./setup.sh   (from the repo root), or by hand:"

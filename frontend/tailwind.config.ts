@@ -161,6 +161,16 @@ const config: Config = {
           "0%, 100%": { opacity: ".55", transform: "scale(.86)" },
           "38%": { opacity: "1", transform: "scale(1)" },
         },
+        // A photo she just loved (components/album).
+        "heart-pop": {
+          "0%": { opacity: "0", transform: "scale(.4)" },
+          "30%": { opacity: "1", transform: "scale(1.15)" },
+          "55%": { opacity: "1", transform: "scale(1)" },
+          "100%": { opacity: "0", transform: "scale(1.05) translateY(-16px)" },
+        },
+        // One photo of the album's own slideshow, drifting closer.
+        drift: { from: { transform: "scale(1)" }, to: { transform: "scale(1.08)" } },
+        "sheet-up": { from: { transform: "translateY(24px)", opacity: "0" }, to: { transform: "translateY(0)", opacity: "1" } },
         shimmer: {
           from: { backgroundPosition: "200% 0" },
           to: { backgroundPosition: "-200% 0" },
@@ -171,6 +181,9 @@ const config: Config = {
         "fade-rise": "fade-rise 240ms cubic-bezier(.22,1,.36,1) both",
         "scale-in": "scale-in 160ms cubic-bezier(.22,1,.36,1) both",
         breathe: "breathe 5.2s cubic-bezier(.65,0,.35,1) infinite",
+        "heart-pop": "heart-pop 800ms cubic-bezier(.22,1,.36,1) both",
+        drift: "drift 7s linear both",
+        "sheet-up": "sheet-up 240ms cubic-bezier(.22,1,.36,1) both",
         shimmer: "shimmer 1.6s linear infinite",
       },
       minHeight: {

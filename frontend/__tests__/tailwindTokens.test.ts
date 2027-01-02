@@ -1,4 +1,4 @@
-// R/G red for the missing Tailwind color tokens.
+// For the missing Tailwind color tokens.
 //
 // The chat sidebar uses `text-secondary` and `surface-elevated`
 // classes that don't resolve. Catch that by reading the config and

@@ -259,6 +259,18 @@ frontend_build_env() {
 ensure_build() {
     local dir="$1"
     frontend_build_env
+    # A release (~/edward-releases/releases/<name>, RELEASE.json at its
+    # root) carries the build release.py made; it never builds, swaps or
+    # serves next dev in place. Without its build it fails, and the deployer's
+    # /build-id check rolls it back.
+    if [ -f "$dir/../RELEASE.json" ]; then
+        if [ -f "$dir/.next/BUILD_ID" ]; then
+            echo "[ensure-build] a release: serving its own build (BUILD_ID $(cat "$dir/.next/BUILD_ID"))"
+            return 0
+        fi
+        echo "[ensure-build] a release without its build (.next/BUILD_ID): a release never builds in place"
+        return 1
+    fi
     swap_staged_build "$dir"
     if needs_build "$dir"; then
         echo "[ensure-build] $(date '+%F %T') sources newer than bundle — running next build"

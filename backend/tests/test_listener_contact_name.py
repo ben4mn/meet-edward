@@ -1,12 +1,4 @@
-"""An Apple-ID email sender gets a name (2026-10-11, the integrations audit).
-
-Friends who iMessage from an Apple ID email arrive in chat.db with the email
-as their handle. The listener named senders through ``lookup_phone``, which
-read only phone numbers, and ``contact_identity_service`` looked up phones
-only, so a friend in Ellis's contacts stayed nameless — and a nameless sender's
-ping is held as "not in Ellis's contacts". Both now ask ``lookup_handle``,
-which matches an email without case.
-"""
+"""An Apple-ID email sender gets a name."""
 
 from __future__ import annotations
 

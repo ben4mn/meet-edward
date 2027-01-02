@@ -1,7 +1,7 @@
-// R/G red (2026-09-26 review): the "Logged · Undo" toast landed on top of
-// the notification prompt — both sit just above the dock — and hid its
-// "Allow notifications / Not now" row. While the prompt shows above the
-// dock it tells the toasts its height (--prompt-h), and they stack above it.
+// The "Logged · Undo" toast landed on top of the notification prompt — both sit
+// just above the dock — and hid its "Allow notifications / Not now" row. While
+// the prompt shows above the dock it tells the toasts its height (--prompt-h),
+// and they stack above it.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

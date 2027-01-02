@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>File a claim</title><style>html { scroll-behavior: smooth }</style></head>
+<body>
+<main>
+  <h1>File a claim</h1>
+  <p>Pick the form that fits, or go <a href="/opener.html">Back to the shop</a>.</p>
+  <iframe id="same" title="Same site" width="600" height="230" style="border:6px solid #999;padding:4px"></iframe>
+  <iframe id="port" title="Other port" width="600" height="230"></iframe>
+  <iframe id="site" title="Other site" width="600" height="230"></iframe>
+  <iframe id="pixel" title="Tracker" width="1" height="1"></iframe>
+  <iframe id="unseen" title="Unseen" width="600" height="230" style="position:absolute;visibility:hidden"></iframe>
+  <div style="height:1500px"></div>
+  <iframe id="far" title="Far down" width="600" height="300"></iframe>
+</main>
+<script>
+  // Served on 127.0.0.1: localhost is another site (another process in Chrome),
+  // ?other=PORT the same site on another origin.
+  const other = new URLSearchParams(location.search).get("other") || location.port;
+  const $ = (id) => document.getElementById(id);
+  $("same").src = "/frame.html?name=same";
+  $("port").src = "http://127.0.0.1:" + other + "/frame.html?name=port";
+  $("site").src = "http://localhost:" + location.port + "/frame.html?name=site";
+  $("pixel").src = "http://localhost:" + location.port + "/frame.html?name=pixel";
+  $("unseen").src = "/frame.html?name=unseen";
+  $("far").src = "http://localhost:" + location.port + "/outer.html";
+</script>
+</body>
+</html>

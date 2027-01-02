@@ -82,23 +82,43 @@ export interface VitalsResponse {
   model: string;
   tokens_in_today: number;
   tokens_out_today: number;
+  /** Spent on the owner's local day, and the credit left (the spend ledger's). */
   cost_today: number | null;
+  credit_left?: number | null;
   convos_today: number;
   memory_count: number;
   docs_count: number;
 }
 
-export interface WorkerStat {
-  name: string;
-  status: string;
-  tone: "ok" | "warn" | "danger" | "mute" | "info";
-  last: string;
+/** One thing Edward has in hand (services/stage_facts.py). */
+export interface WorkingItem {
+  kind: "call" | "session" | "pursuit";
+  title: string;
+  /** "Coding", "Looks again in 2 h"; may be empty. */
+  detail: string;
+  since: string | null;
+  /** It waits on the owner. */
+  waits: boolean;
 }
 
-export interface WorkersResponse {
-  running_count: number;
-  total: number;
-  workers: WorkerStat[];
+export interface WorkingResponse {
+  items: WorkingItem[];
+  /** How many more than `items` there are. */
+  more: number;
+  /** What could not be read. */
+  errors: string[];
+}
+
+/** One message Edward heard, and whether it still waits on the owner. */
+export interface ListeningEvent {
+  id: string;
+  source: string;
+  sender: string | null;
+  contact_name: string | null;
+  summary: string | null;
+  created_at: string;
+  triage_status: string;
+  waits: boolean;
 }
 
 export interface RecentItem {
@@ -157,7 +177,6 @@ export interface SignalsResponse {
   pending_interrupt?: PendingInterrupt | null;
   voice_state: "idle" | "listening" | "speaking";
   active_chat_streams: number;
-  active_orchestrator_tasks: number;
   recent_alert_at: string | null;
   calendar_near_fire_at: string | null;
   fetched_at: string;

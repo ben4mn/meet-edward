@@ -1,15 +1,4 @@
-"""The thinking stream on the Mac mini screen (the stage, 2026-09-28).
-
-While a mind wake or the pulse really runs, ``/screen`` shows what Edward
-is thinking: one short line per reasoning summary, and a receipt per tool
-(the name only — never its args or result). When the turn ends it folds
-into one line ("Earlier · 2:10 pm — …"). ``services/screen_thoughts.py``
-keeps it in-process; ``turn_ledger``'s hooks feed it from both tool loops;
-``GET /api/screen/live`` serves ``snapshot()``.
-
-Nothing here may break or slow a turn: every hook is guarded, and a turn
-from any source but ``mind`` / ``pulse`` is ignored outright.
-"""
+"""The thinking stream on the Mac screen."""
 
 from __future__ import annotations
 
@@ -34,11 +23,11 @@ def _iso(minutes: float) -> str:
 
 
 def _rec(source: str = "mind", cid: str = "edward-mind") -> tl.TurnRecord:
-    return tl.TurnRecord.start(conversation_id=cid, source=source, model="m", provider="openai", message="wake")
+    return tl.TurnRecord.start(conversation_id=cid, source=source, model="m", message="wake")
 
 
 def _reasoned(*texts: str) -> AIMessage:
-    """A model response carrying Codex reasoning summaries."""
+    """A model response carrying reasoning summaries."""
     return AIMessage(content="", additional_kwargs={"reasoning_items": [
         {"type": "reasoning", "summary": [{"type": "summary_text", "text": t} for t in texts]}]})
 
@@ -82,7 +71,8 @@ def test_a_wake_reads_as_live_thinking_then_folds():
     assert screen_thoughts.snapshot(now=_at(5)) == {
         "thinking": None,
         "folded": [{"text": "Ellis has the dentist at 3. A note on Today will do.", "about": "morning",
-                    "at": _iso(4), "tools": 1}],
+                    "at": _iso(4), "tools": 1, "turn": rec.id,
+                    "lines": [{"text": "Ellis has the dentist at 3. A note on Today will do.", "at": _iso(1)}]}],
         "now": _iso(5),
     }
 
@@ -109,13 +99,13 @@ def test_a_turn_that_said_nothing_folds_to_the_stock_line():
 @pytest.mark.parametrize("outcome", ["error", "stopped"])
 @pytest.mark.parametrize("said", [[], ["I'll reply to Parker now."]])
 def test_a_wake_that_did_not_finish_never_folds_as_if_it_had(outcome, said):
-    # Review 2026-09-28: a wake whose model call failed folded as "I looked
+    # A wake whose model call failed folded as "I looked
     # things over.", and one cut off by its timeout folded as its last
     # half-finished thought — "Earlier · 2:10 pm — I'll reply to Parker now."
-    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai", message="wake")
+    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", message="wake")
     screen_thoughts.note_reasoning(rec, said, now=_at(1))
     screen_thoughts.tool_started(rec, "send_message", now=_at(2))
-    tl.end_turn(rec, outcome, RuntimeError("codex 500") if outcome == "error" else None)
+    tl.end_turn(rec, outcome, RuntimeError("api 500") if outcome == "error" else None)
     fold = screen_thoughts.snapshot()["folded"][0]
     assert fold["text"] == screen_thoughts.FOLD_UNFINISHED == "I didn't get to finish that."
     assert fold["tools"] == 1
@@ -123,7 +113,7 @@ def test_a_wake_that_did_not_finish_never_folds_as_if_it_had(outcome, said):
 
 @pytest.mark.parametrize("outcome", ["completed", "exhausted", "empty"])
 def test_a_turn_that_ended_folds_to_its_last_line(outcome):
-    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai", message="wake")
+    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", message="wake")
     screen_thoughts.note_reasoning(rec, ["A note on Today will do."], now=_at(1))
     if outcome != "empty":
         rec.response_chars = 10
@@ -142,8 +132,18 @@ def test_other_turns_never_reach_the_screen(source):
     assert screen_thoughts.snapshot(now=_at(3)) == {"thinking": None, "folded": [], "now": _iso(3)}
 
 
+def test_the_pulse_never_takes_the_lane_from_a_wake():
+    # Ellis reads along; a pulse starting mid-wake swapped the thoughts he was reading.
+    wake, pulse = _rec("mind"), _rec("pulse", "edward-surfaces")
+    screen_thoughts.begin(wake, now=_at(0))
+    screen_thoughts.begin(pulse, now=_at(1))
+    assert screen_thoughts.snapshot(now=_at(2))["thinking"]["turn"] == wake.id
+    screen_thoughts.end(wake, now=_at(3))
+    assert screen_thoughts.snapshot(now=_at(3))["thinking"]["turn"] == pulse.id
+
+
 def test_the_newest_live_turn_is_the_one_shown():
-    first, second = _rec("mind"), _rec("pulse", "edward-surfaces")
+    first, second = _rec("mind"), _rec("mind", "edward-mind-2")
     screen_thoughts.begin(first, now=_at(0))
     screen_thoughts.begin(second, now=_at(1))
     assert screen_thoughts.snapshot(now=_at(2))["thinking"]["turn"] == second.id
@@ -205,14 +205,84 @@ def test_a_long_summary_is_cut_at_a_sentence_or_a_word():
     assert line.endswith("reading…")
 
 
-def test_lines_keep_the_last_eight_and_repeats_are_said_once():
+def test_a_long_summary_is_said_whole_as_lines():
+    # Everything past the first 220 characters used to be dropped.
+    sentences = [f"Sentence number {i} says something about the plan for today." for i in range(12)]
+    raw = "**Weighing it**\n\n" + " ".join(sentences[:9]) + "\n\n" + " ".join(sentences[9:])
+    lines = screen_thoughts.thought_lines(raw)
+    assert " ".join(lines) == " ".join(sentences)
+    assert all(len(ln) <= screen_thoughts.LINE_MAX_CHARS for ln in lines)
+    assert any(ln.startswith("Sentence number 9 ") for ln in lines), "a paragraph starts its own line"
+
     rec = _rec("mind")
     screen_thoughts.begin(rec, now=_at(0))
-    for i in range(10):
-        screen_thoughts.note_reasoning(rec, [f"Thought number {i}."], now=_at(i + 1))
-    screen_thoughts.note_reasoning(rec, ["Thought number 9."], now=_at(12))  # the same summary again
+    screen_thoughts.note_reasoning(rec, [raw], now=_at(1))
+    screen_thoughts.note_reasoning(rec, [raw], now=_at(2))  # Said once
+    assert [ln["text"] for ln in screen_thoughts.snapshot(now=_at(2))["thinking"]["lines"]] == lines
+
+
+def test_a_run_on_sentence_continues_and_an_endless_summary_stops():
+    words = " ".join(f"word{i}" for i in range(90))
+    lines = screen_thoughts.thought_lines(words)
+    assert " ".join(lines) == words and len(lines) > 1
+    endless = screen_thoughts.thought_lines("I read the calendar for today. " * 200)
+    assert len(endless) == screen_thoughts.SUMMARY_MAX_LINES and endless[-1].endswith("…")
+    assert screen_thoughts.thought_lines("x" * 500)[0] == "x" * 220
+    assert screen_thoughts.thought_lines("  ") == [] and screen_thoughts.thought_lines(None) == []
+
+
+def test_a_secret_late_in_a_long_summary_hides_all_of_it():
+    rec = _rec("mind")
+    screen_thoughts.begin(rec, now=_at(0))
+    long = "I am reading the settings page carefully. " * 12 + "Its token is ghp_" + "q7Xk2Lm9Pz4Rt8Wv1Ny6Bc3Hd5Fj0Gs2Ka9Qe"
+    screen_thoughts.note_reasoning(rec, [long, "Moving on."], now=_at(1))
+    lines = screen_thoughts.snapshot(now=_at(1))["thinking"]["lines"]
+    assert [ln["text"] for ln in lines] == ["[hidden: looked like a secret]", "Moving on."]
+
+
+def test_a_finished_turn_keeps_its_lines_to_be_read_and_only_the_newest_does():
+    for i in range(2):
+        rec = _rec("mind")
+        screen_thoughts.begin(rec, now=_at(i))
+        screen_thoughts.note_reasoning(rec, [f"First {i}.", f"Then {i}."], now=_at(i))
+        screen_thoughts.end(rec, now=_at(i + 0.5))
+    old, new = screen_thoughts.snapshot(now=_at(3))["folded"]
+    assert "lines" not in old and old["text"] == "Then 0."
+    assert [ln["text"] for ln in new["lines"]] == ["First 1.", "Then 1."] and new["turn"] == rec.id
+
+
+async def test_the_closing_note_is_looked_for_soon_after_a_turn_ends(monkeypatch):
+    clock, reads = [1000.0], []
+
+    async def _rows(since):
+        reads.append(clock[0])
+        return []
+
+    monkeypatch.setattr(screen_thoughts, "_monotonic", lambda: clock[0])
+    monkeypatch.setattr(screen_thoughts, "_read_recent_rows", _rows)
+    await screen_thoughts.recent()
+    clock[0] += 5
+    await screen_thoughts.recent()
+    assert len(reads) == 1, "cached between turns"
+    rec = _rec("mind")
+    screen_thoughts.begin(rec)
+    screen_thoughts.end(rec)
+    clock[0] += 2
+    await screen_thoughts.recent()
+    assert len(reads) == 2, "read again right after an end"
+    clock[0] += 20
+    await screen_thoughts.recent()
+    assert len(reads) == 2, "then the slow cache again"
+
+
+def test_lines_keep_the_last_twenty_four_and_repeats_are_said_once():
+    rec = _rec("mind")
+    screen_thoughts.begin(rec, now=_at(0))
+    for i in range(26):
+        screen_thoughts.note_reasoning(rec, [f"Thought number {i}."], now=_at(i / 10))
+    screen_thoughts.note_reasoning(rec, ["Thought number 25."], now=_at(12))  # The same summary again
     lines = screen_thoughts.snapshot(now=_at(12))["thinking"]["lines"]
-    assert [ln["text"] for ln in lines] == [f"Thought number {i}." for i in range(2, 10)]
+    assert [ln["text"] for ln in lines] == [f"Thought number {i}." for i in range(2, 26)]
 
 
 def test_receipts_keep_the_last_twelve_and_never_carry_args():
@@ -282,7 +352,7 @@ def test_the_hooks_never_raise_on_odd_input():
 
 def test_the_turn_ledger_feeds_a_mind_turn_through_its_hooks():
     with provenance_service.source_context(wake_reason="evening"):
-        rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+        rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m")
     tl.note_response_reasoning(_reasoned("**Looking**\n\nNothing needs Ellis tonight."))
     tl.note_response_reasoning(_reasoned("**Looking**\n\nNothing needs Ellis tonight."))  # same response again
     tl.note_tool_started("leave_note")
@@ -300,7 +370,7 @@ def test_the_turn_ledger_feeds_a_mind_turn_through_its_hooks():
 
 
 def test_the_tool_start_hook_does_not_change_what_the_turn_records():
-    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m")
     tl.note_tool_started("leave_note")
     tl.note_tool_result("leave_note", "Left a note on Today.", ms=12)
     assert rec.tools == [{"n": "leave_note", "ok": True, "ms": 12}]
@@ -309,7 +379,7 @@ def test_the_tool_start_hook_does_not_change_what_the_turn_records():
 
 
 def test_a_chat_turn_through_the_hooks_leaves_nothing():
-    rec = tl.begin_turn(conversation_id="c1", source="chat", model="m", provider="openai")
+    rec = tl.begin_turn(conversation_id="c1", source="chat", model="m")
     tl.note_response_reasoning(_reasoned("Ellis wants the weather."))
     tl.note_tool_started("web_search")
     tl.note_tool_result("web_search", "sunny", ms=3)
@@ -319,7 +389,7 @@ def test_a_chat_turn_through_the_hooks_leaves_nothing():
 
 
 async def test_the_streamed_loop_hooks_feed_it_too():
-    rec = tl.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+    rec = tl.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m")
     screen_thoughts.begin(rec)
 
     async def _events():
@@ -339,7 +409,7 @@ def test_a_broken_stream_never_breaks_the_turn(monkeypatch):
 
     for name in ("begin", "note_reasoning", "tool_started", "tool_finished", "end"):
         monkeypatch.setattr(screen_thoughts, name, boom)
-    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+    rec = tl.begin_turn(conversation_id="edward-mind", source="mind", model="m")
     tl.note_response_reasoning(_reasoned("Fine."))
     tl.note_tool_started("leave_note")
     tl.note_tool_result("leave_note", "ok", ms=1)
@@ -362,7 +432,7 @@ async def test_the_live_route_serves_the_snapshot(monkeypatch):
     screen_thoughts.begin(rec)
     out = await screen_router.get_live()
     assert out["thinking"]["source"] == "pulse"
-    assert set(out) == {"thinking", "folded", "now", "recent"}
+    assert set(out) == {"thinking", "folded", "now", "recent", "moving"}
 
 
 async def test_the_live_route_never_500s(monkeypatch):
@@ -419,7 +489,8 @@ async def test_a_wake_in_the_non_streaming_loop_shows_its_tools_while_they_run(m
     after = screen_thoughts.snapshot()
     assert after["thinking"] is None
     assert after["folded"][-1] == {"text": "Biscuit's meds are due at 6.", "about": "evening",
-                                   "at": after["folded"][-1]["at"], "tools": 1}
+                                   "at": after["folded"][-1]["at"], "tools": 1,
+                                   "turn": during["turn"], "lines": during["lines"]}
     assert "hunter2" not in json.dumps(seen) + json.dumps(after)
 
     rec = tl.last_finished_turn()

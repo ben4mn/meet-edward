@@ -1,6 +1,6 @@
-// The folded pack in the chat (2026-09-25): one line that says what the
-// pack was, a real button that toggles the raw text (keyboard included),
-// and a bubble for anything that is not a pack.
+// The folded pack in the chat: one line that says what the pack was, a real
+// button that toggles the raw text (keyboard included), and a bubble for
+// anything that is not a pack.
 
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

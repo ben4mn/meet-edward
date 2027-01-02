@@ -45,3 +45,24 @@ describe("stableDeviceId", () => {
     assert.match(a, /^mac-web-/);
   });
 });
+
+// Where Ellis is working: surfaces name themselves, and the page inside Edward
+// for Mac leaves its Mac's presence to the app.
+import { deviceLabel, reportsPresence } from "../lib/presenceBeacon.ts";
+
+describe("deviceLabel", () => {
+  it("names a phone, an iPad, and a Mac browser the way Ellis would", () => {
+    assert.equal(deviceLabel("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", "iphone-pwa"), "iPhone");
+    assert.equal(deviceLabel("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X)", "iphone-pwa"), "iPad");
+    assert.equal(deviceLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/130", "mac-web"), "Mac browser");
+    assert.equal(deviceLabel("anything", "pi-hub"), "Household hub");
+  });
+});
+
+describe("reportsPresence", () => {
+  it("is off inside Edward for Mac (the app reports its Mac itself)", () => {
+    assert.equal(reportsPresence("Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 EdwardForMac/0.2.5", "mac-web"), false);
+    assert.equal(reportsPresence("Mozilla/5.0 (Macintosh) Chrome/130", "mac-web"), true);
+    assert.equal(reportsPresence("Mozilla/5.0 (Macintosh) EdwardForMac/0.2.5", "display"), true, "an explicit kind still reports");
+  });
+});

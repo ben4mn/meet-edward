@@ -1,6 +1,4 @@
-"""A fresh install starts with every skill off. The boot-time guard against
-a mass skill-disable (the 2026-07 incident) must not mistake that for the
-incident: it would put a false alarm on a new owner's Today."""
+"""A fresh install starts with every skill off."""
 
 from __future__ import annotations
 

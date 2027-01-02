@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 import { setOwnerName } from "../lib/owner.ts";
-import { didTitle, needTitle, type TodayDid, type TodayNeed } from "../components/today/todayModel.ts";
+import { didTitle } from "../components/today/didModel.ts";
+import { needTitle, type TodayDid, type TodayNeed } from "../components/today/todayModel.ts";
 import { greetingWithout } from "../components/today/heroModel.ts";
 import { SPEAK_LINE } from "../app/(display)/display/lib/thinkingModel.ts";
 
@@ -87,6 +88,6 @@ describe("greetingWithout and the owner's own name", () => {
 
 describe("the screen's speak line", () => {
   it("is the backend's wake_state.SPEAK_LINE, word for word", () => {
-    assert.equal(SPEAK_LINE, "Something came up — I left a note.");
+    assert.equal(SPEAK_LINE, "Something came up — I looked into it");
   });
 });

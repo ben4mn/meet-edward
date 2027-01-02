@@ -21,7 +21,7 @@ import { useMindNow, useSignals } from "./useSharedPoll";
  *
  *   presence — his mood, his one line and its tone (lib/screenPresence.ts):
  *              voice, chat turns, a running wake ("Thinking · morning
- *              wake"), what waits on the owner, workers, the quota, his hands.
+ *              wake"), what waits on the owner, the credit, his hands.
  *   cue      — something new arrived (a fresh alert, an event about to
  *              start): the screen turns it into a glance. Motion only; it
  *              never changes the line.
@@ -62,10 +62,17 @@ function hourIn(tz: string | undefined, now: Date): number {
 
 export function useEdwardState(
   tz?: string,
-  { audience = "owner" }: { audience?: PresenceAudience } = {},
+  {
+    audience = "owner",
+    pollMs,
+  }: {
+    audience?: PresenceAudience;
+    /** Slower polls for a screen that does not lip-sync voice (the hub). */
+    pollMs?: { signals: number; mindNow: number };
+  } = {},
 ): EdwardScreenState {
-  const signalsPoll = useSignals();
-  const mindPoll = useMindNow();
+  const signalsPoll = useSignals(pollMs?.signals);
+  const mindPoll = useMindNow(pollMs?.mindNow);
   const signals = signalsPoll.data;
   const mindNow = mindPoll.data;
 

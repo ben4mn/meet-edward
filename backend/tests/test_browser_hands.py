@@ -1,8 +1,6 @@
-"""Edward's hands in Ellis's Chrome (2026-09-07, second pass — Ellis: "now that
-he has my Chrome, 'put X on your screen' is: open a tab, go full screen,
-come back to /screen when done"). One coherent tool set, no headless
-shell, no screencast tile. Pure decisions are tested here; the extension
-socket and CDP are faked. Nothing here may reach osascript or Chrome."""
+"""Edward's hands in Ellis's Chrome. One coherent tool set, no headless shell, no screencast tile. Pure
+decisions are tested here; the extension socket and CDP are faked. Nothing here may reach osascript
+or Chrome."""
 
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +9,7 @@ import pytest
 
 from services import browser_ext_service as bx
 from services import browser_hands as bh
+from services import chrome_tabs
 from services import screen_service as ss
 
 pytestmark = pytest.mark.unit
@@ -44,6 +43,21 @@ class TestPageRead:
         assert "[4] checkbox Remember me (checked)" in out
         assert len(out) < bh.PAGE_TEXT_CHARS + 2_000
 
+    def test_a_login_says_whether_chrome_filled_it_in_and_never_what(self):
+        """Chrome keeps Ellis's logins and fills them in; Edward has to know so to press sign in."""
+        def line(**e):
+            return bh.format_page_read({"title": "Sign in", "elements": [{"ref": 1, "tag": "input", **e}]}).split("\n")[-1]
+
+        password = {"type": "password", "text": "Password"}
+        assert line(**password, filled="chrome") == "[1] password Password (filled by Chrome)"
+        assert line(**password, filled=True) == "[1] password Password (filled)"
+        assert line(**password, filled=False) == "[1] password Password (empty)"
+        # Chrome shows a login on the page and keeps it from scripts until the first press.
+        assert line(type="email", text="Email", value="", filled="chrome") == "[1] email Email (filled by Chrome)"
+        assert line(type="email", text="Email", value="owner@example.com", filled="chrome") \
+            == "[1] email Email (value: owner@example.com, filled by Chrome)"
+        assert line(type="email", text="Email", value="", filled=None) == "[1] email Email"
+
     def test_scroll_position_is_described(self):
         assert bh.scroll_phrase({"y": 0, "height": 4000, "viewport": 900}) == "top of page, 22% visible"
         assert bh.scroll_phrase({"y": 3100, "height": 4000, "viewport": 900}) == "bottom of page"
@@ -60,6 +74,18 @@ class TestPageRead:
         assert [e["ref"] for e in bh.find_elements(els, "search")] == [2]
         assert [e["ref"] for e in bh.find_elements(els, "BUTTON")] == [3]
         assert bh.find_elements(els, "") == []
+
+    @pytest.mark.parametrize("kind, written, value", [
+        ("date", "2026-12-01", "2026-12-01"), ("date", "12/1/2026", "2026-12-01"), ("date", "12012026", "2026-12-01"),
+        ("date", "Dec 1, 2026", "2026-12-01"), ("date", " December 1, 2026", "2026-12-01"),
+        ("time", "14:30", "14:30"), ("time", "2:30 pm", "14:30"), ("time", "2PM", "14:00"),
+        ("month", "12/2026", "2026-12"), ("month", "December 2026", "2026-12"),
+        ("datetime-local", "2026-12-01T14:30", "2026-12-01T14:30"), ("week", "2026-W49", "2026-W49"),
+        ("date", "December 1", "December 1"), ("date", "tomorrow", "tomorrow")])
+    def test_a_date_as_he_writes_it_becomes_what_the_field_takes(self, kind, written, value):
+        """What is missing (a year) is never made up: the field then turns it down, and he is told
+        the form."""
+        assert bh.field_date(kind, written) == value
 
     def test_scroll_deltas(self):
         assert bh.wheel_delta("down", 1) == (0, bh.SCROLL_STEP_PX)
@@ -125,7 +151,7 @@ class TestSteps:
                 return {"url": "https://x/" + name, "title": name}
             return fn
 
-        monkeypatch.setattr(bh, "navigate", await ok("navigate"))
+        monkeypatch.setattr(bh, "open_page", await ok("open_page"))
         monkeypatch.setattr(bh, "click", await ok("click"))
         monkeypatch.setattr(bh, "scroll", await ok("scroll"))
 
@@ -144,7 +170,7 @@ class TestSteps:
             {"action": "scroll"},
             {"action": "read"},
         ])
-        assert [c[0] for c in calls] == ["navigate", "click"]
+        assert [c[0] for c in calls] == ["open_page", "click"]
         assert "1. open" in out and "2. click" in out
         assert "3. type" in out and "failed" in out and "no element [9]" in out
         assert "scroll" not in out.split("failed", 1)[1] or "not run" in out
@@ -168,42 +194,48 @@ class TestExtensionLink:
         import services
         assert not (Path(services.__file__).parent / "screen_driver.py").exists()
 
-    async def test_hands_need_the_extension(self, monkeypatch):
-        monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
-        bh.set_working_tab(None)
+    async def test_hands_need_the_extension(self):
         with pytest.raises(bx.ExtensionUnavailable):
             await bh.read_page()
 
     async def test_hands_need_a_working_tab(self, monkeypatch):
         monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
         monkeypatch.setattr(bx, "connected", lambda: True)
-        bh.set_working_tab(None)
         with pytest.raises(bh.NoWorkingTab):
             await bh.click(1)
 
     async def test_a_detached_working_tab_is_let_go(self):
-        bh.set_working_tab(7)
-        bh._fullscreen = True
+        chrome_tabs.take(7)
+        chrome_tabs.full_screen(chrome_tabs.current(), True)
         await bh.on_event({"type": "event", "name": "detached", "tabId": 7, "params": {"reason": "target_closed"}})
         assert bh.working_tab() is None and bh.status()["fullscreen"] is False
-        bh.set_working_tab(8)
+        chrome_tabs.take(8)
         await bh.on_event({"type": "event", "name": "detached", "tabId": 9, "params": {}})
         assert bh.working_tab() == 8
         await bh.on_event({"type": "event", "name": "disconnected", "tabId": None, "params": {}})
-        assert bh.working_tab() is None
+        assert bh.working_tab() == 8
 
     def test_extension_speaks_the_methods_the_backend_calls(self):
         js = (ROOT / "chrome-extension" / "background.js").read_text()
         for method in ("tabs.list", "tabs.open", "tabs.activate", "tabs.close", "tabs.navigate", "tabs.capture",
-                       "windows.fullscreen", "attach", "detach", "cdp"):
+                       "windows.fullscreen", "attach", "detach", "cdp", "frames"):
             assert f'"{method}"' in js, method
         assert "captureVisibleTab" in js and "fullscreen" in js
         assert "screencastFrame" not in js
         manifest = (ROOT / "chrome-extension" / "manifest.json").read_text()
-        assert '"version": "0.2.0"' in manifest
+        assert '"version": "0.3.1"' in manifest
 
 
 # ---- the screen without the browser tile ------------------------------------------
+
+    def test_the_extension_asks_for_what_no_test_browser_can_miss(self):
+        """Google Chrome stops drawing a tab behind the one Ellis sees, and takes the focus from it,
+        so a page there may wait for ever."""
+        js = (ROOT / "chrome-extension" / "background.js").read_text()
+        follow = js[js.index("const follow"):js.index("async function attach")]
+        assert 'ask(target, "Emulation.setFocusEmulationEnabled", { enabled: true })' in follow
+        assert js.count("follow({ tabId") == 2       # The tab, and each frame of another site in it
+
 
 class TestScreenIsJustTilesAndOverlays:
     def test_no_web_kind_and_no_browser_tile(self):
@@ -228,94 +260,10 @@ class TestScreenIsJustTilesAndOverlays:
 # ---- tools --------------------------------------------------------------------------
 
 class TestTools:
-    def test_the_tool_set_is_the_whole_web_story(self):
-        from services.graph import tools as t
-        browser = {x.name for x in t.BROWSER_TOOLS}
-        assert browser == {"browser_tabs", "browser_open", "browser_use_tab", "browser_read", "browser_find",
-                           "browser_click", "browser_type", "browser_key", "browser_scroll", "browser_back",
-                           "browser_wait", "browser_fullscreen", "browser_steps", "browser_done"}
-        screen = {x.name for x in t.SCREEN_TOOLS}
-        assert screen == {"show_on_screen", "clear_screen", "compose_screen", "say_on_screen", "reset_screen_layout",
-                          "look_at_screen", "bring_up_screen"}
-        assert not hasattr(t, "set_screen_layout")  # the stage replaced the tile grid (2026-09-28)
-        assert not hasattr(t, "BROWSER_AUTOMATION_TOOLS")
-        assert not hasattr(t, "CANVAS_TOOLS")
-        for old in ("browse_web", "browse_my_chrome", "my_chrome_click", "browser_extract", "browser_screenshot"):
-            assert not hasattr(t, old), old
-
-    def test_docstrings_tell_one_story(self):
-        from services.graph import tools as t
-        d = t.browser_open.description
-        assert "Ellis's Chrome" in d and "fullscreen" in d
-        assert "headless" not in d and "hidden browser" not in d and "tile" not in d.lower()
-        assert "browser" not in t.show_on_screen.description.lower().split("kind")[0] or "browser_open" in t.show_on_screen.description
-        assert "web" not in t.show_on_screen.description.split("kind:")[1].split("seconds")[0] if "kind:" in t.show_on_screen.description else True
-        assert "browser_steps" in t.browser_click.description or "browser_read" in t.browser_click.description
-        manual = t.get_web_tools_description()
-        for name in ("web_search", "fetch_page_content", "browser_open", "browser_steps", "browser_fullscreen", "browser_done", "look_at_screen"):
-            assert name in manual, name
-        assert "Lightpanda" not in manual and "Tier" not in manual and "remote-debugging-port" not in manual
-
-    def test_registry_binds_both_sets_always_and_drops_the_legacy_skill(self):
-        from services import tool_registry as tr
-        assert "browser_automation" not in tr.SKILL_TOOL_MAPPING
-        assert "browser_automation" not in tr._SKILL_IDS
-        src = Path(tr.__file__).read_text()
-        assert "BROWSER_TOOLS" in src and "SCREEN_TOOLS" in src and "BROWSER_AUTOMATION_TOOLS" not in src
-        assert "get_web_tools_description" in src and "get_search_tools_description" not in src
-        from services import skills_service as sk
-        assert "browser_automation" not in sk.SKILLS if hasattr(sk, "SKILLS") else True
-
-    async def test_tools_explain_when_the_extension_is_not_connected(self, monkeypatch):
-        from services.graph import tools as t
-        monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
-        monkeypatch.setattr(bx, "connected", lambda: False)
-        bh.set_working_tab(None)
-        for tool, args in ((t.browser_tabs, {}), (t.browser_open, {"url": "https://x"}), (t.browser_read, {}),
-                           (t.browser_click, {"ref": 1}), (t.browser_steps, {"steps": [{"action": "read"}]})):
-            out = await tool.ainvoke(args)
-            assert "extension" in out and "chrome://extensions" in out, tool.name
-
-    async def test_tools_explain_when_no_tab_is_held(self, monkeypatch):
-        from services.graph import tools as t
-        monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
-        monkeypatch.setattr(bx, "connected", lambda: True)
-        bh.set_working_tab(None)
-        out = await t.browser_read.ainvoke({})
-        assert "browser_open" in out and "browser_use_tab" in out
-
     async def test_show_on_screen_points_web_asks_at_the_browser(self, monkeypatch):
         from services.graph import tools as t
         out = await t.show_on_screen.ainvoke({"kind": "web", "source": "https://www.twitch.tv/examplestreamer", "screen": "mini"})
-        assert "browser_open" in out and "fullscreen" in out.lower()
-
-    async def test_browser_open_opens_in_chrome_and_can_go_fullscreen(self, monkeypatch):
-        from services.graph import tools as t
-        monkeypatch.setattr(bx, "connected", lambda: True)
-        seen = {}
-
-        async def fake_open(url, *, new_tab=True, fullscreen=False):
-            seen.update(url=url, new_tab=new_tab, fullscreen=fullscreen)
-            return {"tab_id": 12, "url": url, "title": "examplestreamer - Twitch", "fullscreen": fullscreen}
-        monkeypatch.setattr(bh, "open_page", fake_open)
-
-        async def fake_read():
-            return "examplestreamer - Twitch — https://www.twitch.tv/examplestreamer\n\nLIVE"
-        monkeypatch.setattr(bh, "read_page", fake_read)
-        out = await t.browser_open.ainvoke({"url": "https://www.twitch.tv/examplestreamer", "fullscreen": True})
-        assert seen == {"url": "https://www.twitch.tv/examplestreamer", "new_tab": True, "fullscreen": True}
-        assert "tab 12" in out and "full screen" in out.lower() and "LIVE" in out
-
-    async def test_browser_done_clears_up_and_returns_to_the_screen(self, monkeypatch):
-        from services.graph import tools as t
-        monkeypatch.setattr(bx, "connected", lambda: True)
-
-        async def fake_release(*, close=False, back_to_screen=True):
-            return {"released": 12, "closed": close, "screen_tab": 3, "left_fullscreen": True}
-        monkeypatch.setattr(bh, "release", fake_release)
-        out = await t.browser_done.ainvoke({"close_tab": True})
-        assert "12" in out and "closed" in out and "screen" in out
-
+        assert 'chrome(action="open"' in out and "fullscreen" in out.lower()
 
 # ---- routers ------------------------------------------------------------------------
 
@@ -366,7 +314,7 @@ class TestPulse:
 
 class TestLookFallback:
     async def test_a_failed_screenshot_describes_the_scene_from_state(self, monkeypatch):
-        """The stage (2026-09-28): the fallback names the scene's pieces, not the old tiles."""
+        """The stage: the fallback names the scene's pieces, not the old tiles."""
         async def boom():
             raise RuntimeError("no display")
 
@@ -377,7 +325,7 @@ class TestLookFallback:
         monkeypatch.setattr(ss, "get_snapshot", snap)
         out = await bh.look("display")
         assert "Could not take a picture (no display)" in out
-        assert "its scene" in out and "pieces: clock, calendar, pets" in out and "tiles" not in out
+        assert "its scene" in out and "pieces: clock, calendar, working_on" in out and "tiles" not in out
 
 
 class TestStaleShows:
@@ -393,7 +341,7 @@ class TestStaleShows:
 
 class TestOpenIsForgiving:
     async def test_a_failed_fullscreen_does_not_fail_the_open(self, monkeypatch):
-        """Live, 2026-09-07: windows.fullscreen was unknown to a stale
+        """Live, windows.fullscreen was unknown to a stale
         extension and browser_open reported 'Opening the page failed' with
         the tab already open. The tab is the point; full screen is a note."""
         monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
@@ -409,7 +357,6 @@ class TestOpenIsForgiving:
                 return {"result": {"value": {"url": "https://x/a", "title": "A", "ready": "complete", "height": 10}}}
             raise AssertionError(method)
         monkeypatch.setattr(bx, "call", fake_call)
-        bh.set_working_tab(None)
         info = await bh.open_page("https://x/a", fullscreen=True)
         assert info["tab_id"] == 5 and bh.working_tab() == 5
         assert info["fullscreen"] is False and "full screen" in info["note"].lower()
@@ -437,7 +384,7 @@ class TestOperatorActions:
             return {"ok": True}
         monkeypatch.setattr(bx, "connected", lambda: True)
         monkeypatch.setattr(bx, "call", fake_call)
-        bh.set_working_tab(4)
+        chrome_tabs.take(4)
         out = await bh.act("close", tab_id=9)
         assert calls == [("tabs.close", {"tabId": 9})] and out == {"closed": 9}
         assert bh.working_tab() == 4
@@ -445,7 +392,7 @@ class TestOperatorActions:
         assert bh.working_tab() is None and out == {"closed": 4}
 
 
-# ---- one set of actions, two targets (AREA 2, 2026-10-11) ----------------------------
+# ---- one set of actions, two targets ----------------------------
 
 class _FakeTarget:
     """A CdpTarget that is neither Chrome nor the extension: a scripted page."""
@@ -478,7 +425,6 @@ class TestActionsTakeATarget:
     async def test_read_click_type_key_scroll_back_wait_on_a_given_target(self, monkeypatch):
         monkeypatch.setattr(bx, "connected", lambda: False)   # the extension is down: irrelevant here
         monkeypatch.setattr(bh, "SETTLE_MIN_S", 0)
-        bh.set_working_tab(None)
         t = _FakeTarget()
         assert "[1] button Go" in await bh.read_page(target=t)
         assert "[1] button Go" in await bh.find_on_page("go", target=t)
@@ -493,7 +439,7 @@ class TestActionsTakeATarget:
         assert "Input.dispatchKeyEvent" in methods
 
     async def test_screenshot_of_a_target_never_activates_a_tab(self, monkeypatch):
-        """look('chrome') must not switch Ellis's active tab (critique #17):
+        """look('chrome') must not switch Ellis's active tab:
         the picture comes from CDP Page.captureScreenshot on the target."""
         import base64
 

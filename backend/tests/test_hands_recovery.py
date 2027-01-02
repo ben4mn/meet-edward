@@ -1,11 +1,4 @@
-"""Edward's hands must come back on their own when Chrome dies quietly.
-
-2026-09-14: Chrome on the Mac relaunched itself window-less after a
-background update, a short session at 14:02 closed its profile, and the
-process lingered with zero renderers. The extension's service worker was
-unloaded, so it could never reconnect; the backend saw "a Chrome process"
-and never relaunched; Edward told Parker's thread nothing and went quiet.
-"""
+"""Edward's hands must come back on their own when Chrome dies quietly."""
 
 from __future__ import annotations
 
@@ -55,32 +48,3 @@ class TestExtensionStatus:
         monkeypatch.setattr(ext, "_disconnected_at", 1000.0)
         s = ext.status()
         assert s["enabled"] is False and "connected" not in s and "down_for_s" not in s
-
-
-class TestToolReplies:
-    def test_extension_down_reply_is_a_counted_failure_that_tells_owner(self, monkeypatch):
-        from services.graph.tools import _ext_reply
-        from services.turn_ledger import classify_tool_result
-
-        monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
-        text = _ext_reply()
-        assert text.startswith("Tool error:")
-        assert classify_tool_result(text) is not None
-        assert "tell ellis" in text.lower()
-        assert "silently" in text.lower() or "silent" in text.lower()
-
-    def test_hands_off_reply_is_a_counted_failure_too(self, monkeypatch):
-        from services.graph.tools import _ext_reply
-        from services.turn_ledger import classify_tool_result
-
-        monkeypatch.delenv("EDWARD_CHROME_HANDS", raising=False)
-        text = _ext_reply()
-        assert text.startswith("Tool error:") and "EDWARD_CHROME_HANDS" in text
-        assert classify_tool_result(text) is not None
-
-    def test_no_tab_reply_is_a_counted_failure(self):
-        from services.graph.tools import _no_tab_reply
-        from services.turn_ledger import classify_tool_result
-
-        assert classify_tool_result(_no_tab_reply()) is not None
-

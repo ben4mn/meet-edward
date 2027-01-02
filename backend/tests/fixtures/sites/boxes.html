@@ -1,0 +1,10 @@
+<!doctype html><title>Book a visit</title>
+<style>.box, .day { cursor: pointer } .off { cursor: default }</style>
+<h1>Appointment type</h1>
+<ul><li><div class="box" id="exam"><h4>Eye Exam</h4><span>glasses prescription</span></div></li>
+<li><div class="box"><h4>Contact Lenses</h4></div></li></ul>
+<table><tr><td class="day off">3</td><td class="day" id="d4">4</td></tr></table>
+<div class="box"><button>Back</button> to the doctors</div>
+<label class="box"><input type="checkbox"> Remind me</label>
+<p id="said"></p>
+<script>for (const id of ['exam', 'd4']) document.getElementById(id).addEventListener('click', () => { document.getElementById('said').textContent = 'picked ' + id; });</script>

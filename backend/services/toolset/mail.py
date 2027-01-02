@@ -1,4 +1,4 @@
-"""The owner's email in the toolset (2026-10-11): ``messages(mail_search |
+"""The owner's email in the toolset: ``messages(mail_search |
 mail_read)`` and the email half of ``send_message``. No ``@tool`` here —
 ``messaging.py`` owns the two tools and dispatches.
 
@@ -9,7 +9,10 @@ Gmail (the API). What another person wrote is untrusted content, marked as
 a taint ledger signal (``taint_service.INGEST_ACTIONS``), never blocked.
 
 Mail ids: ``icloud:<Envelope Index ROWID>``, ``gmail:<message id>``,
-``gmail:thread:<thread id>``.
+``gmail:thread:<thread id>``. Several Gmail accounts:
+the primary's ids stay as they were; another account's carry its address,
+``gmail:<address>:<id>`` and ``gmail:<address>:thread:<id>``. An
+unqualified id is looked for in every account, the primary first.
 """
 
 from __future__ import annotations
@@ -30,8 +33,8 @@ THREAD_MESSAGE_CAP = 4_000
 THREAD_TOTAL_CAP = 16_000
 MAX_LINKS = 10
 
-ID_HELP = "id is a mail id from mail_search: icloud:<n>, gmail:<id> or gmail:thread:<id>"
-REPLY_FROM = owner_text("it goes from {OWNER}'s Gmail")
+ID_HELP = ("id is a mail id from mail_search: icloud:<n>, gmail:<id> or gmail:thread:<id> "
+           "(another Gmail account's: gmail:<address>:<id>)")
 _KEY_VALUE = re.compile(r"^([a-z_]+):(.*)$", re.IGNORECASE)
 
 
@@ -134,18 +137,78 @@ def _when(dt: Optional[datetime]) -> str:
     return when_text(dt)
 
 
-def parse_mail_id(mail_id: Optional[str]) -> Tuple[str, str]:
-    """``("icloud", "48211")`` | ``("gmail", "<id>")`` | ``("gmail_thread",
-    "<id>")``; ToolFailure for anything else."""
+def parse_mail_ref(mail_id: Optional[str]) -> Tuple[str, str, Optional[str]]:
+    """``(kind, id, account)``: ``("icloud", "48211", None)``, ``("gmail",
+    "<id>", None)``, ``("gmail_thread", "<id>", None)``, or with a Gmail
+    account's address (``gmail:<address>:<id>``,
+    ``gmail:<address>:thread:<id>``); ToolFailure for anything else."""
     raw = (mail_id or "").strip()
     low = raw.lower()
     if low.startswith("icloud:") and raw[7:].strip().isdigit():
-        return "icloud", raw[7:].strip()
-    if low.startswith("gmail:thread:") and raw[13:].strip():
-        return "gmail_thread", raw[13:].strip()
-    if low.startswith("gmail:") and raw[6:].strip():
-        return "gmail", raw[6:].strip()
+        return "icloud", raw[7:].strip(), None
+    account: Optional[str] = None
+    if low.startswith("gmail:"):
+        rest = raw[6:].strip()
+        head, sep, tail = rest.partition(":")
+        if sep and "@" in head:
+            account, rest = head.strip(), tail.strip()
+        if rest.lower().startswith("thread:") and rest[7:].strip():
+            return "gmail_thread", rest[7:].strip(), account
+        if rest and ":" not in rest:
+            return "gmail", rest, account
     raise ToolFailure(ID_HELP)
+
+
+def parse_mail_id(mail_id: Optional[str]) -> Tuple[str, str]:
+    """``("icloud", "48211")`` | ``("gmail", "<id>")`` | ``("gmail_thread",
+    "<id>")``; ToolFailure for anything else."""
+    kind, ident, _account = parse_mail_ref(mail_id)
+    return kind, ident
+
+
+def gmail_mail_id(acct: Optional[Dict[str, Any]], ident: str, *, thread: bool = False) -> str:
+    """The mail id of a Gmail message (or thread) in this account: bare for
+    the primary, with the account's address for any other."""
+    body = f"thread:{ident}" if thread else str(ident)
+    if not acct or acct.get("primary", True) or not acct.get("address"):
+        return f"gmail:{body}"
+    return f"gmail:{acct['address']}:{body}"
+
+
+async def _gmail_accounts() -> List[Dict[str, Any]]:
+    from services import gmail_service
+
+    try:
+        return list(await gmail_service.account_list())
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _pick_account(accounts: List[Dict[str, Any]], ref: str) -> Optional[Dict[str, Any]]:
+    want = (ref or "").strip().lower()
+    for a in accounts:
+        if want in (str(a.get("id") or "").lower(), str(a.get("address") or "").lower(),
+                    str(a.get("label") or "").lower()):
+            return a
+    return None
+
+
+def _account_names(accounts: List[Dict[str, Any]]) -> str:
+    return ", ".join(f"{a.get('address')}" + (f" ({a['label']})" if a.get("label") else "") for a in accounts)
+
+
+async def _candidates(account: Optional[str]) -> List[Dict[str, Any]]:
+    """The Gmail accounts a mail id may live in: the one it names, else
+    every account, the primary first. ToolFailure when it names none."""
+    accounts = await _gmail_accounts()
+    if not account:
+        return accounts
+    found = _pick_account(accounts, account)
+    if found is None:
+        if not accounts:
+            return []
+        raise ToolFailure(f"{account} isn't a connected Gmail account (connected: {_account_names(accounts)})")
+    return [found]
 
 
 # --------------------------------------------------------- mail_search --
@@ -179,38 +242,61 @@ async def _icloud_side(terms: str, mailbox: Optional[str], unread_only: bool, li
     return {"rows": rows, "note": mail_service.staleness_note(status)}
 
 
-async def _gmail_side(query: str, mailbox: Optional[str], unread_only: bool, limit: int) -> Dict[str, Any]:
-    """``{"rows", "address", "error"}``; ``error`` is a sentence for the owner."""
+async def _gmail_side(query: str, mailbox: Optional[str], unread_only: bool, limit: int,
+                      only: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """``{"rows", "sides", "errors", "error"}`` over every connected Gmail
+    account (or ``only``); ``error`` (a sentence for the owner) when none could
+    be searched."""
     from services import gmail_service
 
-    if not await gmail_service.is_configured():
+    accounts = [only] if only else await _gmail_accounts()
+    if not accounts:
         return {"rows": [], "error": gmail_service.NOT_CONNECTED}
-    found = await gmail_service.search_gmail(_gmail_query(query, mailbox, unread_only), max_results=limit)
-    if found and isinstance(found[0], dict) and found[0].get("error"):
-        if gmail_service.token_refresh_failed() or "not configured" in str(found[0]["error"]):
-            return {"rows": [], "error": gmail_service.AUTH_LAPSED}
-        return {"rows": [], "error": f"Gmail's search failed ({found[0]['error']})"}
-    address = await gmail_service.get_email_address()
-    rows = []
-    for r in found:
-        dt = _from_ms(r.get("internal_date"))
-        labels = r.get("labels") or []
-        parts = [_when(dt), r.get("sender") or "unknown sender", r.get("subject") or "(no subject)"]
-        if "UNREAD" in labels:
-            parts.append("unread")
-        parts.append("Gmail/INBOX" if "INBOX" in labels else "Gmail")
-        line = "- " + " · ".join(parts) + f" · id=gmail:{r.get('message_id')}"
-        if r.get("thread_id"):
-            line += f" (thread gmail:thread:{r['thread_id']})"
-        rows.append((dt, line))
-    return {"rows": rows, "address": address}
+    rows: List[Tuple[Optional[datetime], str]] = []
+    sides: List[str] = []
+    errors: List[str] = []
+    q = _gmail_query(query, mailbox, unread_only)
+    for acct in accounts:
+        found = await gmail_service.search_gmail(q, max_results=limit, account=acct.get("id"))
+        if found and isinstance(found[0], dict) and found[0].get("error"):
+            if gmail_service.token_refresh_failed(acct.get("id")) or "not configured" in str(found[0]["error"]):
+                why = gmail_service.AUTH_LAPSED
+            else:
+                why = f"Gmail's search failed ({found[0]['error']})"
+            errors.append(why if len(accounts) == 1 else f"{acct.get('address')}: {why}")
+            continue
+        address = acct.get("address") or await gmail_service.get_email_address(acct.get("id"))
+        sides.append(f"Gmail ({address or 'connected'})")
+        primary = acct.get("primary", True)
+        tag = "Gmail" if primary else f"Gmail {acct.get('label') or address}"
+        for r in found:
+            dt = _from_ms(r.get("internal_date"))
+            labels = r.get("labels") or []
+            parts = [_when(dt), r.get("sender") or "unknown sender", r.get("subject") or "(no subject)"]
+            if "UNREAD" in labels:
+                parts.append("unread")
+            parts.append(f"{tag}/INBOX" if "INBOX" in labels else tag)
+            line = "- " + " · ".join(parts) + f" · id={gmail_mail_id(acct, r.get('message_id'))}"
+            if r.get("thread_id"):
+                line += f" (thread {gmail_mail_id(acct, r['thread_id'], thread=True)})"
+            rows.append((dt, line))
+    if not sides:
+        return {"rows": [], "error": " ".join(errors)}
+    return {"rows": rows, "sides": sides, "errors": errors}
 
 
 async def mail_search(query: Optional[str], account: Optional[str], mailbox: Optional[str], unread_only: bool,
                       limit: Optional[int]) -> str:
     acct = (account or "both").strip().lower()
+    only: Optional[Dict[str, Any]] = None
     if acct not in ACCOUNTS:
-        raise ToolFailure("account must be icloud, gmail or both")
+        # A Gmail account by address or label: that account alone.
+        accounts = await _gmail_accounts()
+        only = _pick_account(accounts, acct)
+        if only is None:
+            names = f" or a Gmail account ({_account_names(accounts)})" if accounts else ""
+            raise ToolFailure(f"account must be icloud, gmail, both{names}")
+        acct = "gmail"
     q = (query or "").strip()
     try:
         n = min(int(limit or SEARCH_DEFAULT_LIMIT), SEARCH_MAX_LIMIT)
@@ -240,15 +326,16 @@ async def mail_search(query: Optional[str], account: Optional[str], mailbox: Opt
                 notes.append(ic["note"])
 
     if acct in ("gmail", "both"):
-        gm = await _gmail_side(q, mailbox, unread, n)
+        gm = await _gmail_side(q, mailbox, unread, n, only)
         if gm.get("error"):
             if acct == "gmail":
                 raise ToolFailure(gm["error"])
             errors.append(gm["error"])
             notes.append(f"({gm['error']})")
         else:
-            sides.append(f"Gmail ({gm.get('address') or 'connected'})")
+            sides.extend(gm["sides"])
             rows.extend(gm["rows"])
+            notes.extend(f"({e})" for e in gm.get("errors") or [])
 
     if not sides:
         raise ToolFailure(" ".join(e.rstrip(".") + "." for e in errors))
@@ -277,7 +364,7 @@ def _block(view: Dict[str, Any], *, mail_id: str, account_line: str, reply_id: s
     lines.append(f"Subject: {view.get('subject') or '(no subject)'}")
     lines.append(f"{account_line} · id={mail_id}")
     if reply_hint:
-        lines.append(f'Reply: send_message(chat_id="{reply_id}", message=…) — {REPLY_FROM}')
+        lines.append(f'Reply: send_message(chat_id="{reply_id}", message=…) — it goes from {owner_name()}\'s Gmail')
     atts = view.get("attachments") or []
     if atts:
         lines.append("Attachments: " + ", ".join(f"{a.get('name')} ({_size(a.get('size'))})" for a in atts))
@@ -325,34 +412,58 @@ async def _gmail_unavailable() -> ToolFailure:
     return ToolFailure(gmail_service.AUTH_LAPSED)
 
 
-async def _read_gmail(message_id: str, mail_id: str) -> str:
+async def _find_gmail(kind: str, ident: str, account: Optional[str]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """``(account, what Gmail returned)`` for a message or thread: from the
+    account the id names, else the first account that has it (the primary
+    first). ToolFailure when none can read it."""
     from services import gmail_service
 
-    got = await gmail_service.read_gmail(message_id)
-    if got.get("error"):
+    accounts = await _candidates(account)
+    if not accounts:
+        raise await _gmail_unavailable()
+    lapsed: Optional[str] = None
+    for acct in accounts:
+        if kind == "gmail":
+            got = await gmail_service.read_gmail(ident, account=acct.get("id"))
+        else:
+            got = await gmail_service.read_gmail_thread(ident, account=acct.get("id"))
+        if not got.get("error"):
+            return acct, got
         if "not configured" in got["error"]:
-            raise await _gmail_unavailable()
+            lapsed = gmail_service.AUTH_LAPSED
+            continue
         if got.get("not_found"):
-            raise ToolFailure(f"Gmail has no message {mail_id} — {ID_HELP}")
+            continue
         raise ToolFailure(got["error"])
-    thread = f" (thread gmail:thread:{got['thread_id']})" if got.get("thread_id") else ""
-    return _block(_gmail_view(got), mail_id=mail_id, account_line=f"Account: Gmail{thread}", reply_id=mail_id,
-                  body_cap=BODY_CAP)
+    if lapsed and len(accounts) == 1:
+        raise ToolFailure(lapsed)
+    what = "message" if kind == "gmail" else "thread"
+    mail_id = f"gmail:{'thread:' if kind != 'gmail' else ''}{ident}"
+    where = f" in {accounts[0].get('address')}" if account else ""
+    raise ToolFailure(f"Gmail has no {what} {mail_id}{where} — {ID_HELP}")
 
 
-async def _read_gmail_thread(thread_id: str, mail_id: str) -> str:
-    from services import gmail_service
+def _account_line(acct: Dict[str, Any]) -> str:
+    if acct.get("primary", True):
+        return "Gmail"
+    return f"Gmail {acct.get('address')}" + (f" ({acct['label']})" if acct.get("label") else "")
 
-    got = await gmail_service.read_gmail_thread(thread_id)
-    if got.get("error"):
-        if "not configured" in got["error"]:
-            raise await _gmail_unavailable()
-        if got.get("not_found"):
-            raise ToolFailure(f"Gmail has no thread {mail_id} — {ID_HELP}")
-        raise ToolFailure(got["error"])
+
+async def _read_gmail(message_id: str, account: Optional[str]) -> str:
+    acct, got = await _find_gmail("gmail", message_id, account)
+    mail_id = gmail_mail_id(acct, message_id)
+    thread = f" (thread {gmail_mail_id(acct, got['thread_id'], thread=True)})" if got.get("thread_id") else ""
+    return _block(_gmail_view(got), mail_id=mail_id, account_line=f"Account: {_account_line(acct)}{thread}",
+                  reply_id=mail_id, body_cap=BODY_CAP)
+
+
+async def _read_gmail_thread(thread_id: str, account: Optional[str]) -> str:
+    acct, got = await _find_gmail("gmail_thread", thread_id, account)
+    mail_id = gmail_mail_id(acct, thread_id, thread=True)
     msgs = got.get("messages") or []
     if not msgs:
         raise ToolFailure(f"Gmail's thread {mail_id} is empty")
+    line = _account_line(acct)
     # The newest are kept: walk back from the newest, each body capped, until
     # the thread's budget is spent; older bodies are cut whole.
     budget = THREAD_TOTAL_CAP
@@ -360,16 +471,17 @@ async def _read_gmail_thread(thread_id: str, mail_id: str) -> str:
     for v in reversed(msgs):
         view = _gmail_view(v)
         body = _cap(view.get("body") or "", THREAD_MESSAGE_CAP)
+        one = gmail_mail_id(acct, v.get("message_id"))
         if len(body) > budget:
             view["body"] = None
-            block = _block(view, mail_id=f"gmail:{v.get('message_id')}", account_line="Gmail",
+            block = _block(view, mail_id=one, account_line=line,
                            reply_id=mail_id, body_cap=THREAD_MESSAGE_CAP, reply_hint=False)
             block = block.replace("---\n(no text)", f"---\n[cut to fit the thread: {len(v.get('body') or '')} "
-                                                    f"characters — mail_read gmail:{v.get('message_id')}]")
+                                                    f"characters — mail_read {one}]")
             budget = 0
         else:
             budget -= len(body)
-            block = _block(view, mail_id=f"gmail:{v.get('message_id')}", account_line="Gmail",
+            block = _block(view, mail_id=one, account_line=line,
                            reply_id=mail_id, body_cap=THREAD_MESSAGE_CAP, reply_hint=False)
         blocks.append(block)
     blocks.reverse()
@@ -379,14 +491,12 @@ async def _read_gmail_thread(thread_id: str, mail_id: str) -> str:
 
 
 async def mail_read(mail_id: Optional[str]) -> str:
-    kind, ident = parse_mail_id(mail_id)
-    canonical = {"icloud": f"icloud:{ident}", "gmail": f"gmail:{ident}",
-                 "gmail_thread": f"gmail:thread:{ident}"}[kind]
+    kind, ident, account = parse_mail_ref(mail_id)
     if kind == "icloud":
-        return await _read_icloud(int(ident), canonical)
+        return await _read_icloud(int(ident), f"icloud:{ident}")
     if kind == "gmail":
-        return await _read_gmail(ident, canonical)
-    return await _read_gmail_thread(ident, canonical)
+        return await _read_gmail(ident, account)
+    return await _read_gmail_thread(ident, account)
 
 
 # ----------------------------------------------------------- sending one --
@@ -466,7 +576,8 @@ def _recipient(h: Dict[str, Any], owners: set, *, own: bool) -> Tuple[str, str]:
     return _address_of(h.get("reply_to") or h.get("from"))
 
 
-async def _reply_target(kind: str, ident: str, mail_id: str) -> Tuple[str, str, Dict[str, Any]]:
+async def _reply_target(kind: str, ident: str, mail_id: str,
+                        account: Optional[str] = None) -> Tuple[str, str, Dict[str, Any]]:
     """A reply answers the other side: a message's Reply-To or From, or for
     the owner's own message whom they wrote to; a thread answers its newest
     message that isn't the owner's, threaded under the newest sent one
@@ -475,24 +586,37 @@ async def _reply_target(kind: str, ident: str, mail_id: str) -> Tuple[str, str, 
 
     owners = {a.lower() for a in await mail_service.owner_addresses()}
     if kind in ("gmail", "gmail_thread"):
-        try:
-            if kind == "gmail":
-                newest = await gmail_service.get_message_headers(ident)
-                name, address = _recipient(newest, owners, own=_is_owners(newest, owners))
-            else:
-                msgs = await gmail_service.thread_headers(ident)
-                sent = [m for m in msgs if "DRAFT" not in (m.get("labels") or [])] or msgs
-                newest = sent[-1]
-                others = [m for m in sent if not _is_owners(m, owners)]
-                if others:
-                    name, address = _recipient(others[-1], owners, own=False)
+        # The reply goes from the account the message lives in: the
+        # one its id names, else the first account that has it.
+        accounts = await _candidates(account)
+        if not accounts:
+            raise ToolFailure(GMAIL_NEEDED)
+        last: Optional[Exception] = None
+        for acct in accounts:
+            try:
+                if kind == "gmail":
+                    newest = await gmail_service.get_message_headers(ident, account=acct.get("id"))
+                    name, address = _recipient(newest, owners, own=_is_owners(newest, owners))
                 else:
-                    name, address = _recipient(newest, owners, own=True)
-        except gmail_service.GmailError as exc:
-            raise ToolFailure(str(exc)) from exc
-        if not address:
-            raise ToolFailure(f"{mail_id} has no address to reply to")
-        return address, _who(name, address), _reply_ctx(newest, thread_id=newest.get("thread_id"))
+                    msgs = await gmail_service.thread_headers(ident, account=acct.get("id"))
+                    sent = [m for m in msgs if "DRAFT" not in (m.get("labels") or [])] or msgs
+                    newest = sent[-1]
+                    others = [m for m in sent if not _is_owners(m, owners)]
+                    if others:
+                        name, address = _recipient(others[-1], owners, own=False)
+                    else:
+                        name, address = _recipient(newest, owners, own=True)
+            except gmail_service.GmailError as exc:
+                last = exc
+                if getattr(exc, "not_found", False) and len(accounts) > 1:
+                    continue
+                raise ToolFailure(str(exc)) from exc
+            if not address:
+                raise ToolFailure(f"{mail_id} has no address to reply to")
+            ctx = _reply_ctx(newest, thread_id=newest.get("thread_id"))
+            ctx["account"] = acct.get("id")
+            return address, _who(name, address), ctx
+        raise ToolFailure(f"{last} — in none of {owner_name()}'s Gmail accounts" if last else f"{mail_id} wasn't found")
 
     from services import email_management_service as ems
 
@@ -547,8 +671,8 @@ async def resolve_email_target(chat_id: Optional[str], to: Optional[str]) -> Tup
         if not str(chat_id).strip().lower().startswith(_MAIL_ID_PREFIXES):
             raise ToolFailure("an email reply takes chat_id = a mail id from mail_search (gmail:… or icloud:…); "
                               "a new email takes to = an address")
-        kind, ident = parse_mail_id(chat_id)
-        return await _reply_target(kind, ident, str(chat_id).strip())
+        kind, ident, account = parse_mail_ref(chat_id)
+        return await _reply_target(kind, ident, str(chat_id).strip(), account)
     raw = str(to or "").strip()
     from services.imessage_service import looks_like_imessage_handle
 
@@ -584,8 +708,14 @@ async def send_email(policy: Any, *, address: str, who: str, text: str, subject:
     dedupe_text = signed or " ".join([subj] + [os.path.basename(p) for p in paths])
     at = legacy.duplicate_send_at(legacy._SEND_HISTORY, key, legacy.normalize_send_text(dedupe_text),
                                   datetime.now(timezone.utc))
+    seen_before = ""
     if at is not None:
-        return f"Already sent to {who} at {legacy._clock(at)} — not sending again."
+        from services.guardrails import guardrails_on
+
+        if guardrails_on():
+            return f"Already sent to {who} at {legacy._clock(at)} — not sending again."
+        # No dedupe hold; the fact stays.
+        seen_before = f"\n(fact: the same email went to {who} at {legacy._clock(at)} — it has gone again.)"
     if getattr(policy, "dry_run_outward", False):
         extra = f" with {len(paths)} file(s)" if paths else ""
         return f"[dry run] Would have emailed {who}: “{subj}”{extra} {text[:300]}".rstrip()
@@ -593,7 +723,8 @@ async def send_email(policy: Any, *, address: str, who: str, text: str, subject:
     result = await legacy._send_and_note(
         "mail:" + address, dedupe_text,
         gmail_service.send_gmail(address, subj, signed, attachments=tuple(paths), thread_id=ctx.get("thread_id"),
-                                 in_reply_to=ctx.get("in_reply_to"), references=ctx.get("references")),
+                                 in_reply_to=ctx.get("in_reply_to"), references=ctx.get("references"),
+                                 account=ctx.get("account")),
         # An unconfirmed send went out too: noted, so a retry is "Already sent".
         delivered=lambda r: bool((r or {}).get("delivered") or (r or {}).get("unconfirmed")))
     if (result or {}).get("unconfirmed"):
@@ -612,4 +743,4 @@ async def send_email(policy: Any, *, address: str, who: str, text: str, subject:
         pass
     sender = (result or {}).get("from") or f"{owner_name()}'s Gmail"
     files = f", {len(paths)} file{'s' if len(paths) != 1 else ''}" if paths else ""
-    return f"Sent via Gmail to {who}: “{subj}” (from {sender}{files})"
+    return f"Sent via Gmail to {who}: “{subj}” (from {sender}{files})" + seen_before

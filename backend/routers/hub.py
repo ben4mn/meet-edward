@@ -1,8 +1,8 @@
 """REST API for the household hub (`/hub`) — the pet-station touchscreen."""
 
-from typing import List, Optional
+from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from services import hub_service
@@ -137,67 +137,18 @@ async def health():
 
 @router.get("/hub/photos")
 async def photos(seed: int = 0):
-    from services import hub_photos_service
+    """The kiosk's playlist: hidden photos dropped, the screensaver's
+    filter and order applied, and what is known about each photo."""
+    from services import hub_album_service
 
-    return hub_photos_service.list_photos(seed=seed)
-
-
-@router.get("/hub/photos/{name}")
-async def photo_file(name: str):
-    from fastapi.responses import FileResponse
-    from services import hub_photos_service
-
-    path = hub_photos_service.safe_photo_path(hub_photos_service.PHOTOS_DIR, name)
-    if path is None:
-        raise HTTPException(status_code=404, detail="Not found")
-
-    # Photos never change under a given name; let the Pi cache them so a
-    # slideshow isn't re-downloading the same JPEGs every cycle.
-    #
-    # nosniff because this directory is now writable from a browser: the
-    # extension whitelist decides the Content-Type, and we don't want a
-    # sniffer overruling it on something that isn't the JPEG it claims.
-    return FileResponse(
-        path,
-        headers={
-            "Cache-Control": "private, max-age=86400",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return await hub_album_service.kiosk_listing(seed)
 
 
-@router.post("/hub/photos")
-async def upload_photos(files: List[UploadFile] = File(...)):
-    """Add photos to the screensaver album from the phone.
+# The album itself (files, order, favourites, captions, tags) is one shared
+# set of routes (routers/hub_album.py).
+from routers.hub_album import build_album_router  # noqa: E402
 
-    Partial success is the normal case — pick twenty photos on an iPhone
-    and one of them will be a screen recording — so every file reports its
-    own outcome instead of one bad pick failing the batch.
-    """
-    from services import hub_photos_service
-
-    results = []
-    for upload in files:
-        data = await upload.read()
-        results.append(hub_photos_service.save_upload(data, upload.filename or ""))
-        await upload.close()
-
-    saved = [r for r in results if r["ok"]]
-    return {
-        "saved": saved,
-        "rejected": [r for r in results if not r["ok"]],
-        "saved_count": len(saved),
-        "converted_count": sum(1 for r in saved if r.get("converted")),
-    }
-
-
-@router.delete("/hub/photos/{name}")
-async def delete_photo(name: str):
-    from services import hub_photos_service
-
-    if not hub_photos_service.delete_photo(name):
-        raise HTTPException(status_code=404, detail="Not found")
-    return {"deleted": name}
+router.include_router(build_album_router("owner"), prefix="/hub")
 
 
 # ---------------------------------------------------------------------------
@@ -208,6 +159,17 @@ class HubSettingsPatch(BaseModel):
     slide_seconds: Optional[int] = None
     transition: Optional[str] = None
     edward_presents: Optional[bool] = None
+    order: Optional[str] = None
+    only: Optional[str] = None
+    show_clock: Optional[bool] = None
+    show_captions: Optional[bool] = None
+    memories: Optional[bool] = None
+    screensaver_minutes: Optional[int] = None
+    night_mode: Optional[str] = None
+    night_start: Optional[int] = None
+    night_end: Optional[int] = None
+    show_pets: Optional[bool] = None
+    weather_place: Optional[str] = None
 
 
 @router.get("/hub/settings")
@@ -240,10 +202,87 @@ class CanvasRequest(BaseModel):
 
 
 @router.get("/hub/canvas")
-async def get_canvas():
-    from services import hub_canvas_service
+async def get_canvas(after: int = 0):
+    """What is over the hub, and what Edward asked it to do since ``after``
+    (a page to turn to, a timer to start) — each command once."""
+    from services import hub_canvas_service, hub_command_service
     content = await hub_canvas_service.current()
-    return {"content": content.as_dict() if content else None}
+    return {"content": content.as_dict() if content else None,
+            "commands": await hub_command_service.pending(after)}
+
+
+@router.get("/hub/live")
+async def hub_live(after: int = 0, parts: Optional[str] = None, start: Optional[str] = None, days: int = 3):
+    """The kiosk's one poll: the canvas and Edward's commands since
+    ``after`` always, plus ``parts=glance`` (the slideshow's note and next
+    event) or ``parts=home`` (the counter). A failed part is null and named
+    in ``errors``; the others still answer."""
+    from services import hub_live_service
+
+    return await hub_live_service.snapshot(after=after, parts=parts, start=start, days=days)
+
+
+@router.get("/hub/kiosk")
+async def get_kiosk():
+    """What the panel last said about itself, and why voice cannot work there (if it cannot)."""
+    from services import hub_command_service
+    report = await hub_command_service.report()
+    return {"report": report, "voice": hub_command_service.voice_verdict(report)}
+
+
+@router.post("/hub/kiosk")
+async def post_kiosk(raw: Dict[str, Any]):
+    from services import hub_command_service
+    report = await hub_command_service.save_report(raw)
+    return {"report": report, "voice": hub_command_service.voice_verdict(report)}
+
+
+class AskRequest(BaseModel):
+    text: str
+    conversation_id: Optional[str] = None
+
+
+HUB_ASK_TIMEOUT_S = 85  # under the tunnel's 100 s, though the hub is on the LAN
+
+
+async def _run_hub_turn(text: str, conversation_id: str) -> str:
+    """One typed question from the panel: the household's turn, exactly as
+    the hub's voice runs it — never the owner's rights, and in Edward's own
+    spend share."""
+    from services import llm_spend
+    from services.conversation_service import conversation_exists, create_conversation, increment_message_count
+    from services.graph import chat_with_memory, get_graph
+    from services.settings_service import get_settings
+
+    if await conversation_exists(conversation_id):
+        await increment_message_count(conversation_id)
+    else:
+        await create_conversation(conversation_id, text[:50], channel="voice")
+    settings = await get_settings()
+    with llm_spend.own_work_scope():
+        return await chat_with_memory(
+            turn_source="hub_voice", message=text, conversation_id=conversation_id,
+            system_prompt=settings.system_prompt, model=settings.model, temperature=settings.temperature,
+            graph=await get_graph(),
+        )
+
+
+@router.post("/hub/ask")
+async def hub_ask(req: AskRequest):
+    """Ask Edward from the panel's keyboard: for a hub with no microphone,
+    or a kitchen too loud to talk in."""
+    import asyncio
+    import uuid
+
+    text = (req.text or "").strip()[:2000]
+    if not text:
+        raise HTTPException(status_code=422, detail="say something first")
+    conversation_id = req.conversation_id or str(uuid.uuid4())
+    try:
+        reply = await asyncio.wait_for(_run_hub_turn(text, conversation_id), HUB_ASK_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        reply = "That is taking me longer than a minute. I will leave a note here when it is done."
+    return {"reply": str(reply or "").strip() or "I have nothing to say to that.", "conversation_id": conversation_id}
 
 
 @router.post("/hub/canvas")
@@ -261,3 +300,105 @@ async def delete_canvas(by: str = "tap"):
     """A tap on the screen, or Settings. Records who dismissed it."""
     from services import hub_canvas_service
     return {"cleared": await hub_canvas_service.clear(by=by)}
+
+
+# ---------------------------------------------------------------------------
+# The counter (2026-11-09): messages, the shared calendar, the video shelf
+# ---------------------------------------------------------------------------
+
+
+class MessageRequest(BaseModel):
+    body: str
+    title: Optional[str] = None
+    kind: str = "note"
+    to: Optional[str] = None       # someone in the household, or "everyone"
+    sender: str = "hub"            # who is at the panel
+    seconds: int = 0
+
+
+@router.get("/hub/messages")
+async def hub_messages():
+    from services import hub_messages_service
+
+    return {"messages": await hub_messages_service.current()}
+
+
+@router.post("/hub/messages")
+async def post_hub_message(req: MessageRequest):
+    """A note typed at the panel, from one of the house to the other."""
+    from services import hub_messages_service
+
+    try:
+        return await hub_messages_service.post(body=req.body, title=req.title, kind=req.kind, to=req.to,
+                                               sender=req.sender, seconds=req.seconds)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+class SeenRequest(BaseModel):
+    person: Optional[str] = None
+
+
+@router.post("/hub/messages/{message_id}/seen")
+async def hub_message_seen(message_id: str, req: SeenRequest):
+    from services import hub_messages_service
+
+    if not await hub_messages_service.seen(message_id, req.person):
+        raise HTTPException(status_code=404, detail="Not found")
+    await hub_service.touch_hub_person(req.person)
+    return {"seen": message_id}
+
+
+@router.get("/hub/calendar")
+async def hub_calendar(start: Optional[str] = None, days: int = 7):
+    """The shared calendar, ``days`` local dates from ``start`` (default
+    today). ``available: false`` when it can't be read — never an empty week."""
+    from services import hub_calendar_service
+
+    return await hub_calendar_service.window(start, days)
+
+
+@router.get("/hub/videos")
+async def hub_videos():
+    from services import hub_video_service
+
+    return {"videos": await hub_video_service.shelf()}
+
+
+@router.get("/hub/videos/search")
+async def hub_video_search(q: str = ""):
+    """YouTube, searched. 502 when it cannot be reached or read."""
+    from services import hub_video_service
+
+    try:
+        return {"videos": await hub_video_service.search(q)}
+    except hub_video_service.SearchFailed as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+
+
+@router.get("/hub/weather")
+async def hub_weather():
+    """The weather where the house is: now, the next hours, the week. 503
+    when it has never been read, never a guess."""
+    from services import hub_weather_service
+
+    found = await hub_weather_service.current()
+    if found is None:
+        raise HTTPException(status_code=503, detail="The weather can't be read right now")
+    return found
+
+
+class PlayRequest(BaseModel):
+    url: str
+    title: Optional[str] = None
+
+
+@router.post("/hub/videos/play")
+async def hub_video_play(req: PlayRequest):
+    """Tap a video on the shelf back on."""
+    from services import hub_canvas_service
+
+    try:
+        return await hub_canvas_service.show(kind="video", title=req.title, source=req.url, shown_by="user")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))

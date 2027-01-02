@@ -1,7 +1,7 @@
 #!/bin/bash
-# Backup Edward's memory store (PostgreSQL) + graph DB, verify, and rotate.
+# Backup Edward's memory store (PostgreSQL), verify, and rotate.
 #
-# WHY: Edward's long-term memory (memories, memory_connections, documents,
+# WHY: Edward's long-term memory (memories, commitments, documents,
 # self_observations, conversations, the persistent_db schemas) lives only
 # in one local PostgreSQL instance with no redundancy. A bad migration,
 # disk failure, or an errant DELETE would be unrecoverable. This script is
@@ -12,8 +12,7 @@
 #      selective-restore-able).
 #   2. Validate the dump is readable (pg_restore -l) — a backup you can't
 #      read is not a backup.
-#   3. Best-effort copy of the kuzu graph DB file.
-#   4. Rotate: keep the last KEEP_DAILY dumps, prune older.
+#   3. Rotate: keep the last KEEP_DAILY dumps, prune older.
 #
 # Run as the Postgres superuser role -- with Homebrew's Postgres that is
 # your macOS user, the default here -- so it can also reach the edward_db_*
@@ -26,7 +25,7 @@
 #                       refused while it is not mounted (see the guard).
 #   EDWARD_BACKUP_USER  the role pg_dump connects as (default $PGUSER, else
 #                       your macOS user); EDWARD_DB_NAME (default edward).
-#   EDWARD_BACKUP_KEEP / EDWARD_BACKUP_KEEP_KUZU   how many to keep (14 / 3).
+#   EDWARD_BACKUP_KEEP  how many dumps to keep (default 14).
 #
 # Manual run:   bash backend/scripts/backup_memories.sh
 # Scheduled:    <prefix>.backup at 03:30 (scripts/install-launchagents.sh)
@@ -35,45 +34,38 @@ set -euo pipefail
 
 # Owner-only, everything this run writes: a dump is the whole database
 # (memories, conversations, widget tokens, push subscriptions, OAuth
-# tokens), and under the default umask it came out 0644 in a 0755 directory
-# that every local account (all in group staff) could read. The directory
-# and every dump are also chmod-ed below, for backups made before this.
+# tokens), and under the default umask every local account (all in group
+# staff) could read it. The directory and every dump are also chmod-ed below.
 umask 077
 
+# PATH before anything runs: the backup runs outside Edward's sandbox, whose
+# shell (running as the owner) can write ~/.local/bin, ~/bin and Homebrew's
+# bin. The system's own directories first, then postgresql@16's own pg_dump
+# (a newer client is fine, an older one refuses a pg16 server), then
+# Homebrew's; never the caller's PATH (edward_service_path).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 # shellcheck source=../../scripts/lib/edward-env.sh
 . "$REPO/scripts/lib/edward-env.sh"
+PATH="$(edward_service_path)"
+export PATH
 
-# 14 dumps plus 3 kuzu copies can reach tens of GB on a long-lived install;
-# point EDWARD_BACKUP_DIR at a bigger (or removable) disk when the internal
-# one cannot spare it.
+# Dumps can reach several GB on a long-lived install; point EDWARD_BACKUP_DIR
+# at a bigger (or removable) disk when the internal one cannot spare it.
 BACKUP_DIR="$(edward_expand_home "$(edward_env EDWARD_BACKUP_DIR "$HOME/edward-backups")")"
 DB_NAME="$(edward_env EDWARD_DB_NAME edward)"
 DB_USER="$(edward_env EDWARD_BACKUP_USER "${PGUSER:-$(id -un)}")"
-# The graph worker's default: GRAPHITI_DB_PATH, else
-# <FILE_STORAGE_ROOT>/graphiti.kuzu with the root relative to backend/.
-STORAGE_ROOT="$(edward_expand_home "$(edward_env FILE_STORAGE_ROOT ./storage)")"
-case "$STORAGE_ROOT" in /*) ;; *) STORAGE_ROOT="$REPO/backend/${STORAGE_ROOT#./}" ;; esac
-KUZU_DB="$(edward_expand_home "$(edward_env GRAPHITI_DB_PATH "$STORAGE_ROOT/graphiti.kuzu")")"
-KEEP_DAILY="$(edward_env EDWARD_BACKUP_KEEP 14)"   # keep ~2 weeks of daily dumps
-# The kuzu graph copy is ~5GB against a ~300MB dump, and the script itself
-# treats it as rebuildable from Postgres. Fourteen copies is ~56GB, which
-# filled this disk and took Postgres down on 2026-08-12, so it prunes harder.
-KEEP_KUZU="$(edward_env EDWARD_BACKUP_KEEP_KUZU 3)"
+KEEP_DAILY="$(edward_env EDWARD_BACKUP_KEEP 14)"
 PG_DUMP_BIN="${EDWARD_PG_DUMP_BIN:-pg_dump}"        # overridable for tests
 PG_RESTORE_BIN="${EDWARD_PG_RESTORE_BIN:-pg_restore}"
 # Written after a dump verifies; scripts/health_check.sh reads it. The deep
 # health check runs as bash under launchd, which cannot list a removable
 # volume, so without this it reported "no database backups" every morning
-# while the backups were fine (2026-09-25 audit).
+# while the backups were fine.
 HEALTH_STATE="$(edward_expand_home "$(edward_env EDWARD_HEALTH_STATE "${HOME:-}/.edward-health")")"
 BACKUP_STAMP_FILE="$(edward_expand_home "$(edward_env EDWARD_BACKUP_STAMP "$HEALTH_STATE/backup.ok")")"
 
-BREW_PREFIX="$(edward_brew_prefix)"
-# postgresql@16's own pg_dump first: a newer client on PATH is fine, an
-# older one refuses a pg16 server.
-export PATH="$BREW_PREFIX/opt/postgresql@16/bin:$BREW_PREFIX/bin:$BREW_PREFIX/sbin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 # The checkpoint GC below connects with the backend's own DATABASE_URL.
 if [ -z "${DATABASE_URL:-}" ]; then
   _url="$(edward_env DATABASE_URL "")"
@@ -97,8 +89,8 @@ case "$BACKUP_DIR" in
     fi
     # Mounted is not the same as writable. macOS gates removable volumes
     # behind TCC, and a LaunchAgent has no grant even when an interactive
-    # shell does — which is exactly how this broke on 2026-08-23: the run
-    # died on `tee` with a bare "Operation not permitted" and no clue why.
+    # shell does: the run would
+    # die on `tee` with a bare "Operation not permitted" and no clue why.
     # Probe first so the reason is in the log instead of a cryptic pipe error.
     if ! ( mkdir -p "$BACKUP_DIR" && touch "$BACKUP_DIR/.write-probe" ) 2>/dev/null; then
       echo "[$(date '+%Y-%m-%d %H:%M:%S')] FATAL: ${VOLUME_ROOT} is mounted but not writable by this process." >&2
@@ -117,20 +109,21 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 DUMP="$BACKUP_DIR/edward-db-$STAMP.dump"
 LOG="$BACKUP_DIR/backup.log"
 
-log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
-
-# 700 on the directory, 600 on what is in it (older dumps and copies
-# included). A filesystem without Unix permissions (an exFAT drive) may
-# refuse: that is a warning, never a reason to skip tonight's backup.
+# 700 on the directory, 600 on what is in it (older dumps included). A filesystem without Unix permissions (an exFAT drive) may
+# refuse: one warning line, never a reason to skip tonight's backup.
 lock_down() {
-  local f
+  local f failed=0
   for f in "$@"; do
     [ -e "$f" ] || continue
-    chmod 600 "$f" 2>/dev/null || echo "warn: could not chmod 600 $f" >&2
+    chmod 600 "$f" 2>/dev/null || failed=$((failed + 1))
   done
+  [ "$failed" -eq 0 ] || echo "warn: could not chmod 600 $failed file(s) in $BACKUP_DIR" >&2
+  return 0
 }
 chmod 700 "$BACKUP_DIR" 2>/dev/null || echo "warn: could not chmod 700 $BACKUP_DIR" >&2
-lock_down "$LOG" "$BACKUP_DIR"/edward-db-*.dump "$BACKUP_DIR"/graphiti-*.kuzu
+lock_down "$LOG" "$BACKUP_DIR"/edward-db-*.dump
+
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOG"; }
 
 log "=== backup start (db=$DB_NAME user=$DB_USER) ==="
 
@@ -183,7 +176,7 @@ fi
 GC_PYTHON="${EDWARD_GC_PYTHON:-$REPO/backend/.venv/bin/python}"
 if [ -x "$GC_PYTHON" ]; then
   # Invoke by path: the LaunchAgent's cwd is not backend/, so `-m scripts.…`
-  # fails with "No module named scripts" (caught on the first run, 2026-09-05).
+  # fails with "No module named scripts" (a LaunchAgent's first run found it).
   GC_SCRIPT="${EDWARD_GC_SCRIPT:-$REPO/backend/scripts/gc_checkpoints.py}"
   if GC_OUT="$("$GC_PYTHON" "$GC_SCRIPT" --apply --vacuum 2>&1)"; then
     log "checkpoint gc: $(echo "$GC_OUT" | tr '\n' ' ' | cut -c1-300)"
@@ -192,26 +185,10 @@ if [ -x "$GC_PYTHON" ]; then
   fi
 fi
 
-# 3. Best-effort kuzu graph copy (rebuildable from Postgres, so non-fatal).
-#    kuzu uses a WAL; a live copy may be slightly stale but is still a
-#    useful fallback. Postgres above is the source of truth.
-if [ -f "$KUZU_DB" ]; then
-  if cp "$KUZU_DB" "$BACKUP_DIR/graphiti-$STAMP.kuzu" 2>/dev/null; then
-    lock_down "$BACKUP_DIR/graphiti-$STAMP.kuzu"
-    log "kuzu graph copied (best-effort)"
-  else
-    log "warn: kuzu graph copy failed (non-fatal)"
-  fi
-fi
-
-# 4. Rotate — dumps keep KEEP_DAILY, kuzu copies keep the shorter KEEP_KUZU.
-log "rotating: keeping newest $KEEP_DAILY dumps, $KEEP_KUZU kuzu copies"
+# 3. Rotate — keep the newest KEEP_DAILY dumps.
+log "rotating: keeping newest $KEEP_DAILY dumps"
 # `|| true` on the ls: with pipefail, zero matches would abort the script.
 { ls -1t "$BACKUP_DIR"/edward-db-*.dump 2>/dev/null || true; } | tail -n +"$((KEEP_DAILY+1))" | while read -r old; do
-  log "  prune $old"
-  rm -f "$old"
-done
-{ ls -1t "$BACKUP_DIR"/graphiti-*.kuzu 2>/dev/null || true; } | tail -n +"$((KEEP_KUZU+1))" | while read -r old; do
   log "  prune $old"
   rm -f "$old"
 done

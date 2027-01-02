@@ -210,7 +210,7 @@ function dayKey(d: Date, tz: string | undefined): string {
 }
 
 /** "Today at 3:45 pm" / "Tomorrow at 7:00 am" / "Sat, Oct 3 at 9:00 am",
- *  in the owner's zone — the app's one clock format (L1, 2026-09-27). */
+ *  in the owner's zone — the app's one clock format (2026-09-27). */
 export function whenLine(iso: string | null | undefined, opts: { now?: Date; tz?: string } = {}): string {
   if (!iso) return "";
   const d = parseIso(iso);

@@ -1,4 +1,4 @@
-// R/G red for swipe-back in chat.
+// For swipe-back in chat.
 //
 // The URL (/chat?c=<id>) is the source of truth for which conversation is
 // on screen. Every way of opening a conversation must go through it, and

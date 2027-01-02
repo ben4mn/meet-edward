@@ -1,13 +1,5 @@
-"""
-Track G1: the main chat path builds its model through ``build_chat_llm``,
-never langchain's ``ChatAnthropic``.
-
-Every runtime LLM call goes through the ``llm_utils`` builders: Claude
-through ``ChatClaude`` (the ``anthropic`` SDK itself, never
-``langchain_anthropic``), the Codex fallback through its own adapter. The
-two holdouts at graph/nodes.py:72 and graph/streaming.py:74 migrated to
-the ``build_chat_llm`` helper.
-"""
+"""The chat path builds its model through ``llm_utils.build_chat_llm``, never ``langchain_anthropic``
+directly."""
 
 from __future__ import annotations
 
@@ -19,8 +11,8 @@ def test_llm_utils_has_build_chat_llm():
     from services import llm_utils
 
     assert hasattr(llm_utils, "build_chat_llm"), (
-        "llm_utils.build_chat_llm is missing — G1 requires a chat-tuned "
-        "GPT/OpenAI helper parallel to build_background_llm"
+        "llm_utils.build_chat_llm is missing: the chat path needs a "
+        "builder parallel to build_background_llm"
     )
 
 
@@ -36,12 +28,10 @@ def test_no_chatanthropic_imports_in_graph():
         path = backend / relpath
         text = path.read_text()
         assert "langchain_anthropic" not in text, (
-            f"{relpath} still imports from langchain_anthropic — G1 requires "
-            "it removed"
+            f"{relpath} still imports from langchain_anthropic"
         )
         assert "ChatAnthropic(" not in text, (
-            f"{relpath} still instantiates ChatAnthropic — G1 requires "
-            "migration to build_chat_llm"
+            f"{relpath} still instantiates ChatAnthropic; use build_chat_llm"
         )
 
 

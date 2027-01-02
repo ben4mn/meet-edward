@@ -35,8 +35,6 @@ SCRIBE_TIMEOUT_S = 90
 AUDIO_MAX_BYTES = 50 * 1024 * 1024
 VIDEO_FRAMES = 6
 VIDEO_FRAME_EDGE = 1024
-AVCONVERT_NO_AUDIO = 205
-
 _transcripts: "OrderedDict[Tuple[str, int, int], str]" = OrderedDict()
 _lock = threading.Lock()
 

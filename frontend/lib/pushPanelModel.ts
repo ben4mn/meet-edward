@@ -60,6 +60,7 @@ const SOURCE_LABEL: Record<string, string> = {
   llm: "from a chat",
   voice: "from a voice chat",
   voice_handoff: "from a voice chat",
+  chat_detached: "from a chat you left",
   approval: "needs your approval",
   interrupt: "couldn't wait",
   scheduled_event: "a reminder",

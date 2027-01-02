@@ -77,10 +77,9 @@ BLOATED_CLAUDE_MD_COMMIT = "49153d5"
 # ---------------------------------------------------------------------------
 
 HISTORICAL_PATHS: dict[str, tuple[str, ...]] = {
+    "backend/services/dream/": ("testing.md",),
     # LangSmith trace inspection, removed in c3d553e; the docs say it is gone.
     "langsmith_service.py": ("CLAUDE.md", "api.md"),
-    # The old claude-agent-sdk runner, deleted as dead code.
-    "claude_code_service.py": ("codex-and-orchestrator.md",),
     # The mind rebuild's deletions (Phases 3, 5, 7, 8), named where mind.md
     # says what each wake replaced.
     "wakeup_service.py": ("mind.md",),
@@ -94,10 +93,10 @@ HISTORICAL_PATHS: dict[str, tuple[str, ...]] = {
     "relationship_maintenance_job.py": ("mind.md",),
     "daily_execution_planner.py": ("mind.md",),
     "meeting_context_engine.py": ("mind.md",),
-    # The surplus queue, retired by the proactivity rebuild (2026-10-11);
-    # surplus.md is its retirement page.
-    "services/surplus_service.py": ("surplus.md",),
-    "surplus_jobs.py": ("surplus.md",),
+    "consolidation_service.py": ("memory.md",),
+    "contradiction_triage_service.py": ("memory.md",),
+    "consolidation_models.py": ("memory.md",),
+    "services/dream/": ("memory.md",),
 }
 
 # Built or written at runtime and gitignored, so whether they exist depends on
@@ -114,7 +113,12 @@ HISTORICAL_ROUTES: dict[tuple[str, str], tuple[str, ...]] = {
     # api.md's "Gone, and not to be documented again" line.
     ("POST", "/api/waitlist"): ("api.md",),  # deleted in ef5db5c
     ("POST", "/api/orchestrator/tasks"): ("api.md",),
+    # The Workers panel's config routes, retired with it.
+    ("GET", "/api/orchestrator/config"): ("api.md",),
+    ("PATCH", "/api/orchestrator/config"): ("api.md",),
     ("GET", "/api/consolidation/config"): ("api.md",),  # the config is in /status
+    ("POST", "/api/memories/backfill-tiers"): ("api.md", "memory.md"),
+    # The consolidation loop's switch, named by the plan that paused it.
 }
 
 # The backend's namespace. The docs also name routes that are not this app's —
@@ -643,6 +647,16 @@ def test_the_architecture_index_links_every_file():
     assert not unlisted, f"docs/architecture/README.md does not link: {unlisted}"
 
 
+def test_the_docs_count_the_tools_he_has():
+    """The docs name the number of tools he has."""
+    from services.toolset.names import TOOL_ORDER
+
+    bound = len(TOOL_ORDER)
+    for doc in ("README.md", "tool-loop.md"):
+        counts = re.findall(r"(\d+) tools\b(?= |\))", (ARCH_DIR / doc).read_text(encoding="utf-8"))
+        assert counts and set(map(int, counts)) == {bound}, (doc, counts)
+
+
 def test_allowlisted_names_are_really_gone():
     back = [t for t in HISTORICAL_PATHS if _is_live_path(t)]
     served = app_routes()
@@ -720,17 +734,17 @@ def test_the_lint_catches_what_is_gone():
 def test_the_lint_expands_the_route_shorthand():
     doc = Doc(
         "probe.md",
-        "| Workers | `GET /api/orchestrator/tasks/{id}`, `GET …/{id}/events`, "
-        "`POST …/{id}/cancel`, `GET /api/databases/{name}/tables`, "
+        "| Agents | `GET /api/agents/sessions/{id}`, `GET …/{id}/events`, "
+        "`POST …/{id}/stop`, `GET /api/databases/{name}/tables`, "
         "`GET …/tables/{table}/columns`, `POST /api/push/subscribe\\|unsubscribe`, "
         "`GET /api/display/{signals,alerts}`, `GET /api/widget?token=`, `WS /api/voice/ws` |",
         REPO,
     )
     routes = {(m, p) for _, _, m, p in documented_routes(doc)}
     assert routes == {
-        ("GET", "/api/orchestrator/tasks/{}"),
-        ("GET", "/api/orchestrator/tasks/{}/events"),
-        ("POST", "/api/orchestrator/tasks/{}/cancel"),
+        ("GET", "/api/agents/sessions/{}"),
+        ("GET", "/api/agents/sessions/{}/events"),
+        ("POST", "/api/agents/sessions/{}/stop"),
         ("GET", "/api/databases/{}/tables"),
         ("GET", "/api/databases/{}/tables/{}/columns"),
         ("POST", "/api/push/subscribe"),

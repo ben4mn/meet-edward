@@ -18,7 +18,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from services import auth_service, photo_door_auth
+from services import audit_token, auth_service, device_service, photo_door_auth
 from services.database import async_session
 
 # The household photo door (services/photo_door_auth.py).
@@ -36,16 +36,38 @@ PUBLIC_ROUTES = {
     "/api/auth/setup",
     "/api/webhook/twilio",
     "/api/webhook/twilio/whatsapp",
+    # ElevenLabs' post-call webhook: ElevenLabs-Signature checked in
+    # the route (services/call_service.verify_signature); 503 without a secret.
+    "/api/webhook/elevenlabs",
+    # ElevenLabs, as his phone rings (2026-12-21): a shared secret in
+    # X-Edward-Ring, compared in the route; 503 without one.
+    "/api/webhook/elevenlabs/ringing",
+    # ElevenLabs, when the voice on a call asks him something (2026-12-21): the
+    # same secret and header, checked before the body is read.
+    "/api/webhook/elevenlabs/ask",
     "/api/push/vapid-key",
     "/api/push/status",
     "/api/widget",
     "/api/widget/chat",
+    "/api/widget/picture",  # token-checked, like /api/widget
     "/api/presence/beacon",
-    "/api/presence/stream",
     "/api/alexa",
     "/api/gmail/oauth/callback",
     # The watchdog's mail check (no cookie): a verdict and warnings only.
     "/api/health/email",
+    # The hooks of Edward's coding sessions: the route itself answers
+    # only a loopback peer with no proxy header (client_ip.is_direct_loopback).
+    "/api/agents/event",
+    # A second model's review of a change he is about to put live, and whether
+    # this is a quiet moment to restart (agents/ship.py). Loopback only.
+    "/api/agents/review",
+    "/api/release/quiescent",
+    # Edward's own `edward settings` / `edward set` (2026-12-26), loopback only.
+    "/api/settings/own",
+    "/api/rules/own",
+    # `edward app`: his changes to the web app, and a look at it. Loopback only.
+    "/api/app/own",
+    "/api/app/see",
 }
 
 # The 401 an install without a password answers (the first-run flow only
@@ -68,6 +90,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
+        # Which surface this is (its own word, never a right): a turn it starts
+        # keeps it, detached ones too.
+        device_service.current_device.set(device_service.device_from(request.headers))
 
         # Skip non-API routes
         if not path.startswith("/api/"):
@@ -87,6 +112,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if path.startswith(PHOTO_DOOR_PREFIX):
             return await self._photo_door(request, call_next)
 
+        # An audit on this Mac: the health report and spend with the bearer
+        # token from ~/.edward-health/audit.token, only from a loopback peer
+        # with no proxy header (services/audit_token.py).
+        if audit_token.accepts(request):
+            return await call_next(request)
         # Verify authentication token — with or without a password set:
         # before setup nothing but the public routes answers.
         token = request.cookies.get("edward_token")

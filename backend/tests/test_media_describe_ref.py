@@ -1,6 +1,5 @@
 """media.hooks.describe_ref — the description the describer noted for an
-attachment reaches the placeholder text and saved history (pings-media-spec
-§3.5, Appendix A5)."""
+attachment reaches the placeholder text and saved history."""
 
 import pytest
 
@@ -12,8 +11,8 @@ pytestmark = pytest.mark.unit
 def test_a_noted_description_reaches_describe_ref_and_the_placeholder():
     hooks.note_description("attachment:449321", "screenshot of a Ticketmaster page, Riverside Fest, sold out")
     assert hooks.describe_ref("attachment:449321").startswith("screenshot of a Ticketmaster page")
-    text = hooks.placeholder({"rowid": 449321}, "[image: IMG_3533.heic attachment:449321]")
-    assert text == '[image: IMG_3533.heic attachment:449321 - "screenshot of a Ticketmaster page, Riverside Fest, sold out"]'
+    text = hooks.placeholder({"rowid": 449321}, "[image: IMG_1.heic attachment:449321]")
+    assert text == '[image: IMG_1.heic attachment:449321 - "screenshot of a Ticketmaster page, Riverside Fest, sold out"]'
 
 
 def test_unknown_refs_have_no_description():

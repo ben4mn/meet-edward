@@ -102,11 +102,71 @@ export interface ListItem {
   done: boolean;
   created_by: string | null;
   done_by: string | null;
+  /** Where in the shop it is (services/hub_list_service.aisle_for). */
+  aisle?: string;
 }
 
 export interface ListsResponse {
   lists: Record<string, ListItem[]>;
   names: string[];
+  aisles?: string[];
+  /** What this house keeps buying and does not have down: one-tap chips. */
+  usuals?: string[];
+}
+
+// ---- The counter: messages, the shared calendar, the video shelf ----
+
+export type MessageKind = "note" | "delivery" | "reminder" | "heads_up";
+
+export interface HubMessage {
+  id: string;
+  title: string | null;
+  body: string;
+  kind: MessageKind;
+  /** What it is about, when he said so: a name of lib/storyIcons.ts. */
+  icon?: string | null;
+  /** A name of the household (EDWARD_HOUSEHOLD), or "everyone". */
+  to: string;
+  sender: string;
+  created_at: string;
+  expires_at: string;
+  seen_by: string[];
+}
+
+export interface HubCalEvent {
+  id: string;
+  title: string;
+  start: string;
+  end: string;
+  all_day: boolean;
+  where: string;
+  calendar: string;
+  /** On the household's shared calendar. */
+  shared: boolean;
+}
+
+export interface HubCalDay {
+  date: string;
+  events: HubCalEvent[];
+}
+
+export interface HubCalendar {
+  start: string;
+  days_count: number;
+  today: string;
+  shared_calendar: string;
+  available: boolean;
+  reason?: string;
+  stale: boolean;
+  days: HubCalDay[];
+}
+
+export interface HubVideo {
+  url: string;
+  video_id: string | null;
+  title: string | null;
+  thumb: string | null;
+  played_at: string;
 }
 
 // ---- Health ----
@@ -181,8 +241,19 @@ export interface ModelsResponse {
 
 // ---- Photo screensaver ----
 
+export interface PhotoInfo {
+  name: string;
+  favorite: boolean;
+  hidden: boolean;
+  caption: string;
+  tags: string[];
+  taken: string | null;
+}
+
 export interface PhotosResponse {
   photos: string[];
+  /** Per-photo facts for captions (album rewrite, 2026-11-09). */
+  items?: Record<string, PhotoInfo>;
   skipped_unsupported: number;
   dir: string;
   dir_present: boolean;
@@ -190,10 +261,38 @@ export interface PhotosResponse {
 
 // ---- Screensaver settings ----
 
-export type SlideTransition = "crossfade" | "kenburns" | "slide";
+export type SlideTransition = "crossfade" | "kenburns" | "slide" | "mix";
 
 export interface HubSettings {
   slide_seconds: number;
   transition: SlideTransition;
   edward_presents: boolean;
+  order?: "shuffle" | "album" | "newest";
+  only?: string;
+  show_clock?: boolean;
+  show_captions?: boolean;
+  memories?: boolean;
+  /** Minutes untouched before the slideshow takes over; 0 = never. */
+  screensaver_minutes?: number;
+  night_mode?: "off" | "dim" | "black";
+  night_start?: number;
+  night_end?: number;
+  show_pets?: boolean;
+  /** The town the weather is for; empty = the time zone's city. */
+  weather_place?: string;
+}
+
+// ---- The one poll (GET /api/hub/live) ----
+
+export interface HubLive {
+  at: string;
+  /** null when the canvas could not be read this beat (keep what is up). */
+  canvas: { content: import("./canvas").CanvasContent | null; commands?: import("./live").HubCommand[] } | null;
+  settings?: HubSettings | null;
+  messages?: HubMessage[] | null;
+  calendar?: HubCalendar | null;
+  lists?: ListsResponse | null;
+  board?: HubBoard | null;
+  /** A part that failed, and why; that part is null and the last good copy stands. */
+  errors?: Record<string, string>;
 }

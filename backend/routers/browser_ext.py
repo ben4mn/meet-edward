@@ -108,12 +108,12 @@ async def browser_extension_status() -> Dict[str, Any]:
 
 @router.get("/browser/status")
 async def browser_status() -> Dict[str, Any]:
-    """Extension link, the tab Edward holds, full screen."""
+    """Extension link, the tabs Edward holds and for which task, full screen."""
     return browser_hands.status()
 
 
 class BrowserAction(BaseModel):
-    action: str                       # tabs | open | use | done | close | read | find | click | type | key | scroll | back | wait | fullscreen | steps | look
+    action: str                       # tabs | open | use | done | close | read | find | click | type | select | attach | key | scroll | back | wait | fullscreen | steps | look
     url: Optional[str] = None
     tab_id: Optional[int] = None
     ref: Optional[int] = None
@@ -126,10 +126,11 @@ class BrowserAction(BaseModel):
     url_contains: Optional[str] = None
     seconds: float = 10
     on: bool = True
-    close: bool = False
-    new_tab: bool = True
+    close: bool = True                # done: close the tabs he opened for the task
+    new_tab: bool = False             # open: another tab, not the one the task has
     fullscreen: bool = False
     at: str = "auto"
+    files: Optional[List[str]] = None  # attach: paths on this Mac
     steps: Optional[List[Dict[str, Any]]] = None
 
 

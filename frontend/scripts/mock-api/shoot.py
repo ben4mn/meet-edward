@@ -20,6 +20,7 @@ Examples
 Actions (a JSON list, run in order after the page's first screenshot):
     {"click": sel}               click (Playwright selector: css, text=…, role=…)
     {"tap": sel}                 tap (touch)
+    {"viewport": [w, h]}         resize the viewport live (fold / unfold a Duo)
     {"fill": sel, "text": s}     set an input's value
     {"type": sel, "text": s}     type key by key (optional "delay" ms)
     {"press": key}               keyboard press on the focused element ("Enter")
@@ -196,6 +197,9 @@ def main() -> int:
                         page.click(a["click"], timeout=timeout)
                     elif "tap" in a:
                         page.tap(a["tap"], timeout=timeout)
+                    elif "viewport" in a:
+                        # Fold / unfold mid-session (the iPhone Duo): resize live.
+                        page.set_viewport_size({"width": int(a["viewport"][0]), "height": int(a["viewport"][1])})
                     elif "fill" in a:
                         page.fill(a["fill"], a.get("text", ""), timeout=timeout)
                     elif "type" in a:

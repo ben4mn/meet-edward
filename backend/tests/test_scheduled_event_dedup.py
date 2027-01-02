@@ -1,12 +1,4 @@
-"""Duplicate scheduled-event guard.
-
-Regression (live, 2026-06-29): two heartbeat triggers created two
-near-identical "Announce on Echo devices: Walmart delivery is at the
-door..." events with the same scheduled_at, ~1 minute apart, and both
-fired — the house got the same Alexa announcement twice. create_event
-must treat a near-identical pending event at the same fire time as the
-same event and return it instead of inserting a twin.
-"""
+"""Duplicate scheduled-event guard."""
 
 from datetime import datetime, timedelta
 
@@ -31,7 +23,7 @@ async def _count_events() -> int:
 async def test_near_identical_event_at_same_time_is_deduped(clean_db):
     first = await create_event(
         description=(
-            "Announce on Echo devices: Walmart delivery is at the door: "
+            "Announce on Echo devices: The parcel is at the door: "
             "Purina Tidy Cats and 34 other items"
         ),
         scheduled_at=WHEN,
@@ -40,7 +32,7 @@ async def test_near_identical_event_at_same_time_is_deduped(clean_db):
     )
     second = await create_event(
         description=(
-            "Announce on Echo devices: Walmart delivery is at the door: "
+            "Announce on Echo devices: The parcel is at the door: "
             "Purina Tidy Cats Free and 34 other items"
         ),
         scheduled_at=WHEN,
@@ -71,7 +63,7 @@ async def test_same_description_different_time_is_not_deduped(clean_db):
 @pytest.mark.asyncio
 async def test_different_action_at_same_time_is_not_deduped(clean_db):
     await create_event(
-        description="Announce on Echo devices: Walmart delivery is at the door",
+        description="Announce on Echo devices: The parcel is at the door",
         scheduled_at=WHEN,
         delivery_channel="alexa",
     )
@@ -88,7 +80,7 @@ async def test_different_action_at_same_time_is_not_deduped(clean_db):
 async def test_completed_twin_does_not_block_a_new_event(clean_db):
     """Dedup only applies against events that have not fired yet."""
     first = await create_event(
-        description="Announce on Echo devices: Walmart delivery is at the door",
+        description="Announce on Echo devices: The parcel is at the door",
         scheduled_at=WHEN,
         delivery_channel="alexa",
     )
@@ -98,10 +90,25 @@ async def test_completed_twin_does_not_block_a_new_event(clean_db):
         await session.commit()
 
     second = await create_event(
-        description="Announce on Echo devices: Walmart delivery is at the door",
+        description="Announce on Echo devices: The parcel is at the door",
         scheduled_at=WHEN,
         delivery_channel="alexa",
     )
 
     assert second.id != first.id
     assert await _count_events() == 2
+
+
+@pytest.mark.asyncio
+async def test_a_twin_held_for_credit_is_still_the_same_event(clean_db):
+    """A paused event fires once credit is back, so a second trigger for the same happening must not
+    book it again beside it."""
+    from services.scheduled_events_service import pause_for_credit
+
+    first = await create_event(description="Announce on Echo devices: The parcel is at the door",
+                               scheduled_at=WHEN, delivery_channel="alexa")
+    await pause_for_credit([first.id])
+    second = await create_event(description="Announce on Echo devices: The parcel is at the door",
+                                scheduled_at=WHEN, delivery_channel="alexa")
+    assert second.id == first.id
+    assert await _count_events() == 1

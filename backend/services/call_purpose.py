@@ -1,17 +1,11 @@
-"""Who is spending: a task-local purpose label for Codex calls.
+"""Who is spending: a task-local purpose label for model calls.
 
-The spend ledger (``codex_calls.purpose``) names the job behind each call.
-A model built by ``build_background_llm`` is stamped with its caller; a
-chat-path turn (a wake, a research turn) is labelled by walking the stack,
-which names the tool loop rather than the job. A surplus job (2026-09-24,
-``services/surplus_service.py``) runs inside ``purpose_scope("surplus:<job>")``
-so every call it causes — the turn's own, and the extraction it spawns,
-which inherits the context — can be attributed to it and its spend shown
-per job in ``GET /api/health/spend``.
-
-``current_purpose()`` is what the ledger writer reads (the Codex adapter's
-``_call_context``, wired by the coordinator); a model built inside a scope
-can also be stamped directly with ``stamp(llm)``.
+The spend ledger (``llm_calls.purpose``) names the job behind each call. A
+model built by ``build_background_llm`` is stamped with its caller; a turn
+(a wake, a pulse) runs inside ``purpose_scope("mind:<reason>")``, so every
+call it causes — the turn's own, and the extraction it spawns, which inherits
+the context — is attributed to it. A model built inside a scope can also be
+stamped directly with ``stamp(llm)``.
 """
 
 from __future__ import annotations
@@ -22,7 +16,7 @@ from typing import Any, Iterator, Optional
 
 _purpose: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("edward_call_purpose", default=None)
 
-MAX_PURPOSE_CHARS = 60  # codex_calls.purpose is String(60)
+MAX_PURPOSE_CHARS = 60  # llm_calls.purpose is String(60)
 
 
 def current_purpose() -> Optional[str]:
@@ -32,7 +26,7 @@ def current_purpose() -> Optional[str]:
 
 @contextmanager
 def purpose_scope(label: str) -> Iterator[str]:
-    """Label every Codex call made inside (and in tasks created inside)."""
+    """Label every model call made inside (and in tasks created inside)."""
     value = str(label or "")[:MAX_PURPOSE_CHARS] or None
     token = _purpose.set(value)
     try:

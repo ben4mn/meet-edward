@@ -1,4 +1,4 @@
-// R/G red for how a photo is fitted to the screensaver frame.
+// For how a photo is fitted to the screensaver frame.
 //
 // 9 of Ellis's 36 photos are portrait. `cover` on a 16:9 panel crops a tall
 // photo to a middle band, which on family photos means cutting off heads.

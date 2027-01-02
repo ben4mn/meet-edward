@@ -1,11 +1,8 @@
 """services/expression_service.py — Edward's surfaces run on his judgment.
 
-Why (2026-09-03, Ellis): the widget and the household screen were being
-filled by a deterministic composer (doses, bowls). Ellis wants them to be
-Edward's: every pulse he looks at what is going on and decides — summarise
-the day's messages, get Ellis's attention, tell a joke, put a picture or a
-video on the screen, or leave things as they are. The composed card
-survives only as a fallback for when Edward cannot be reached.
+The widget and the household screen are Edward's: every pulse he looks at what
+is going on and decides what they show, or leaves them as they are. The
+composed card survives only as a fallback for when Edward cannot be reached.
 """
 
 import json
@@ -38,9 +35,10 @@ def _signals(**kw):
 class TestPrompt:
     def test_system_prompt_names_both_surfaces_and_who_sees_them(self):
         p = es.EXPRESSION_SYSTEM_PROMPT
-        for needle in ("update_widget", "update_widget_code", "show_on_screen", "clear_screen"):
+        for needle in ("update_widget", "widget_picture", "show_on_screen", "clear_screen"):
             assert needle in p
-        assert "household" in p.lower() and "ellis" in p.lower()   # the owner by name (EDWARD_OWNER_NAME)
+        assert "update_widget_code" not in p and "Scriptable" not in p
+        assert "household" in p.lower() and "owner" in p.lower()
         assert "leave" in p.lower()  # doing nothing is a valid choice
 
     def test_system_prompt_is_not_a_menu(self):
@@ -63,15 +61,14 @@ class TestPrompt:
         t = es.build_pulse_trigger(_signals(attention={"owner_present": False, "active_surface": None, "in_imessage_thread": None}))
         assert "away" in t.lower() or "not at" in t.lower()
 
-    def test_trigger_names_a_running_script_over_the_sections_it_hides(self):
-        """The phone runs a script in preference to sections (2026-09-27):
-        the pulse read its own old sections as what the widget said while
-        Friday's script was what the iPhone showed."""
+    def test_trigger_never_names_a_leftover_script(self):
+        """Scriptable is retired: the native widget never ran a script, so the pulse reads the
+        sections the phone really shows."""
         widget = {"subtitle": "Friday", "updated_by": "edward", "updated_at": "2026-09-25T20:00:00",
                   "has_script": True, "sections": [{"type": "text", "content": "Pet board: all fed"}]}
         t = es.build_pulse_trigger(_signals(current_widget=widget))
-        assert "custom Scriptable script" in t
-        assert "it currently says: " not in t
+        assert "Scriptable" not in t
+        assert "it currently says: " in t
 
 
 class TestPulse:
@@ -174,7 +171,7 @@ def _const(v):
 
 
 class TestWidgetContentsInTrigger:
-    """Regression (2026-09-03 20:20): after Biscuit's meds were retired, Edward
+    """After Biscuit's meds were retired, Edward
     left 'Biscuit is late — 3 doses late' on the widget because the trigger only
     told him the widget's subtitle ('House status'), not what it said."""
 
@@ -194,7 +191,7 @@ class TestWidgetContentsInTrigger:
 
 
 class TestSignalFacts:
-    """Regression (2026-09-03 20:22): with Biscuit off her protocol the board line
+    """With Biscuit off her protocol the board line
     said only 'bowls AM – PM –', so Edward kept believing his own earlier
     widget text ('3 doses late') and put it on the shared screen. The board
     summary must state plainly when nobody has medication scheduled, and the
@@ -223,24 +220,9 @@ class TestSignalFacts:
         assert "no longer true" in es.EXPRESSION_SYSTEM_PROMPT.lower()
 
 
-# ---------------------------------------------------------------------------
-# Evolution plan, 2026-09-14 (docs/pulse-evolution-plan-2026-09-14.md):
-# a lean turn, a short window with a durable memory, change-driven cadence.
-# ---------------------------------------------------------------------------
 
 class TestLeanTurn:
-    def test_pulse_tools_is_a_short_allowlist_of_surface_tools(self):
-        tools = set(es.LEGACY_PULSE_TOOLS)
-        assert {"update_widget", "update_widget_code", "clear_widget_code", "get_widget_state_tool",
-                "show_on_screen", "clear_screen", "compose_screen", "say_on_screen", "reset_screen_layout",
-                "bring_up_screen", "look_at_screen", "browser_open", "browser_done",
-                "web_search", "remember_search", "search_documents"} <= tools
-        assert not tools & {"send_message", "send_imessage", "execute_code", "spawn_worker",
-                            "send_push_notification", "schedule_event", "save_document", "wish_for_feature"}
-        assert "set_screen_layout" not in tools  # the stage replaced the tile grid (2026-09-28)
-        assert len(tools) < 35
-
-    async def test_pulse_turn_passes_the_allowlist_and_a_short_window(self, monkeypatch):
+    async def test_pulse_turn_passes_a_short_window(self, monkeypatch):
         calls = []
 
         async def fake_chat(**kw):
@@ -257,13 +239,12 @@ class TestLeanTurn:
         monkeypatch.setattr(es, "_quota_state", lambda: "ok")
         await es.run_expression_pulse("manual")
         kw = calls[0]
-        assert kw["allowed_tools"] == list(es.LEGACY_PULSE_TOOLS)
         assert kw["max_history_chars"] == es.PULSE_MAX_HISTORY_CHARS
         assert es.PULSE_MAX_HISTORY_CHARS <= 30_000
 
 
 class TestChangeDrivenCadence:
-    """Change-only since 2026-10-11 (``test_pulse_change_only.py`` has the
+    """Change-only (``test_pulse_change_only.py`` has the
     rest): messages and presence are not changes, and there are no floors."""
 
     def test_signal_parts_are_stable_for_the_same_pack(self):
@@ -313,7 +294,40 @@ class TestChangeDrivenCadence:
         assert not third.get("skipped") and len(calls) == 2
         assert "Since your last pulse" in calls[1]["message"] and "the pet board changed" in calls[1]["message"]
         detail = [r for r in recorded if r.get("kind") == "decision"][-1]["detail"]
-        assert detail["skipped_ticks"] == 1 and detail["changed"] == ["board"]
+        # What moved before the turn is ``moved``; ``changed`` is what the turn changed (nothing here: the
+        # signals read the same after).
+        assert detail["skipped_ticks"] == 1 and detail["moved"] == ["board"] and detail["changed"] == []
+
+    async def test_its_own_change_does_not_run_the_next_tick(self, monkeypatch):
+        calls = []
+        drawn = _signals(current_widget={"subtitle": "Dinner", "updated_by": "edward",
+                                         "updated_at": "2026-11-23T18:00:00", "sections": []})
+        state = {"sig": _signals()}
+
+        async def fake_chat(**kw):
+            calls.append(kw)
+            state["sig"] = drawn  # The turn drew the widget
+            return "Put dinner on the widget."
+
+        async def collect():
+            return state["sig"]
+
+        from services import event_ledger
+        monkeypatch.setattr(event_ledger, "record_event", lambda **kw: None)
+        es.reset_pulse_state()
+        monkeypatch.setattr(es, "collect_signals", collect)
+        monkeypatch.setattr(es, "_ensure_conversation", _const(None))
+        monkeypatch.setattr(es, "recent_decisions", _const([]))
+        monkeypatch.setattr(ms, "chat_with_memory", fake_chat)
+        monkeypatch.setattr(ms, "_settings", _const(_S()))
+        monkeypatch.setattr(ms, "_graph", _const(object()))
+        monkeypatch.setattr(es, "_quota_state", lambda: "ok")
+        monkeypatch.setattr(es, "widget_due", lambda *a, **k: False)
+        monkeypatch.setattr(es, "novelty_due", lambda **k: None)
+
+        await es.run_expression_pulse("cron")
+        second = await es.run_expression_pulse("cron")
+        assert len(calls) == 1 and second.get("skipped"), second
 
     def test_trigger_opens_with_what_changed(self):
         text = es.build_pulse_trigger(_signals(), changes="3 new messages; Ellis is now away")
@@ -335,17 +349,47 @@ class TestDurableMemory:
 
 
 class TestTurnOptions:
-    def test_chat_with_memory_takes_an_allowlist_and_a_window(self):
+    def test_chat_with_memory_takes_a_window(self):
         import inspect
         from services.graph import streaming
         params = inspect.signature(streaming.chat_with_memory).parameters
-        assert "allowed_tools" in params and "max_history_chars" in params
+        assert "max_history_chars" in params
         assert "max_chars" in inspect.signature(streaming._trim_checkpoint_history).parameters
 
-    def test_allowlist_keeps_only_named_tools(self):
-        from types import SimpleNamespace
-        from services.graph.streaming import _apply_tool_allowlist
-        tools = [SimpleNamespace(name="update_widget"), SimpleNamespace(name="send_message"), SimpleNamespace(name="web_search")]
-        kept = [t.name for t in _apply_tool_allowlist(tools, ["update_widget", "web_search"])]
-        assert kept == ["update_widget", "web_search"]
-        assert _apply_tool_allowlist(tools, None) is tools
+class TestCareIsNotForTheWidget:
+
+    def _widget_paragraph(self):
+        p = es.EXPRESSION_SYSTEM_PROMPT
+        return p[p.index("1. **Ellis's iPhone widget**"):p.index("2. **The household screen**")]
+
+    def test_the_widget_paragraph_keeps_feeding_and_medicine_off_the_card(self):
+        w = self._widget_paragraph().lower()
+        assert "feeding" in w and "medicine" in w
+        assert "bowls" in w and "a line tucked under" in w  # Not a footer or a stat either
+
+    def test_the_pets_themselves_are_still_fair_game(self):
+        w = self._widget_paragraph().lower()
+        assert "the pets themselves" in w
+        assert "statistics" not in w
+        from services import widget_cards
+        assert not any("statistic" in text for _k, text in widget_cards.SPARKS)
+        assert any(kind == "pets" for kind, _t in widget_cards.SPARKS)
+
+    def test_only_one_sentence_was_added_not_a_rulebook(self):
+        w = self._widget_paragraph().lower()
+        assert w.count("feeding") == 1 and w.count("dose") <= 1
+
+    def test_the_board_stays_in_the_pack_and_its_key(self):
+        s = _signals(board_summary="Biscuit: bowls AM ✓ PM –, 1 dose(s) late")
+        assert "1 dose(s) late" in es.build_pulse_trigger(s)
+        assert es.signal_parts(s)["board"] == "Biscuit: bowls AM ✓ PM –, 1 dose(s) late"
+
+    def test_a_board_change_is_said_to_be_the_screens_business(self):
+        line = es.describe_changes(["board"])
+        assert line.startswith("the pet board changed")
+        assert "not the widget" in line
+
+    def test_the_trigger_labels_the_board_for_the_screens(self):
+        t = es.build_pulse_trigger(_signals(board_summary="Biscuit: bowls AM ✓ PM –"))
+        line = next(x for x in t.splitlines() if x.startswith("Pet board"))
+        assert "not the widget" in line and "Biscuit: bowls" in line

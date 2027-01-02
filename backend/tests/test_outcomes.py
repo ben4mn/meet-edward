@@ -1,6 +1,6 @@
 """What came of what Edward said: ``classify_outcome`` and the sweep that runs it.
 
-Why (proactivity-spec §2.8, 2026-10-11): learning from being ignored needs
+Why: learning from being ignored needs
 honest outcomes. Lock-screen reads are invisible, and Ellis is often already
 mid-conversation when Edward speaks, so: a tapback or inline reply on
 Edward's message, a logged dose, or Ellis messaging the chat (only if he was
@@ -28,8 +28,8 @@ def item(**kw):
 
 
 def signals(**kw):
-    base = dict(verdict=None, push_opened_at=None, reaction_at=None, reply_at=None, care_logged_at=None,
-                owner_lines=(), owner_prior_in_chat_30m=False, note_dismissed_at=None)
+    base = dict(push_opened_at=None, reaction_at=None, reply_at=None, care_logged_at=None,
+                owner_lines=(), owner_prior_in_chat_30m=False, note_dismissed_at=None, note_answered_at=None)
     base.update(kw)
     return ns.OutcomeSignals(**base)
 
@@ -38,18 +38,16 @@ def line(chat, minutes, chat_name=None):
     return ns.OwnerLine(chat=chat, at=T0 + timedelta(minutes=minutes), chat_name=chat_name)
 
 
-def test_1_a_wrong_call_verdict_is_rejected_whatever_else():
-    s = signals(verdict="wrong_call", push_opened_at=T0 + timedelta(minutes=1))
-    assert ns.classify_outcome(item(), s, T0 + timedelta(hours=1)) == "rejected"
-
-
-def test_2_an_opened_push_is_opened():
+def test_1_an_opened_push_is_opened():
     s = signals(push_opened_at=T0 + timedelta(minutes=2))
     assert ns.classify_outcome(item(), s, T0 + timedelta(minutes=3)) == "opened"
 
 
-def test_2b_a_right_call_verdict_is_opened():
-    assert ns.classify_outcome(item(), signals(verdict="right_call"), T0) == "opened"
+def test_2_a_note_owner_answered_is_acted_whatever_the_hour_or_a_done():
+    """A question's card is answered on Today or in the chat, where no push is opened and no message of
+    his is seen."""
+    s = signals(note_answered_at=T0 + timedelta(hours=3), note_dismissed_at=T0 + timedelta(hours=4))
+    assert ns.classify_outcome(item(channel="note"), s, T0 + timedelta(hours=5)) == "acted"
 
 
 def test_3_a_tapback_on_edwards_message_is_acted():
@@ -93,9 +91,10 @@ def test_3_already_in_exchange_is_confounded_and_only_seen():
     assert ns.classify_outcome(item(), s, T0 + timedelta(hours=1)) == "seen"
 
 
-def test_4_a_dismissed_note_is_dismissed():
+def test_4_done_on_a_note_is_seen():
+    """Done means seen, never a dismissal."""
     s = signals(note_dismissed_at=T0 + timedelta(hours=2))
-    assert ns.classify_outcome(item(channel="note"), s, T0 + timedelta(hours=3)) == "dismissed"
+    assert ns.classify_outcome(item(channel="note"), s, T0 + timedelta(hours=3)) == "seen"
 
 
 def test_5_a_push_then_owner_active_elsewhere_within_ten_minutes_is_seen():
@@ -149,28 +148,29 @@ async def test_the_sweep_stamps_outcomes_on_spoken_noticings(clean_db):
     async with async_session() as s:
         rows = {r.id: r for r in (await s.execute(select(NoticingModel))).scalars()}
     assert rows["a"].outcome == "opened" and rows["a"].outcome_at is not None
-    assert rows["b"].outcome == "dismissed"
+    assert rows["b"].outcome == "seen"
     assert rows["c"].outcome is None
 
 
 @pytest.mark.integration
-async def test_a_wrong_call_on_the_speak_wake_is_rejected(clean_db):
-    import json
-
+async def test_a_note_owner_answered_is_acted_and_one_edward_settled_is_not(clean_db):
     from sqlalchemy import select
 
-    from services.database import NoticingModel, UserSignalModel, async_session
+    from services.database import EdwardNoteModel, NoticingModel, async_session
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     async with async_session() as s:
-        s.add(UserSignalModel(kind="mind_verdict", ref_id="77", detail_json=json.dumps({"verdict": "wrong_call"})))
-        s.add(NoticingModel(id="r", kind="deadline", category="family", claim="c", status="spoken", channel="note",
-                            ledger_id=77, surfaced_at=now - timedelta(minutes=30)))
+        for nid, reason in (("a", "answered"), ("e", "edward")):
+            s.add(EdwardNoteModel(id=f"note-{nid}", kind="mind", title="Which train?", body="…", needs_you=True,
+                                  created_at=now - timedelta(hours=1), resolved_at=now - timedelta(minutes=20),
+                                  resolved_reason=reason))
+            s.add(NoticingModel(id=nid, kind="deadline", category="travel", claim="c", status="spoken",
+                                channel="note", note_id=f"note-{nid}", surfaced_at=now - timedelta(hours=1)))
         await s.commit()
     await ns._sweep_outcomes(datetime.now(timezone.utc))
     async with async_session() as s:
-        r = (await s.execute(select(NoticingModel).where(NoticingModel.id == "r"))).scalar_one()
-    assert r.outcome == "rejected"
+        got = {r.id: r.outcome for r in (await s.execute(select(NoticingModel))).scalars()}
+    assert got == {"a": "acted", "e": None}
 
 
 @pytest.mark.integration

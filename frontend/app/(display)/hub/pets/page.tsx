@@ -3,7 +3,6 @@
 import "../hub.css";
 import { HubRoot } from "../components/HubRoot";
 
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { formatClock } from "@/lib/time";
@@ -112,9 +111,6 @@ export default function HubPage() {
   return (
     <HubRoot>
       <header className="hub-header">
-        <Link href="/hub" className="hub-back" aria-label="Back to hub home">
-          ‹
-        </Link>
         <div>
           <div className="hub-clock">
             {formatClock(clock)}

@@ -63,11 +63,39 @@ export function barActions(pathname: string): BarAction[] {
   return isNavActive(pathname, "/chat") ? ["history", "new-chat"] : ["search"];
 }
 
-/** The Edward tab's emerald pip: shown while he wants the owner (a held send or an
- *  unread thought), with an accessible name that says which. */
-export function edwardTabBadge(s: { unreadThoughts: number; approvalsWaiting: number }): { show: boolean; label: string } {
-  const parts: string[] = [];
-  if (s.approvalsWaiting > 0) parts.push(`${s.approvalsWaiting} waiting for your approval`);
-  if (s.unreadThoughts > 0) parts.push(`${s.unreadThoughts} new thought${s.unreadThoughts === 1 ? "" : "s"}`);
-  return { show: parts.length > 0, label: parts.length ? `Edward, ${parts.join(", ")}` : "Edward" };
+/** The Today tab's emerald pip: shown only while something truly waits on
+ *  the owner — a held send or an approval, a need on Today — with an accessible
+ *  name that says what. An unread receipt is not a demand (the owner's
+ *  phone showed 68 for them while nothing waited on him). A held send is a
+ *  Today need too, so it is counted once. It was on the Edward tab until
+ *  2026-12-21, pointing at a page where none of it was: a mark sits where
+ *  its things are, and no other tab carries one. */
+export function todayTabBadge(s: {
+  unreadThoughts?: number;
+  approvalsWaiting: number;
+  needsWaiting?: number | null;
+}): { show: boolean; label: string } {
+  const approvals = Math.max(0, s.approvalsWaiting || 0);
+  const total = Math.max(approvals, s.needsWaiting ?? 0);
+  if (total <= 0) return { show: false, label: "Today" };
+  const things = `${total} thing${total === 1 ? "" : "s"}`;
+  if (approvals === total) return { show: true, label: `Today, ${things} waiting for your approval` };
+  const held = approvals > 0 ? `, ${approvals} for your approval` : "";
+  return { show: true, label: `Today, ${things} waiting on you${held}` };
+}
+
+/** The dock's Edward tab breathes (a slow emerald ring) while a wake runs
+ *  — from Chat, it is the only sign he is working. Never where
+ *  the page already shows him live (Today's hero, the Edward tab's): one
+ *  loop per screen. Offline, nothing about now is known. */
+export function edwardTabBreathes(s: { pathname: string; waking: boolean; online: boolean }): boolean {
+  if (!s.waking || !s.online) return false;
+  return !(isNavActive(s.pathname, "/today") || isNavActive(s.pathname, "/settings"));
+}
+
+/** The chat tab is called "Chat" wherever the owner is (F10: "New chat"
+ *  read as an action label in the nav). On /chat its tap still starts a new
+ *  conversation, which its accessible name says. */
+export function dockChatLabel(pathname: string): { label: string; aria: string } {
+  return { label: "Chat", aria: chatTabAction(pathname) === "new" ? "New chat" : "Chat" };
 }

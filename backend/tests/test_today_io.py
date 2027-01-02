@@ -1,14 +1,4 @@
-"""Today's reads and its two new buttons, against the test database.
-
-The pure composer is pinned in ``tests/test_today_service.py``; this file
-pins what ``get_today`` gathers for it (UX pass 2026-09-25) and the two
-endpoints that make a card go away:
-
-* ``POST /api/notes/{id}/dismiss`` — a note leaves Today now (expires).
-* ``POST /api/today/heartbeat/{id}/done`` — a message card is stamped as
-  seen (``notified_at``, batch ``owner:done``), the same mark the mind puts
-  on what it considered, so neither Today nor the next wake lists it again.
-"""
+"""Today's reads and its two new buttons, against the test database."""
 
 from __future__ import annotations
 
@@ -37,7 +27,7 @@ async def _hb(session, eid, chat, *, minutes_ago, status="escalated", **kw):
     from services.database import HeartbeatEventModel
 
     session.add(HeartbeatEventModel(
-        id=eid, source="imessage", event_type="message_received", sender=kw.pop("sender", "x"),
+        id=eid, source=kw.pop("source", "imessage"), event_type="message_received", sender=kw.pop("sender", "x"),
         chat_identifier=chat, summary=kw.pop("summary", "hi"), triage_status=status,
         created_at=_utcnow_naive() - timedelta(minutes=minutes_ago), **kw))
 
@@ -51,8 +41,8 @@ async def test_one_chatty_thread_cannot_hide_the_others(clean_db):
 
     async with async_session() as s:
         for i in range(15):
-            await _hb(s, f"busy-{i}", "chat-busy", minutes_ago=i + 1)
-        await _hb(s, "quiet", "chat-quiet", minutes_ago=40)
+            await _hb(s, f"busy-{i}", "chat-busy", minutes_ago=i + 1, source="gmail")
+        await _hb(s, "quiet", "chat-quiet", minutes_ago=40, source="gmail")
         await s.commit()
     rows = await _heartbeat(datetime.now(timezone.utc))
     assert "quiet" in {r["id"] for r in rows}
@@ -122,40 +112,14 @@ async def test_the_minds_wakes_come_from_its_ledger(clean_db):
     assert [r["source"] for r in rows] == ["morning"]
 
 
-async def test_the_flags_live_notes_point_at_are_read_with_both_memories(clean_db):
-    from services.database import MemoryFlagModel, MemoryModel, async_session
-    from services.today_service import _note_flags
-
-    async with async_session() as s:
-        m1 = MemoryModel(content="Ellis's dentist is Dr. Novak", memory_type="fact", importance=0.6)
-        m2 = MemoryModel(content="Ellis's dentist is Dr. Park", memory_type="fact", importance=0.6)
-        s.add_all([m1, m2])
-        await s.flush()
-        open_flag = MemoryFlagModel(memory_id=m1.id, related_memory_id=m2.id, flag_type="contradiction",
-                                    description="two dentists", resolved=False)
-        done_flag = MemoryFlagModel(memory_id=m1.id, related_memory_id=m2.id, flag_type="contradiction",
-                                    description="old", resolved=True)
-        s.add_all([open_flag, done_flag])
-        await s.commit()
-        open_id, done_id = open_flag.id, done_flag.id
-    notes = [{"id": "n1", "href": f"/settings/dreaming?flag={open_id}"},
-             {"id": "n2", "href": f"/settings/memories?flag={done_id}"},
-             {"id": "n3", "href": "/settings/dreaming?flag=gone"},
-             {"id": "n4", "href": "/chat?c=edward-mind"}]
-    flags = await _note_flags(notes)
-    assert flags[open_id] == {"resolved": False, "memory_a": "Ellis's dentist is Dr. Novak",
-                              "memory_b": "Ellis's dentist is Dr. Park"}
-    assert flags[done_id]["resolved"] is True
-    assert "gone" not in flags
-
-
 async def test_get_today_carries_presence_overflow_and_a_compact_status(clean_db):
     from services.today_service import get_today
 
     feed = await get_today()
     assert set(feed["overflow"]) == {"note", "heartbeat"}
     assert isinstance(feed["did_since"], str) and feed["did_since"].endswith("Z")
-    assert set(feed["presence"]) == {"listening", "last_look_at", "mind"}
+    assert set(feed["presence"]) == {"listening", "last_look_at", "mind", "sessions",
+                                     "spent_today_usd"}
     assert set(feed["status"]) <= {"running", "last_triage_at"}
 
 
@@ -184,9 +148,9 @@ async def test_done_on_a_message_card_stamps_the_thread_seen(clean_db):
     from services.today_service import OWNER_DONE_BATCH_ID, _heartbeat
 
     async with async_session() as s:
-        await _hb(s, "m1", "chat-a", minutes_ago=9)
-        await _hb(s, "m2", "chat-a", minutes_ago=3)
-        await _hb(s, "late", "chat-a", minutes_ago=1)  # arrived after Today loaded
+        await _hb(s, "m1", "chat-a", minutes_ago=9, source="gmail")
+        await _hb(s, "m2", "chat-a", minutes_ago=3, source="gmail")
+        await _hb(s, "late", "chat-a", minutes_ago=1, source="gmail")  # Arrived after Today loaded
         await s.commit()
     async with await _client() as client:
         r = await client.post("/api/today/heartbeat/m2/done", json={"also": ["m1"]})
@@ -199,3 +163,47 @@ async def test_done_on_a_message_card_stamps_the_thread_seen(clean_db):
         assert m2.notified_at is not None and m2.notification_batch_id == OWNER_DONE_BATCH_ID
     rows = await _heartbeat(datetime.now(timezone.utc))
     assert {r["id"] for r in rows} == {"late"}
+
+
+async def test_done_on_a_reminder_card_hides_it_from_today_but_it_still_fires(clean_db):
+    from services.database import ScheduledEventModel, async_session
+    from services.today_service import _events, compose_today, TodayInputs
+
+    fire = _utcnow_naive() + timedelta(hours=5)
+    async with async_session() as s:
+        s.add(ScheduledEventModel(id="rem-1", description="Domain expires. Renew or let go.",
+                                  scheduled_at=fire, next_fire_at=fire, status="pending", created_by="edward",
+                                  event_metadata=json.dumps({"kind": "remind", "memory_id": "m-1"})))
+        await s.commit()
+    assert [n["id"] for n in compose_today(TodayInputs(events=await _events()))["needs"]] == ["event:rem-1"]
+    async with await _client() as client:
+        r = await client.post("/api/today/event/rem-1/done")
+        assert r.status_code == 200, r.text
+        assert r.json() == {"ok": True}
+        missing = await client.post("/api/today/event/nope/done")
+        assert missing.status_code == 404
+        today = (await client.get("/api/today")).json()
+    assert not [n for n in today["needs"] if n["id"] == "event:rem-1"]
+    async with async_session() as s:
+        row = await s.get(ScheduledEventModel, "rem-1")
+        assert row.status == "pending"  # The reminder still fires
+        meta = json.loads(row.event_metadata)
+        assert meta["memory_id"] == "m-1" and meta["today_done_at"]
+
+
+async def test_done_drops_the_cached_count_the_badge_reads(clean_db):
+    from services import today_service
+    from services.database import ScheduledEventModel, async_session
+
+    fire = _utcnow_naive() + timedelta(hours=5)
+    async with async_session() as s:
+        s.add(ScheduledEventModel(id="rem-2", description="Renew it", scheduled_at=fire, next_fire_at=fire,
+                                  status="pending", created_by="edward"))
+        await s.commit()
+    today_service._reset_needs_cache()
+    before = await today_service.needs_waiting()
+    assert before >= 1
+    async with await _client() as client:
+        assert (await client.post("/api/today/event/rem-2/done")).status_code == 200
+    # Within NEEDS_FRESH_S: without the reset the cached count would stand.
+    assert await today_service.needs_waiting() == before - 1

@@ -1,6 +1,6 @@
-// R/G red: renaming a conversation from the list (lib/conversationActions.ts).
-// PATCH /api/conversations/{id} {title} exists on the backend; the list's
-// "⋯" menu uses it. A title is trimmed, never empty, never a novel.
+// Renaming a conversation from the list (lib/conversationActions.ts). PATCH
+// /api/conversations/{id} {title} exists on the backend; the list's "⋯" menu
+// uses it. A title is trimmed, never empty, never a novel.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

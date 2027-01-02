@@ -57,9 +57,11 @@ export function focusedCardIndex(cards: ReadonlyArray<CardHandle | null | undefi
 
 /** What `e` (primary) or `x` (dismiss) runs on a card, or null. Never a
  *  navigation, never anything on a held send (Send, Don't send), and `x`
- *  is only ever a Done. */
+ *  is only ever a Done. A question is answered by its choices: `e` picks
+ *  none of them, and does not put it away. */
 export function keyAction(need: TodayNeed, kind: "primary" | "dismiss"): TodayAction | null {
   if (need.kind === "approval") return null;
   if (kind === "dismiss") return dismissAction(need);
+  if (need.ask) return null;
   return need.actions.find((a) => a.primary && a.method !== "GET") ?? null;
 }

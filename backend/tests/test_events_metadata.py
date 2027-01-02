@@ -1,5 +1,4 @@
-"""GET /api/events carries each event's metadata (review follow-up
-2026-09-26): the Edward tab tells a ``mind_wake`` he set for himself, a
+"""GET /api/events carries each event's metadata: the Edward tab tells a ``mind_wake`` he set for himself, a
 goal's check-in and the fixed ticks apart from Ellis's reminders, and that
 lives only in ``event_metadata``."""
 

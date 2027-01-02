@@ -1,8 +1,9 @@
-"""The owner's implicit verdicts from the UI — ``user_signals``.
+"""What the owner did in the apps, one small row each — ``user_signals``.
 
-The frontend posts a small row when the owner acts on a Today need (or the
-action fails). Kinds are an allowlist so the table cannot become a
-dumping ground; detail is capped. Pruned with the turn ledger.
+The web and the phone post one when the owner acts on a Today need (or the
+action fails). Never a grade: he is not asked for one. Kinds
+are an allowlist so the table cannot become a dumping ground; detail is
+capped. Pruned with the turn ledger.
 """
 
 from __future__ import annotations
@@ -17,12 +18,10 @@ logger = logging.getLogger(__name__)
 SIGNAL_KINDS = frozenset({
     "today_action",         # the owner ran a need's action (detail: need_kind, action)
     "today_action_failed",  # the action errored (detail: need_kind, action, error)
-    "chat_stopped",         # stop pressed (the ledger also sees this server-side)
-    "response_retry",       # the owner re-sent / regenerated
-    "feedback",             # free-form thumbs (detail: verdict, note)
-    "mind_verdict",         # the owner's "right call?" on a wake (ref_id: ledger id; detail: verdict, note)
     "idea_tried",           # "Try it" on a Today idea (ref_id: note id; detail: title)
     "idea_dismissed",       # "Not now" on a Today idea (ref_id: note id; detail: title)
+    "push_reply",           # The owner answered a notification from the lock screen (ref_id: push_log id;
+                            # detail: push_source, suggestion, new_thread — never his words)
 })
 MAX_DETAIL_CHARS = 1000
 

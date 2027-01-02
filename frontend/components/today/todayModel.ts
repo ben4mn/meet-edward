@@ -8,6 +8,7 @@
 // "escalated", tool names) reach a card. Pinned in __tests__/todayModel.test.ts.
 
 import { getOwnerName, ownerNamePattern } from "@/lib/owner";
+import { normaliseQuestion, type Question } from "@/lib/questions";
 import { formatRelative } from "@/lib/time";
 import { shortClock } from "./heroModel";
 
@@ -26,21 +27,6 @@ export interface TodayAction {
 
 export type NeedKind = "dose" | "calendar" | "heartbeat" | "email" | "open_loop" | "event" | "worker" | "note" | "approval";
 
-/** A contradiction the owner can answer in place: two memories, each resolving the flag. */
-export interface TodayChoiceOption {
-  id: string;
-  label: string;
-  text: string;
-  /** The id of the need's action that picks this option (keep_a / keep_b). */
-  action_id: string;
-}
-
-export interface TodayChoice {
-  flag_id: string;
-  question: string;
-  options: TodayChoiceOption[];
-}
-
 export interface TodayNeed {
   id: string;
   kind: NeedKind | string;
@@ -54,10 +40,11 @@ export interface TodayNeed {
   count?: number;
   /** Note cards: every note the card's Done clears. */
   note_ids?: string[];
-  choice?: TodayChoice;
   /** A held send's parts, when the backend sends them (`send`, review
    *  2026-09-26); `detail` keeps the one-line summary for older backends. */
   held?: { channel?: string; recipient?: string; text?: string; subject?: string };
+  /** The question it asks, answered on the card (2026-12-21). */
+  ask?: Question;
   actions: TodayAction[];
 }
 
@@ -97,6 +84,10 @@ export interface TodayPresence {
   listening: string[] | null;
   last_look_at: string | null;
   mind: TodayMindPresence;
+  /** Coding sessions working now, his and the owner's; null before the first listing. */
+  sessions?: { working: number } | null;
+  /** Dollars since his midnight; null when it could not be read. */
+  spent_today_usd?: number | null;
 }
 
 export interface TodayOverflow {
@@ -104,18 +95,73 @@ export interface TodayOverflow {
   heartbeat: number;
 }
 
+/** One thing Edward is working at over days (2026-11-08; backend
+ *  `pursuit_logic.today_card`). Not a need: the owner does not have to do
+ *  anything about it, which is the whole point of showing it apart. */
+export interface TodayWorkingOn {
+  id: string;
+  title: string;
+  goal: string;
+  status: string;
+  checks: number;
+  /** His own last stamped line on the log, or null before the first look. */
+  last_note: string | null;
+  last_check_ago: string | null;
+  /** Null unless the pursuit is active. */
+  next_check_in: string | null;
+  result: string | null;
+  /** 2026-12-20 (pursuit-hunt): finds he logged that the owner has not seen yet, and the newest one. */
+  finds_new?: number;
+  top_find?: TodayFind | null;
+  /** when the owner last had an update on it ("today", "yesterday", "Tue", "14 Dec"); null when never. */
+  last_update?: string | null;
+  /** what he does next; until when a pause holds; the question that waits on the owner. */
+  next_step?: string | null;
+  paused_until?: string | null;
+  waiting_on_owner?: { question: string; since: string | null } | null;
+}
+
+/** A listing he found for a pursuit (backend `pursuit_logic` find), as Today shows it. */
+export interface TodayFind {
+  title: string;
+  price: string | null;
+  /** http(s) only, else null. */
+  url: string | null;
+  image: string | null;
+}
+
+/** One of the owner's tasks in Sunday's "This week, for you" (backend
+ *  `today_service._this_week`): its last line, or how it ended. */
+export interface TodayWeekItem {
+  id: string;
+  title: string;
+  status: string;
+  line: string;
+  href: string;
+}
+
+/** Sunday's "This week, for you" section; null on every other day. A view
+ *  of the data, never a push. */
+export interface TodayThisWeek {
+  title: string;
+  items: TodayWeekItem[];
+}
+
 export interface TodayFeed {
   generated_at: string;
   needs: TodayNeed[];
   overflow: TodayOverflow;
+  working_on: TodayWorkingOn[];
+  /** Sundays only. */
+  this_week: TodayThisWeek | null;
   did: TodayDid[];
   did_since: string | null;
   conversations: TodayConversation[];
   thoughts_today: number;
   status: Record<string, unknown>;
   presence: TodayPresence | null;
-  // Goals and ideas left Today with unit G (2026-10-11); an older feed's
-  // `goals` / `ideas` are dropped by parseToday.
+  // Goals and ideas left Today with unit G; an older feed's `goals` / `ideas`
+  // are dropped by parseToday.
 }
 
 // ------------------------------------------------------------ normalise
@@ -174,18 +220,8 @@ function need(n: Obj): TodayNeed {
     if (typeof heldSrc[k] === "string" && (heldSrc[k] as string).trim()) held[k] = heldSrc[k] as string;
   }
   if (held.recipient || held.text) out.held = held;
-  if (isObj(n.choice) && Array.isArray(n.choice.options)) {
-    out.choice = {
-      flag_id: str(n.choice.flag_id),
-      question: str(n.choice.question),
-      options: arr(n.choice.options, (o) => ({
-        id: str(o.id),
-        label: str(o.label),
-        text: str(o.text),
-        action_id: str(o.action_id),
-      })),
-    };
-  }
+  const ask = normaliseQuestion(n.ask);
+  if (ask) out.ask = ask;
   return out;
 }
 
@@ -203,11 +239,38 @@ function presence(p: unknown): TodayPresence | null {
       next_wake_at: strOrNull(m.next_wake_at),
       next_wake_reason: strOrNull(m.next_wake_reason),
     },
+    sessions: isObj(p.sessions) && typeof p.sessions.working === "number" ? { working: p.sessions.working } : null,
+    spent_today_usd: typeof p.spent_today_usd === "number" ? p.spent_today_usd : null,
   };
 }
 
 /** Whatever /api/today (or a cached copy, or an older backend) sent, as a
  *  feed the page can render without optional chaining everywhere. */
+const httpOrNull = (v: unknown): string | null => {
+  const s = typeof v === "string" ? v.trim() : "";
+  return /^https?:\/\/\S+$/i.test(s) ? s : null;
+};
+
+function todayFind(v: unknown): TodayFind | null {
+  if (!isObj(v)) return null;
+  const title = str(v.title).trim();
+  if (!title) return null;
+  return { title, price: strOrNull(v.price), url: httpOrNull(v.url), image: httpOrNull(v.image) };
+}
+
+function thisWeek(v: unknown): TodayThisWeek | null {
+  if (!isObj(v)) return null;
+  const items = arr(v.items, (i) => ({
+    id: str(i.id),
+    title: str(i.title),
+    status: str(i.status, "active"),
+    line: str(i.line),
+    href: str(i.href) || `/settings/pursuits?p=${encodeURIComponent(str(i.id))}`,
+  })).filter((i) => i.id && i.title);
+  if (items.length === 0) return null;
+  return { title: str(v.title, "This week, for you"), items };
+}
+
 export function normalizeTodayFeed(raw: unknown): TodayFeed {
   const r = isObj(raw) ? raw : {};
   const overflow = isObj(r.overflow) ? r.overflow : {};
@@ -224,6 +287,27 @@ export function normalizeTodayFeed(raw: unknown): TodayFeed {
       href: str(d.href),
       ...(typeof d.count === "number" ? { count: d.count } : {}),
     })),
+    working_on: arr(r.working_on, (w) => ({
+      id: str(w.id),
+      title: str(w.title),
+      goal: str(w.goal),
+      status: str(w.status, "active"),
+      checks: num(w.checks),
+      last_note: strOrNull(w.last_note),
+      last_check_ago: strOrNull(w.last_check_ago),
+      next_check_in: strOrNull(w.next_check_in),
+      result: strOrNull(w.result),
+      finds_new: num(w.finds_new),
+      top_find: todayFind(w.top_find),
+      last_update: strOrNull(w.last_update),
+      next_step: strOrNull(w.next_step),
+      paused_until: strOrNull(w.paused_until),
+      waiting_on_owner:
+        isObj(w.waiting_on_owner) && str(w.waiting_on_owner.question).trim()
+          ? { question: str(w.waiting_on_owner.question).trim(), since: strOrNull(w.waiting_on_owner.since) }
+          : null,
+    })),
+    this_week: thisWeek(r.this_week),
     did_since: strOrNull(r.did_since),
     conversations: arr(r.conversations, (c) => ({
       id: str(c.id),
@@ -264,23 +348,20 @@ export function needHref(need: Pick<TodayNeed, "href" | "actions">): string {
 }
 
 /** The buttons a card shows. The whole card already opens `needHref`, so a
- *  link to the same place is not repeated; a choice's own actions are
- *  drawn as the choice, not as buttons. */
+ *  link to the same place is not repeated. */
 export function cardActions(need: TodayNeed) {
-  const choiceIds = new Set((need.choice?.options ?? []).map((o) => o.action_id));
   const href = needHref(need);
-  const { primary, secondary, links } = partitionActions((need.actions ?? []).filter((a) => !choiceIds.has(a.id)));
+  const { primary, secondary, links } = partitionActions(need.actions ?? []);
   return { primary, secondary, links: links.filter((l) => l.url !== href) };
 }
 
 /** A button's words. The backend's labels, except where plain words say it
- *  better: an approval sends or does not; Done beside a question skips it. */
+ *  better: an approval sends or does not. */
 export function actionLabel(need: TodayNeed, a: TodayAction): string {
   if (need.kind === "approval") {
     if (a.id === "approve") return "Send";
     if (a.id === "deny") return "Don't send";
   }
-  if (need.choice && a.id === "done") return "Skip";
   return a.label;
 }
 
@@ -288,19 +369,6 @@ export function actionLabel(need: TodayNeed, a: TodayAction): string {
  *  or a dose (those are decisions, not dismissals). */
 export function dismissAction(need: TodayNeed): TodayAction | null {
   return (need.actions ?? []).find((a) => a.method !== "GET" && (a.id === "done" || a.id === "dismiss")) ?? null;
-}
-
-/** "Both fine": the contradiction is not one. Resolves the flag without
- *  retiring either memory (the Dreaming panel's own PATCH). */
-export function bothFineAction(choice: TodayChoice): TodayAction {
-  return {
-    id: "both",
-    label: "Both fine",
-    method: "PATCH",
-    url: `/api/consolidation/flags/${encodeURIComponent(choice.flag_id)}`,
-    body: { resolved: true },
-    primary: false,
-  };
 }
 
 const CARE_LOG = /^\/api\/hub\/care\/[^/]+\/log$/;
@@ -319,7 +387,7 @@ export function undoFor(need: TodayNeed, a: TodayAction): TodayAction | null {
 /** "Remind <owner> to …" / "Remind me about …", the way a scheduled
  *  reminder's title names the owner: group 1 is to|about, group 2 the rest.
  *  Built at call time: the name arrives with /api/auth/status (lib/owner.ts). */
-function remindOwner(): RegExp {
+export function remindOwner(): RegExp {
   return new RegExp(`^Remind ${ownerNamePattern(getOwnerName())} (to|about) (.+)$`, "i");
 }
 
@@ -328,7 +396,6 @@ function remindOwner(): RegExp {
 export function needTitle(need: TodayNeed): string {
   if (need.kind === "approval") {
     const preview = approvalFor(need);
-    if (preview.kind === "codex") return "Let Edward start Codex?";
     if (preview.recipient) return `Send this to ${preview.recipient}?`;
   }
   if (need.kind === "email") {
@@ -402,7 +469,6 @@ export type NeedIcon =
   | "clock"
   | "worker"
   | "note"
-  | "question"
   | "mail"
   | "activity";
 
@@ -415,13 +481,13 @@ const KIND_ICON: Record<string, NeedIcon> = {
   open_loop: "loop",
   event: "clock",
   worker: "worker",
+  session: "worker", // a coding session that needs the owner or finished his ask
   note: "note",
 };
 
 export function needVisual(need: TodayNeed): { icon: NeedIcon; tone: Tone } {
   const tone = (TONES.has(need.tone) ? need.tone : "neutral") as Tone;
-  const isQuestion = need.kind === "note" && (need.choice != null || /[?&]flag=/.test(need.href ?? ""));
-  return { icon: isQuestion ? "question" : KIND_ICON[need.kind] ?? "activity", tone };
+  return { icon: KIND_ICON[need.kind] ?? "activity", tone };
 }
 
 /** Past this many cards the rest wait behind "+N more". */
@@ -429,7 +495,8 @@ export const NEEDS_CAP = 5;
 
 /** The cards to draw: needs being resolved are left out (so a refresh
  *  cannot bring one back mid-flight), then the cap, unless expanded. One
- *  past the cap just shows — "+1 more" costs as much as the card. */
+ *  past the cap just shows — "+1 more" costs as much as the card. The calm
+ *  home asks for one at a time (cap 1), and there one is one. */
 export function visibleNeeds(
   needs: TodayNeed[],
   resolving: ReadonlySet<string>,
@@ -437,7 +504,7 @@ export function visibleNeeds(
   cap = NEEDS_CAP,
 ): { shown: TodayNeed[]; more: number } {
   const live = needs.filter((n) => !resolving.has(n.id));
-  if (expanded || live.length <= cap + 1) return { shown: live, more: 0 };
+  if (expanded || live.length <= (cap === 1 ? 1 : cap + 1)) return { shown: live, more: 0 };
   return { shown: live.slice(0, cap), more: live.length - cap };
 }
 
@@ -468,21 +535,6 @@ export interface ApprovalPreview {
   truncated: boolean;
   /** A held email's subject. */
   subject?: string;
-  /** "Codex in a scratch directory", not "… to …" (a Codex session). */
-  connector?: "in";
-  /** A Codex session Edward asked to start, not a message (review 2026-09-27). */
-  kind?: "codex";
-}
-
-/** A held Codex session's parts, from the backend's `send` or a pending
- *  approval's stored args: where it runs and the whole task. Anything
- *  else: null. */
-export function codexHold(channelOrTool: string | null | undefined, task: unknown, where?: unknown): ApprovalPreview | null {
-  const c = (channelOrTool ?? "").trim().toLowerCase();
-  if (c !== "codex" && c !== "spawn_cc_worker") return null;
-  if (typeof task !== "string" || !task.trim()) return null;
-  const place = typeof where === "string" && where.trim() ? where.trim() : "a scratch directory";
-  return { channel: "Codex", recipient: place, text: task, truncated: false, connector: "in", kind: "codex" };
 }
 
 /** The backend's `send.channel` values that are a message to someone. */
@@ -517,8 +569,6 @@ export function approvalPreview(detail: string): ApprovalPreview {
  *  (the full text, never cut), else the summary line. */
 export function approvalFor(need: Pick<TodayNeed, "detail" | "held">): ApprovalPreview {
   const h = need.held;
-  const codex = codexHold(h?.channel, h?.text, h?.recipient);
-  if (codex) return codex;
   const isMessage = !h?.channel || MESSAGE_CHANNELS.has(h.channel.trim().toLowerCase());
   if (h && isMessage && (h.recipient || h.text)) {
     const parsed = approvalPreview(need.detail);
@@ -533,199 +583,11 @@ export function approvalFor(need: Pick<TodayNeed, "detail" | "held">): ApprovalP
   return approvalPreview(need.detail);
 }
 
-export interface Receipt {
-  title: string;
-  body?: string;
-  tone: "ok" | "neutral" | "edward" | "bad";
-  /** Where "Open" goes, when the receipt needs the owner to look. */
-  open?: string;
-}
-
-/** A send tool's own words for a delivery (services/graph/tools.py looks_delivered). */
-const SENT_TEXT = /^(iMessage sent|SMS sent|WhatsApp sent|Sent via iMessage|Email sent|Mail sent|Message sent)\b/i;
-const FAILURE_PREFIX = /^(Tool error:|Unknown tool:|BLOCKED:?|Error:)\s*/i;
-const FAILURE_TEXT = /^(Tool error|Unknown tool|BLOCKED|Error|Failed|Could not|Couldn't|Cannot|Can't)\b/i;
-
-function firstLine(text: string, max = 140): string {
-  let line = (text.split(/\r?\n/)[0] ?? "").replace(FAILURE_PREFIX, "").trim();
-  if (line.length > max) line = line.slice(0, max - 1).trimEnd() + "…";
-  return line ? line[0].toUpperCase() + line.slice(1) : "";
-}
-
-/** What POST /api/approvals/{id} said about the send it ran: delivered,
- *  not delivered, or unknown (null). `delivered` when the backend sends it;
- *  otherwise the tool's own words decide, and only a send's "… sent" is a
- *  delivery. */
-function approvedOutcome(result: unknown, isMessage: boolean): { delivered: boolean | null; text: string } {
-  if (!isObj(result)) return { delivered: null, text: "" };
-  const text = typeof result.result_text === "string" ? result.result_text.trim() : "";
-  if (typeof result.delivered === "boolean") return { delivered: result.delivered, text };
-  if (!text) return { delivered: null, text };
-  if (SENT_TEXT.test(text)) return { delivered: true, text };
-  if (isMessage || FAILURE_TEXT.test(text)) return { delivered: false, text };
-  return { delivered: true, text };
-}
-
-/** A held Codex session answered: "Started Codex" only on the server's word. */
-function codexReceipt(need: TodayNeed, a: TodayAction, result?: unknown): Receipt {
-  if (a.id === "deny") return { title: "Not started", tone: "neutral" };
-  const open = needHref(need);
-  const { delivered, text } = approvedOutcome(result, false);
-  if (delivered === true) return { title: "Started Codex", tone: "ok" };
-  if (delivered === false) {
-    const why = firstLine(text);
-    return { title: "Codex didn't start", ...(why ? { body: why } : {}), tone: "bad", open };
-  }
-  return { title: "I couldn't confirm it started", body: "Open the thread to check.", tone: "neutral", open };
-}
-
-/** The toast after an action went through: what happened, in plain words.
- *  A held send is "Sent" only when the server says it was delivered
- *  (review 2026-09-26: the approve POST is a 200 even when the send failed). */
-export function receiptFor(need: TodayNeed, a: TodayAction, result?: unknown): Receipt {
-  if (need.kind === "approval") {
-    const preview = approvalFor(need);
-    const who = preview.recipient;
-    if (preview.kind === "codex") return codexReceipt(need, a, result);
-    if (a.id === "approve") {
-      const open = needHref(need);
-      const { delivered, text } = approvedOutcome(result, preview.channel !== null);
-      if (delivered === true) return { title: who ? `Sent to ${who}` : "Sent", tone: "ok" };
-      if (delivered === false) {
-        const why = firstLine(text);
-        return {
-          title: who ? `Couldn't send to ${who}` : "That didn't go through",
-          ...(why ? { body: why } : {}),
-          tone: "bad",
-          open,
-        };
-      }
-      return { title: "I couldn't confirm it went", body: "Open the thread to check.", tone: "neutral", open };
-    }
-    if (a.id === "deny") return who ? { title: "Not sent", body: `${who} won't get it.`, tone: "neutral" } : { title: "Not sent", tone: "neutral" };
-  }
-  if (need.choice) {
-    if (a.id === "both") return { title: "Got it", body: "Both stay.", tone: "edward" };
-    const picked = need.choice.options.find((o) => o.action_id === a.id);
-    if (picked) return { title: "Got it", body: `I'll remember: ${picked.text}`, tone: "edward" };
-  }
-  if (need.kind === "dose" && CARE_LOG.test(a.url)) return { title: "Logged", body: need.title, tone: "ok" };
-  if (a.id === "snooze") return { title: "Snoozed until morning", body: need.title, tone: "neutral" };
-  if (a.id === "done" || a.id === "dismiss") return { title: "Done", body: needTitle(need), tone: "neutral" };
-  return { title: a.label || "Done", body: needTitle(need), tone: "neutral" };
-}
+// The toast an action leaves (receiptFor) lives in ./todayReceipt: TodayView
+// loads it when an action finishes, off Today's first load.
 
 // ------------------------------------------------------------ what I did
-
-export interface DidRowModel {
-  href: string | undefined;
-  /** Tap toggles the detail (digest rows whose detail is the point). */
-  expandable: boolean;
-  /** "Edward did" on an action — his choice, not a count of what he saw. */
-  badge: string | null;
-  /** Show the detail under the title from the start. */
-  inlineDetail: boolean;
-}
-
-/** How a "What I did" row behaves. An action (2026-09-25: "it must be
- *  obvious when he is choosing to take action") always opens its thought
- *  entry and shows what it did; other rows keep tap-to-expand. */
-export function didRowModel(d: TodayDid): DidRowModel {
-  const href = typeof d.href === "string" && d.href ? d.href : undefined;
-  if (d.kind === "action") return { href, expandable: false, badge: "Edward did", inlineDetail: true };
-  if (d.detail) return { href: undefined, expandable: true, badge: null, inlineDetail: false };
-  return { href, expandable: false, badge: null, inlineDetail: false };
-}
-
-/** The opening verbs of a scheduled task, as done. */
-const PAST_TENSE: Readonly<Record<string, string>> = {
-  check: "Checked",
-  look: "Looked",
-  send: "Sent",
-  text: "Texted",
-  call: "Called",
-  ask: "Asked",
-  tell: "Told",
-  email: "Emailed",
-  message: "Messaged",
-  ping: "Pinged",
-  follow: "Followed",
-  book: "Booked",
-  review: "Reviewed",
-  find: "Found",
-  update: "Updated",
-  research: "Researched",
-  confirm: "Confirmed",
-  order: "Ordered",
-  draft: "Drafted",
-  write: "Wrote",
-  read: "Read",
-  search: "Searched",
-  summarize: "Summarized",
-  summarise: "Summarised",
-  prepare: "Prepared",
-  prep: "Prepped",
-  plan: "Planned",
-  remember: "Remembered",
-  note: "Noted",
-  gather: "Gathered",
-  compare: "Compared",
-  track: "Tracked",
-  watch: "Watched",
-};
-
-const TRIAGE_TITLE = /^Triaged (\d+) messages?, noted (\d+), escalated (\d+)(?:, you handled (\d+))?/;
-
-/** A row's title without internal words: the message count ("Triaged 47
- *  messages, noted 6, escalated 4") reads as what it means to the owner. */
-export function didTitle(d: TodayDid): string {
-  const m = d.kind === "triage" ? TRIAGE_TITLE.exec(d.title) : null;
-  if (!m) {
-    // A reminder he fired was one he gave the owner; a reply in a chat named
-    // after its one person says the name once.
-    const reminded = d.kind === "event_fired" ? remindOwner().exec(d.title) : null;
-    if (reminded) return `Reminded you ${reminded[1].toLowerCase()} ${reminded[2]}`;
-    // A task he ran reads as done, not as a to-do (review 2026-09-26).
-    if (d.kind === "event_fired") {
-      const verb = /^([A-Za-z]+)(\s.*)$/.exec(d.title);
-      const past = verb ? PAST_TENSE[verb[1].toLowerCase()] : undefined;
-      if (verb && past) return `${past}${verb[2]}`;
-    }
-    const twice = /^(.* to )(.+?) in \2$/.exec(d.title);
-    return twice ? `${twice[1]}${twice[2]}` : d.title;
-  }
-  const [, total, , escalated] = m.map((x) => (x == null ? 0 : Number(x))) as number[];
-  return `Read ${plural(total, "message", "messages")} · ${escalated ? `${escalated} for you` : "nothing for you"}`;
-}
-
-/** An action's detail without the copy of its title the journal leads
- *  with ("Drafted a reply to Jordan: \"Sunday works\"" → the quote). */
-export function didDetail(d: TodayDid): string {
-  const detail = d.detail ?? "";
-  const counts = d.kind === "triage" ? TRIAGE_TITLE.exec(d.title) : null;
-  if (counts) {
-    const parts: string[] = [];
-    if (Number(counts[2])) parts.push(`noted ${counts[2]}`);
-    if (counts[4] && Number(counts[4])) parts.push(`you handled ${counts[4]}`);
-    const rest = detail.trim().replace(/[.]+$/, "");
-    if (rest) parts.push(rest);
-    const line = parts.join(" · ");
-    return line ? line[0].toUpperCase() + line.slice(1) : "";
-  }
-  const cut = detail.indexOf(": ");
-  if (cut < 4) return detail;
-  const head = detail.slice(0, cut).toLowerCase();
-  return d.title.toLowerCase().startsWith(head) ? detail.slice(cut + 2).trim() : detail;
-}
-
-const ERROR_TEXT = /\b\w*(Error|Exception)\b|Traceback|HTTP \d{3}|\bstatus \d{3}\b/;
-
-/** The folded wakes row's line: his last closing words, never an error. */
-export function wakesDetail(d: TodayDid): string | null {
-  const text = (d.detail ?? "").trim();
-  if (!text || ERROR_TEXT.test(text)) return null;
-  return `Last: ${text}`;
-}
+// (Row helpers live in ./didModel — below the fold, off Today's first load.)
 
 /** The folded row of every wake (it summarises the whole window, so it
  *  heads the section instead of sitting in one part of the day). */
@@ -734,94 +596,8 @@ export function splitDid(did: TodayDid[]): { wakes: TodayDid | null; rows: Today
   return { wakes, rows: did.filter((d) => d !== wakes) };
 }
 
-interface LocalStamp {
-  day: number; // days since epoch, local
-  hour: number;
-}
-
-function localStamp(date: Date, tz: string | undefined): LocalStamp {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: tz,
-    year: "numeric",
-    month: "numeric",
-    day: "numeric",
-    hour: "numeric",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value ?? 0);
-  return { day: Math.round(Date.UTC(get("year"), get("month") - 1, get("day")) / 86_400_000), hour: get("hour") % 24 };
-}
-
-const NIGHT_ENDS = 5;
-const EVENING_STARTS = 17;
-
-function partLabel(hour: number): string {
-  if (hour < 12) return "This morning";
-  if (hour < EVENING_STARTS) return "This afternoon";
-  return "This evening";
-}
-
-function part(hour: number): number {
-  if (hour < NIGHT_ENDS) return 0;
-  if (hour < 12) return 1;
-  if (hour < EVENING_STARTS) return 2;
-  return 3;
-}
-
-function bucketLabel(at: LocalStamp, now: LocalStamp): string {
-  const ago = now.day - at.day;
-  if (now.hour < NIGHT_ENDS) {
-    // After midnight: the evening before and the night so far are tonight.
-    if ((ago === 0) || (ago === 1 && at.hour >= EVENING_STARTS)) return "Tonight";
-    if (ago === 1) return "Yesterday";
-    return "Earlier";
-  }
-  if (ago === 0) {
-    if (at.hour < NIGHT_ENDS) return "Last night";
-    return part(at.hour) === part(now.hour) ? partLabel(now.hour) : "Earlier today";
-  }
-  if (ago === 1) return at.hour >= EVENING_STARTS ? "Last night" : "Yesterday";
-  return "Earlier";
-}
-
-export interface DidBucket {
-  label: string;
-  items: TodayDid[];
-}
-
-/** "This evening / Earlier today / Last night / Yesterday", newest first
- *  within each (review 2026-09-26: moving his actions to the front made the
- *  clock run backwards; his colour already marks them). */
-export function bucketDid(rows: TodayDid[], now: Date, tz?: string): DidBucket[] {
-  const nowStamp = localStamp(now, tz);
-  const sorted = [...rows].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const buckets: DidBucket[] = [];
-  for (const d of sorted) {
-    const t = new Date(d.at);
-    const label = Number.isNaN(t.getTime()) ? "Earlier" : bucketLabel(localStamp(t, tz), nowStamp);
-    let b = buckets.find((x) => x.label === label);
-    if (!b) {
-      b = { label, items: [] };
-      buckets.push(b);
-    }
-    b.items.push(d);
-  }
-  return buckets;
-}
-
-/** The line under "Your conversations", in his voice; none when there are none. */
-export function describeThoughts(n: number): string | null {
-  if (!n) return null;
-  return n === 1 ? "1 thought of my own today" : `${n} thoughts of my own today`;
-}
-
-/** A conversation that came from outside (a text to Edward's number) gets a dot. */
-export function isInbound(c: Pick<TodayConversation, "source">): boolean {
-  return c.source === "external_message";
-}
-
 /** Done (or dismiss) clears a card and can wait out an Undo before it is
- *  sent (review 2026-09-26, design §1.7 "undo instead of confirm"). A held
+ *  sent (design §1.7 "undo instead of confirm"). A held
  *  send is never one: a send, a dose, an answer or a snooze goes at once. */
 export function isDeferredDone(need: TodayNeed, a: TodayAction): boolean {
   return need.kind !== "approval" && a.method !== "GET" && (a.id === "done" || a.id === "dismiss");
@@ -847,7 +623,7 @@ export interface HeldBackRow {
 }
 
 /** "And 3 more notes": the notes that need the owner and are not already a card
- *  above (review 2026-09-26) — no whispers, no ideas — folded by title the
+ *  above — no whispers, no ideas — folded by title the
  *  way the cards are, newest first (the order /api/notes sends). */
 export function heldBackNotes(notes: LiveNote[], needs: Pick<TodayNeed, "note_ids" | "id">[]): HeldBackRow[] {
   const onCards = new Set<string>();

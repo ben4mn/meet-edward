@@ -1,13 +1,5 @@
-"""The push ledger: one record per notification that leaves for Ellis's phone,
-whatever code path sent it, plus the hard quiet-hours hold for the
-deterministic senders.
-
-Origin (2026-09-12 audit): twelve independent senders, eight of which
-bypassed every dedup / quiet-hours rule the dispatcher has; the morning
-briefing, the memory report, a dispatcher push and an interrupt escalation
-all landed within two hours of each other and none of the judgment paths
-could see what the others had already said.
-"""
+"""The push ledger: one record per notification that leaves for Ellis's phone, whatever code path sent
+it, plus the hard quiet-hours hold for the deterministic senders."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -15,7 +7,6 @@ from types import SimpleNamespace
 import pytest
 
 from services.push_ledger import (
-    JUDGMENT_SOURCES,
     format_recent,
     hold_reason,
     opened_url_matches_conversation,
@@ -33,8 +24,8 @@ class TestHoldReason:
         assert hold_reason(local_hour=9, respect_quiet_hours=True) is None
         assert hold_reason(local_hour=21, respect_quiet_hours=True) is None
 
-    def test_quiet_hours_boundary_matches_user_context(self):
-        # user_context_service treats 22:00-07:00 as quiet: 22 is in, 7 is out.
+    def test_quiet_hours_boundary(self):
+        # Quiet is 22:00-07:00: 22 is in, 7 is out.
         assert hold_reason(local_hour=22, respect_quiet_hours=True) == "quiet_hours"
         assert hold_reason(local_hour=7, respect_quiet_hours=True) is None
 
@@ -43,10 +34,6 @@ class TestHoldReason:
         # ticks already weigh quiet hours themselves; a door that needs
         # unlocking at 23:30 must still ring.
         assert hold_reason(local_hour=3, respect_quiet_hours=False) is None
-
-    def test_judgment_source_set_names_the_paths_that_think(self):
-        assert {"dispatcher", "interrupt", "tool", "wakeup"} <= JUDGMENT_SOURCES
-
 
 def _row(**kw):
     base = dict(
@@ -99,31 +86,6 @@ class TestOpenedUrlMatchesConversation:
         assert not opened_url_matches_conversation(None, "abc-123")
 
 
-class TestSpokeRecently:
-    NOW = datetime(2026, 9, 12, 13, 0, tzinfo=timezone.utc)  # 08:00 Central
-
-    def test_a_wakeup_push_an_hour_ago_means_the_briefing_stays_quiet(self):
-        from services.push_ledger import spoke_recently
-
-        rows = [_row(source="wakeup", sent_at=self.NOW - timedelta(hours=1))]
-        assert spoke_recently(rows, sources={"wakeup"}, within_hours=3, now=self.NOW)
-
-    def test_held_or_undelivered_pushes_do_not_count(self):
-        from services.push_ledger import spoke_recently
-
-        rows = [_row(source="wakeup", sent=0, held_reason="quiet_hours", sent_at=self.NOW - timedelta(hours=1))]
-        assert not spoke_recently(rows, sources={"wakeup"}, within_hours=3, now=self.NOW)
-
-    def test_old_or_other_source_pushes_do_not_count(self):
-        from services.push_ledger import spoke_recently
-
-        rows = [
-            _row(source="wakeup", sent_at=self.NOW - timedelta(hours=5)),
-            _row(source="dispatcher", sent_at=self.NOW - timedelta(minutes=10)),
-        ]
-        assert not spoke_recently(rows, sources={"wakeup"}, within_hours=3, now=self.NOW)
-
-
 class TestSnooze:
     NOW = datetime(2026, 9, 12, 16, 0, tzinfo=timezone.utc)
 
@@ -147,9 +109,9 @@ class TestPayload:
         assert p["url"] == "/today"
 
 
-# --------------------------------------------- counting today (2026-10-11) --
-# reach_service's push budget counts Edward's own pushes in Ellis's local day
-# (proactivity-spec §4.1.6): rows under a source prefix, minus the exempt
+# --------------------------------------------- counting today --
+# reach_service's push budget counts Edward's own pushes in Ellis's local day:
+# rows under a source prefix, minus the exempt
 # sources, that actually reached a device.
 
 async def _push_row(source, *, sent=1, sent_at=None, held=None):

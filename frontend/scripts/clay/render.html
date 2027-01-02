@@ -1,0 +1,124 @@
+<!doctype html><meta charset="utf-8"><title>Edward's pictures</title>
+<style>body{margin:0;background:transparent}</style>
+<script type="module">
+// Draws Edward's stills with the same engine the live Edward uses (render.cjs opens this and saves what comes back).
+import { Clay } from "/lib/clay/engine.js";
+import { ClayFigure } from "/lib/clay/figure.js";
+import { BEAT_MS } from "/lib/clay/pebble.js";
+
+Clay.roomFor(160000); // pressed far finer than a moving Edward: thin parts and seams stay clean
+const host = document.createElement("canvas");
+document.body.append(host);
+const figure = new ClayFigure(host, { scale: 1, detail: 230 });
+figure.lump.nb = 1e9;
+figure.exact = true;
+
+/** One still: width × height px, drawn at `over` times that and brought down. `box` = [x, y, w, h] of the 72 × 76 box. */
+window.still = async ({ set = {}, extra = {}, beat, at = 0.5, w, h, box = [0, 0, 72, 76], over = 3, sky, round = 0, tile = 1, mono, flat, type = "image/webp" }) => {
+  const k = (w * over) / box[2];
+  const bw = Math.min(2400, Math.round(72 * k)), bh = Math.round((bw * 76) / 72);
+  host.style.cssText = `position:fixed;left:0;top:0;width:${bw}px;height:${bh}px`;
+  host.width = bw;
+  host.height = bh;
+  for (const [k2, v] of Object.entries({ mood: "idle", locomotion: "idle", prop: "none", gaze: "none", mouth: 0, level: 0, ...set })) figure.setInput(k2, v);
+  figure.state.handsDown = !!set.handsDown;
+  figure.state.turn = set.turn ?? null;
+  Object.assign(figure.state, { live: false, pose: null, only: null, trim: null, bold: 1 }, extra);
+  figure.state.beat = "none";
+  figure.lump.t = 0;
+  for (let i = 0; i < 180; i++) figure.step(1 / 60);
+  if (beat) {
+    figure.fire(beat);
+    for (let i = 0; i < at * (BEAT_MS[beat] / 1000) * 60; i++) figure.step(1 / 60);
+  }
+  figure.lump.bl = 1;
+  figure.draw();
+  const s = bw / 72;
+  let from = document.createElement("canvas");
+  from.width = w * over;
+  from.height = h * over;
+  let g = from.getContext("2d");
+  const pad = ((1 - tile) / 2) * w * over;
+  if (sky) {
+    const [cx, cy, r] = [w * over * 0.5, h * over * 0.42, Math.max(w, h) * over * 0.72];
+    const fill = g.createRadialGradient(cx, cy, 0, cx, cy, r);
+    fill.addColorStop(0, sky[0]);
+    fill.addColorStop(1, sky[1]);
+    g.fillStyle = fill;
+    if (round) {
+      g.beginPath();
+      g.roundRect(pad, pad, w * over * tile, h * over * tile, round * w * over * tile);
+      if (tile < 1) {
+        g.shadowColor = "rgba(0,0,0,.35)";
+        g.shadowBlur = 0.028 * w * over;
+        g.shadowOffsetY = 0.01 * w * over;
+      }
+      g.fill();
+      g.shadowColor = "transparent";
+      g.clip();
+    } else g.fillRect(0, 0, w * over, h * over);
+  }
+  g.imageSmoothingQuality = "high";
+  g.drawImage(host, box[0] * s, box[1] * s, box[2] * s, box[3] * s, pad, pad, w * over * tile, h * over * tile);
+  // One colour, for places that tint him: how strong each part of him is, by what it is (`trim` is drawn magenta for it).
+  // `flat` says it in solid greys on nothing, for the lock screen; without it, in how see-through white is.
+  if (mono) {
+    const d = g.getImageData(0, 0, from.width, from.height);
+    const part = [];
+    for (let i = 0; i < d.data.length; i += 4) {
+      const [r2, g2, b2] = d.data.subarray(i, i + 3);
+      part.push(r2 > g2 * 1.6 && b2 > g2 * 1.6 ? "trim" : (g2 > 140 && g2 > r2 * 1.9) || (r2 > 200 && b2 < 90) ? "light" : r2 > b2 * 1.04 ? "shell" : Math.max(r2, g2) > 60 ? "shine" : "visor");
+    }
+    // A shine on the glass is glass, and the glint in an eye is eye.
+    for (let i = 0; i < part.length; i++)
+      if (part[i] === "shine") {
+        let to = i;
+        while (part[to] === "shine") to++;
+        const lit = to - i < from.width * 0.04 && part[i - 1] === "light" && part[to] === "light";
+        part.fill(lit ? "light" : "visor", i, to);
+      }
+    for (let i = 0; i < d.data.length; i += 4) {
+      const v = d.data[i + 3] > 128 ? mono[part[i / 4]] : 0;
+      d.data[i] = d.data[i + 1] = d.data[i + 2] = flat ? 255 * v : 255;
+      d.data[i + 3] = flat ? (v ? 255 : 0) : 255 * v;
+    }
+    g.putImageData(d, 0, 0);
+  }
+  while (from.width > w * 1.01) {
+    // halve, so nothing shimmers
+    const to = document.createElement("canvas");
+    to.width = Math.max(w, Math.ceil(from.width / 2));
+    to.height = Math.max(h, Math.ceil(from.height / 2));
+    g = to.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(from, 0, 0, to.width, to.height);
+    from = to;
+  }
+  return from.toDataURL(type, 0.86);
+};
+/** The share card. */
+window.card = async ({ sky }) => {
+  const picture = new Image();
+  picture.src = await window.still({ beat: "wave", at: 0.5, set: { turn: -10 }, w: 800, h: 844, over: 2, type: "image/png" });
+  await picture.decode();
+  const c = document.createElement("canvas");
+  c.width = 1200;
+  c.height = 630;
+  const g = c.getContext("2d");
+  const fill = g.createRadialGradient(400, 280, 0, 400, 280, 900);
+  fill.addColorStop(0, sky[0]);
+  fill.addColorStop(1, sky[1]);
+  g.fillStyle = fill;
+  g.fillRect(0, 0, 1200, 630);
+  const k = 1.32; // 72 units over 800 px, his feet at 53
+  g.drawImage(picture, 330 - 400 * k, 560 - (53 / 76) * 844 * k, 800 * k, 844 * k);
+  g.fillStyle = "#0e2a38";
+  g.font = "700 96px 'SF Pro Display', 'Helvetica Neue', 'Liberation Sans', sans-serif";
+  g.fillText("Edward", 640, 318);
+  g.font = "400 32px 'SF Pro Display', 'Helvetica Neue', 'Liberation Sans', sans-serif";
+  g.fillText("Your AI assistant that", 644, 378);
+  g.fillText("remembers everything", 644, 420);
+  return c.toDataURL("image/png");
+};
+window.ready = true;
+</script>

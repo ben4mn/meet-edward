@@ -1,20 +1,5 @@
-"""Intention hygiene (2026-09-25 production audit).
-
-An ``intention`` is a thing Edward decided to do or watch; the wake pack
-lists every live one under "Open intentions (N)", and the Sunday
-reflection is the only thing that closes them. The audit found the list
-growing without bound, for three reasons this file pins:
-
-  * the extractor filed what Edward *did* (``origin=did``) as an
-    intention — an action and its outcome is a record, never a plan, so it
-    is coerced to ``context``;
-  * an intention from a wake with no ``valid_until`` lived forever — under
-    the ``mind`` profile it now gets ``now + 72h`` (a one-shot plan that
-    matters longer can be renewed, or linked to an event, which holds it);
-  * "I looked and decided to leave it" was stored as an intention to leave
-    it — the mind addendum now says that decision is a thought
-    (``context``), not an intention.
-"""
+"""Intentions stay few and current: the pack lists every live one, so duplicates and finished ones
+are closed."""
 
 from __future__ import annotations
 
@@ -89,21 +74,22 @@ def test_other_did_rows_are_untouched():
 # ---------------------------------------------------------------------------
 
 
-def test_a_mind_intention_with_no_valid_until_gets_seventy_two_hours():
+def test_a_mind_intention_with_no_valid_until_stays_open_until_closed():
+    """Intentions live until closed (``close_intention``) or given an explicit end — the 72-hour default
+    lapsed his plans before he came back to them."""
     from services.memory_service import MIND_INTENTION_DEFAULT_HOURS, coerce_extracted_fields
 
-    assert MIND_INTENTION_DEFAULT_HOURS == 72
+    assert MIND_INTENTION_DEFAULT_HOURS is None
     fields, _ = coerce_extracted_fields(_item(), now=NOW, profile="mind")
     assert fields["memory_type"] == "intention"
-    assert fields["valid_until"] == NAIVE_NOW + timedelta(hours=72)
-    assert fields["valid_until"].tzinfo is None, "naive UTC, like every other valid_until"
+    assert fields["valid_until"] is None
 
 
-def test_a_mind_intention_with_an_unusable_valid_until_also_gets_the_default():
+def test_a_mind_intention_with_an_unusable_valid_until_is_reported_and_stays_open():
     from services.memory_service import coerce_extracted_fields
 
     fields, misses = coerce_extracted_fields(_item(valid_until="next week"), now=NOW, profile="mind")
-    assert fields["valid_until"] == NAIVE_NOW + timedelta(hours=72)
+    assert fields["valid_until"] is None
     assert "valid_until" in misses
 
 
@@ -138,13 +124,13 @@ def test_the_default_profile_is_chat():
 # ---------------------------------------------------------------------------
 
 
-def test_the_mind_addendum_says_leaving_it_alone_is_a_thought_not_an_intention():
+def test_the_mind_addendum_says_doing_nothing_is_not_an_intention():
+    """A decision to do nothing is skipped (the wake's own record keeps it), and it is never an
+    intention."""
     from services.memory_service import MIND_EXTRACTION_ADDENDUM
 
-    text = MIND_EXTRACTION_ADDENDUM.lower()
-    assert "leave" in text and "alone" in text
-    line = next(l for l in MIND_EXTRACTION_ADDENDUM.splitlines() if "alone" in l.lower())
-    assert '"memory_type": "context"' in line
+    line = next(l for l in MIND_EXTRACTION_ADDENDUM.splitlines() if "do nothing" in l.lower())
+    assert line.lstrip("- ").startswith("SKIP")
     assert "not an intention" in line.lower()
 
 
@@ -207,11 +193,12 @@ def _stub_pipeline(monkeypatch):
     return stored
 
 
-async def test_a_wake_extraction_stores_a_bounded_intention_and_a_did_context(monkeypatch):
+async def test_a_wake_extraction_stores_an_open_intention_and_no_did_row(monkeypatch):
+    """What a wake did is its ledger row and journal entry, not a memory (the did→context coercion still
+    runs for every other profile)."""
     from services import memory_service
 
     stored = _stub_pipeline(monkeypatch)
-    before = datetime.utcnow()
     await memory_service.extract_and_store_memories(
         messages=[{"role": "user", "content": "Wake pack · morning"},
                   {"role": "assistant", "content": "Replied to Parker. I'll look at the thread again tomorrow."}],
@@ -220,13 +207,9 @@ async def test_a_wake_extraction_stores_a_bounded_intention_and_a_did_context(mo
     )
     intention = next(m for m in stored if m.origin == "thought")
     assert intention.memory_type == "intention"
-    assert intention.valid_until is not None
-    horizon = intention.valid_until - before
-    assert timedelta(hours=71) < horizon <= timedelta(hours=73)
+    assert intention.valid_until is None, "open until closed (2026-11-10)"
 
-    did = next(m for m in stored if m.origin == "did")
-    assert did.memory_type == "context"
-    assert did.valid_until is None
+    assert not [m for m in stored if m.origin == "did"]
 
 
 async def test_a_chat_extraction_leaves_the_intention_open(monkeypatch):
@@ -245,7 +228,7 @@ async def test_a_chat_extraction_leaves_the_intention_open(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# A linked intention is held until its wake (review 2026-09-26): the 72 h
+# A linked intention is held until its wake: the 72 h
 # default used to lapse before a wake_me set five days out, while the tool
 # promised the intention "is held from forgetting until this wake has fired".
 # ---------------------------------------------------------------------------
@@ -263,7 +246,7 @@ def test_a_linked_intentions_horizon_reaches_past_its_fire():
     assert recurring == NAIVE_NOW + timedelta(days=30)
 
 
-async def test_remember_in_a_wake_says_when_an_intention_lapses(monkeypatch):
+async def test_remember_in_a_wake_names_no_lapse_for_an_open_intention(monkeypatch):
     from services import memory_service
     from services.graph import tools
 
@@ -276,13 +259,12 @@ async def test_remember_in_a_wake_says_when_an_intention_lapses(monkeypatch):
     monkeypatch.setattr(tools, "_remember_profile", lambda: "mind")
     out = await tools.remember.ainvoke({"content": "Watch the Parker thread for the flight time",
                                         "memory_type": "intention", "about": "self", "origin": "thought"})
-    assert out.startswith("ok (memory_id: m-1)")
-    assert "lapses" in out and "wake_me" in out
+    # A wake's intention stays open until closed, so the reply promises no lapse.
+    assert out == "ok (memory_id: m-1)"
     monkeypatch.setattr(tools, "_remember_profile", lambda: "chat")
     out = await tools.remember.ainvoke({"content": "Watch the Parker thread", "memory_type": "intention",
                                         "about": "self", "origin": "thought"})
     assert out == "ok (memory_id: m-1)"
-    assert "72 hours" in tools.remember.description
 
 
 @pytest.mark.integration

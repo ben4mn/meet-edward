@@ -1,6 +1,6 @@
 "use client";
 
-// The chat transcript (2026-09-26).
+// The chat transcript.
 //
 // A reading column (max-w-3xl, shared with the composer) of MessageBubbles.
 // A bubble is live only when the turn streams into it (ChatContext
@@ -23,13 +23,17 @@ import React, { useCallback, useLayoutEffect, useEffect, useMemo, useRef, useSta
 import dynamic from "next/dynamic";
 import { ArrowDown } from "lucide-react";
 import { MessageBubble } from "./MessageBubble";
+import { AnswerUiSend } from "./AnswerUi";
 import { TurnAnnouncer } from "./TurnAnnouncer";
 import { ChatEmptyState } from "./ChatEmptyState";
 import { Skeleton } from "@/components/ui/Feedback";
 import { EmptyState } from "@/components/ui/primitives";
+import { useToast } from "@/components/ui/toastContext";
 import { usePrefersReducedMotion } from "@/components/ui/motion";
 import { useChat, type Message } from "@/lib/ChatContext";
 import { isLiveMessage } from "@/lib/workRail";
+import { EDGE_FADE, READING_COLUMN } from "@/lib/chatColumn";
+import { cn } from "@/lib/utils";
 import { retryQuestion } from "@/lib/answerText";
 import {
   INITIAL_STICK,
@@ -55,6 +59,8 @@ const ContinuousVoiceView = dynamic(
 interface ChatWindowProps {
   messages: Message[];
   isLoading: boolean;
+  /** A new, empty chat with the composer under the hero (#7): the hero only, sized to itself. */
+  centered?: boolean;
 }
 
 function ConversationSkeleton() {
@@ -74,7 +80,7 @@ function ConversationSkeleton() {
   );
 }
 
-export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
+export function ChatWindow({ messages, isLoading, centered = false }: ChatWindowProps) {
   const {
     isVoiceMode,
     isLoadingConversation,
@@ -84,9 +90,11 @@ export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
     streamingMessageId,
     turn,
     sendMessage,
+    queueMessage,
     userSendSeq,
     voiceEnabled,
     setVoicePhase,
+    react,
   } = useChat();
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -211,7 +219,22 @@ export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
   }, [reduced]);
 
+  const { toast } = useToast();
+  const onReact = useCallback(
+    (message: Message, emoji: string) =>
+      void react(message, emoji).then((saved) => {
+        if (!saved) toast({ title: "That reaction didn't save", tone: "bad" });
+      }),
+    [react, toast],
+  );
   const onRetry = useCallback((text: string) => void sendMessage(text), [sendMessage]);
+
+  // A tap in an interface Edward wrote (AnswerUi) says something as the owner: now,
+  // or after the turn that is running, as the composer does.
+  const say = useCallback(
+    (text: string) => (streamingRef.current ? queueMessage(text) : void sendMessage(text)),
+    [queueMessage, sendMessage],
+  );
 
   const lastAssistant = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "assistant") return i;
@@ -245,7 +268,7 @@ export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
           <EmptyState title="Nothing here yet">Say something and I&rsquo;ll pick it up from here.</EmptyState>
         </div>
       );
-    } else empty = <ChatEmptyState />;
+    } else empty = <ChatEmptyState ways={!centered} />;
     return (
       <>
         {empty}
@@ -260,10 +283,11 @@ export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
         <div
           ref={scrollRef}
           onScroll={onScroll}
-          className="min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]"
+          className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain [overflow-anchor:none]", EDGE_FADE)}
           data-testid="chat-scroll"
         >
-          <div ref={contentRef} onClickCapture={onClickCapture} className="mx-auto w-full max-w-3xl space-y-6 px-4 pb-8 pt-5 md:px-6">
+          <div ref={contentRef} onClickCapture={onClickCapture} className={cn(READING_COLUMN, "space-y-6 pb-8 pt-5")}>
+            <AnswerUiSend.Provider value={say}>
             {messages.map((m, i) => {
               const isLast = i === lastAssistant;
               return (
@@ -274,11 +298,13 @@ export function ChatWindow({ messages, isLoading }: ChatWindowProps) {
                   turn={turn && turn.id === m.id ? turn : null}
                   retryText={isLast && !isLoading ? retryQuestion(messages, i) : undefined}
                   onRetry={onRetry}
+                  onReact={onReact}
                   canReadAloud={voiceEnabled}
                   isLast={isLast}
                 />
               );
             })}
+            </AnswerUiSend.Provider>
           </div>
         </div>
         {pill ? (

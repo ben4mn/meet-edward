@@ -5,10 +5,8 @@
 thread adds a row to ``checkpoints``, blobs for the channels that changed,
 and the turn's pending writes. Edward only ever reads the latest checkpoint
 per thread (nothing calls ``aget_state_history``), so everything older than
-the newest ``--keep`` checkpoints is dead weight. On one install
-(2026-09-05) that was 2.3 GB across three tables, with a single busy
-contact's heartbeat thread alone holding 1.6 GB of writes, on a disk that
-had already gone down once from being full.
+the newest ``--keep`` checkpoints is dead weight. On a busy install
+that reaches gigabytes across three tables.
 
 Three deletes, in dependency order:
   1. checkpoints outside the newest N per (thread_id, checkpoint_ns)

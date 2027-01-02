@@ -8,7 +8,6 @@ invisibly.
 Endpoint: ``GET /api/journal/week`` returns counts + recent items for:
 * self_observations (open / superseded, by kind)
 * wakeup_ticks (decision_action breakdown + recent narratives)
-* memory_flags (resolved vs open)
 """
 
 from __future__ import annotations
@@ -55,7 +54,7 @@ async def test_journal_week_returns_observation_counts_by_kind(
 
 @pytest.mark.integration
 async def test_journal_week_includes_wake_breakdown(clean_db):
-    """Since the mind rebuild (Phase 3) the Journal reads the mind's ledger."""
+    """Since the mind rebuild the Journal reads the mind's ledger."""
     from services import mind_service
     from services.journal_service import build_weekly_journal
 

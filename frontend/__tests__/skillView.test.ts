@@ -1,4 +1,4 @@
-// Settings → House → Skills / Edward's servers (2026-09-26). Pure.
+// Settings → House → Skills / Edward's servers. Pure.
 //
 // - Skills are grouped by what they let him do, in plain words.
 // - Status is a dot and a word; an error says what is wrong.

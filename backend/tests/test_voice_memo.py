@@ -5,7 +5,6 @@ from services.voice.memo import (
     compose_memo_message,
     is_audio_mime,
     memo_marker,
-    memo_title,
     normalize_audio_mime,
 )
 
@@ -44,10 +43,3 @@ def test_compose_with_empty_transcript_flags_it():
     out = compose_memo_message("", "")
     assert "voice memo" in out.lower()
     assert "couldn't" in out.lower() or "no speech" in out.lower()
-
-
-def test_title_is_short_and_trimmed():
-    t = memo_title("This is a fairly long transcript that keeps going well past fifty characters, yes.")
-    assert len(t) <= 53
-    assert t.endswith("...")
-    assert memo_title("") == "Voice memo"

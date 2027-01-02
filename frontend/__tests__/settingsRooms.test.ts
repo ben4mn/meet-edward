@@ -1,4 +1,4 @@
-// R/G red for the Edward tab's rooms.
+// For the Edward tab's rooms.
 //
 // Twenty settings panels regrouped by the question you bring to Edward:
 // Mind (how he thinks), Memory (what he knows), Attention (what he watches
@@ -23,8 +23,13 @@ import {
 const ALL_SLUGS = [
   "model", "thoughts", "locale", "skills", "memories", "documents",
   "gmail", "alexa", "mcp", "proactive",
-  "heartbeat", "events", "wishlist", "journal", "orchestrator", "dreaming",
+  "heartbeat", "events", "wishlist", "journal",
   "notifications", "usage", "databases", "files", "hub-photos",
+  "version",
+  "mac",
+  "sessions",
+  "calls",
+  "pursuits",
 ];
 
 describe("ROOMS", () => {
@@ -50,7 +55,6 @@ describe("roomFor", () => {
     assert.equal(roomFor("files"), "memory");
     assert.equal(roomFor("notifications"), "attention");
     assert.equal(roomFor("wishlist"), "work");
-    assert.equal(roomFor("dreaming"), "memory");
     assert.equal(roomFor("evolution"), "house", "the evolution slug is retired; unknown → house");
   });
   it("falls back to house for an unknown slug rather than losing it", () => {
@@ -58,7 +62,7 @@ describe("roomFor", () => {
   });
   // 2026-09-26 regroup (Edward tab frame): the journal sits beside his
   // thoughts, his servers beside his skills (both are what he can do),
-  // token usage beside the Codex quota in Work ("Fuel"), and the timezone
+  // token usage beside the quota in Work ("Fuel"), and the timezone
   // with the household.
   it("puts the journal and his servers in Mind, usage in Work, locale in House", () => {
     assert.equal(roomFor("journal"), "mind");
@@ -69,6 +73,16 @@ describe("roomFor", () => {
   it("leads Mind with his thoughts, then the journal", () => {
     assert.deepEqual(ROOM_SLUGS.mind.slice(0, 2), ["thoughts", "journal"]);
     assert.ok(ROOM_SLUGS.mind.indexOf("mcp") === ROOM_SLUGS.mind.indexOf("skills") + 1, "servers sit right after skills");
+  });
+  // coding sessions (his and Ellis's) lead Work. the dormant
+  // Workers panel is gone; its slug redirects to the sessions.
+  // 2026-12-20 (pursuit-hunt): what he is working on over days leads Work,
+  // the coding sessions right after.
+  it("leads Work with what he is working on, then the coding sessions, and Workers is gone", () => {
+    assert.equal(roomFor("sessions"), "work");
+    assert.equal(ROOM_SLUGS.work[0], "pursuits");
+    assert.equal(ROOM_SLUGS.work[1], "sessions");
+    assert.ok(!Object.values(ROOM_SLUGS).some((slugs) => (slugs as readonly string[]).includes("orchestrator")));
   });
   it("keeps every room non-empty", () => {
     for (const room of ROOMS) assert.ok(ROOM_SLUGS[room.id].length > 0, `${room.id} is empty`);

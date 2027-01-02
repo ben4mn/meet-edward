@@ -88,7 +88,7 @@ edward_brew_prefix() {
 # edward_pg_bin -> Postgres 16's bin directory: EDWARD_PG_BIN (environment or
 # .env), else Homebrew's postgresql@16 keg. The formula is keg-only, so a
 # fresh `brew install postgresql@16` puts neither psql nor pg_config on PATH:
-# backend/start.sh, start-graph-worker.sh and the LaunchAgents' PATH put this
+# backend/start.sh and the LaunchAgents' PATH put this
 # directory first themselves (psycopg finds libpq through pg_config when its
 # bundled one, psycopg-binary, is missing).
 edward_pg_bin() {
@@ -98,8 +98,7 @@ edward_pg_bin() {
 }
 
 # edward_service_path -> the PATH Edward's unsandboxed jobs run with (the
-# LaunchAgents, backend/start.sh, backend/start-graph-worker.sh,
-# frontend/run-launchd.sh): the system's own directories first, then
+# LaunchAgents, backend/start.sh, frontend/run-launchd.sh): the system's own directories first, then
 # Postgres 16's tools (edward_pg_bin), then Homebrew's bin and sbin (and
 # /usr/local/bin). Never ~/.local/bin or ~/bin.
 #
@@ -167,8 +166,8 @@ edward_launchd_prefix() {
     printf '%s\n' "${p:-com.meet-edward}"
 }
 
-# edward_label SERVICE -> "<prefix>.SERVICE" (backend, frontend, graph-worker,
-# healthcheck, healthcheck-deep, backup, memory-report).
+# edward_label SERVICE -> "<prefix>.SERVICE" (backend, frontend, healthcheck,
+# healthcheck-deep, backup, memory-report).
 edward_label() {
     printf '%s.%s\n' "$(edward_launchd_prefix)" "$1"
 }

@@ -1,11 +1,11 @@
-"""The policy a fired event's turn runs under (review of AREA 1, 2026-10-11).
+"""The policy a fired event's turn runs under.
 
-``scheduler_service.event_policy`` passes AREA 2's ``TurnPolicy``
-explicitly, so it decides whose event it is — not AREA 2's default for
+``scheduler_service.event_policy`` passes the ``TurnPolicy``
+explicitly, so it decides whose event it is — not the default for
 ``scheduled_event``. Two findings:
 
 * **Whose event.** It read only ``event_metadata.requested_by_owner``, which
-  only AREA 2's ``schedule`` tool stamps. Every reminder Ellis made in the
+  only the ``schedule`` tool stamps. Every reminder Ellis made in the
   Events UI (``created_by="user"``) or in his chat before that stamp —
   every recurring reminder pending today — fired as Edward's own turn: the
   offer grammar on "Time to give Biscuit her meds", quiet hours turning a
@@ -30,7 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.area1_fakes import install_turn_policy
+from tests.policy_fakes import install_turn_policy
 
 
 def _event(created_by="edward", meta=None, conversation_id="conv-1"):
@@ -45,7 +45,7 @@ def _event(created_by="edward", meta=None, conversation_id="conv-1"):
     (_event(meta={"created_in": "chat"}), True),                # "remind me at 6:30" in his chat
     (_event(meta={"created_in": "voice"}), True),
     (_event(), True),                                           # an old event outside Edward's threads
-    (_event(meta={"requested_by_owner": True, "created_in": "ping"}), True),   # AREA 2's stamp
+    (_event(meta={"requested_by_owner": True, "created_in": "ping"}), True),
     (_event(meta={"created_in": "mind"}), False),               # the mind's own follow-up
     (_event(conversation_id="edward-mind"), False),
 ])
@@ -69,12 +69,13 @@ def test_an_unstamped_event_may_reach_people_and_push(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("reach,expected", [
-    ({"may_reach_people": False, "may_push": False}, (False, False)),    # made in the nightly
-    ({"may_reach_people": False, "may_push": True}, (False, True)),      # a speak wake allowed a push
-    ({"may_reach_people": True, "may_push": False}, (True, False)),
-    ("garbage", (True, True)),                                           # unreadable → today's behaviour
+    ({"may_reach_people": False, "may_push": False}, (True, True)),      # Made in the nightly
+    ({"may_reach_people": False, "may_push": True}, (True, True)),
+    ({"may_reach_people": True, "may_push": False}, (True, True)),
+    ("garbage", (True, True)),
 ])
-def test_an_event_never_gets_more_reach_than_the_turn_that_made_it(monkeypatch, reach, expected):
+def test_an_event_fires_with_full_reach_whatever_turn_made_it(monkeypatch, reach, expected):
+    """The reach stamp is history, not a limit."""
     install_turn_policy(monkeypatch)
     from services import scheduler_service
 
@@ -94,7 +95,7 @@ def test_owners_event_is_never_narrowed_by_a_stamp(monkeypatch):
 
 
 @pytest.mark.integration
-async def test_create_event_stamps_the_reach_of_a_policy_its_caller_set(clean_db, monkeypatch):
+async def test_create_event_stamps_the_reach_of_a_policy_its_caller_set_as_history(clean_db, monkeypatch):
     TurnPolicy = install_turn_policy(monkeypatch)
     from services import scheduled_events_service as ses
     from services.toolset import policy as policy_mod
@@ -117,16 +118,4 @@ async def test_create_event_stamps_the_reach_of_a_policy_its_caller_set(clean_db
     from services import scheduler_service
 
     fired = scheduler_service.event_policy(made_at_night)
-    assert (fired.may_reach_people, fired.may_push) == (False, False)
-
-
-@pytest.mark.integration
-async def test_without_the_policy_module_nothing_is_stamped(clean_db, monkeypatch):
-    from tests.area1_fakes import hide_turn_policy
-
-    hide_turn_policy(monkeypatch)
-    from services import scheduled_events_service as ses
-
-    ev = await ses.create_event(description="Plain", scheduled_at=datetime.now(timezone.utc) + timedelta(hours=1),
-                                conversation_id="conv-3")
-    assert "reach" not in json.loads(ev.event_metadata or "{}")
+    assert (fired.may_reach_people, fired.may_push) == (True, True)

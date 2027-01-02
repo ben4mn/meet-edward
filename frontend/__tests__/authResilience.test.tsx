@@ -1,4 +1,4 @@
-// R/G red (2026-09-26 review): the door holds up.
+// The door holds up.
 //
 //  - A backend blip at app open (uvicorn restarting behind a live Next, a
 //    500 from the tunnel) is "unreachable", not "signed out": the hint is

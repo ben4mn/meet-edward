@@ -14,7 +14,11 @@ to find the real NSString payload, and strips leading control bytes.
 """
 
 import plistlib
+
+import pytest
+
 from services.heartbeat.imessage_decoder import decode_attributed_body
+from tests.fixtures.fake_chatdb import attributed_body
 
 
 def _make_attributed_body(text: str) -> bytes:
@@ -106,7 +110,7 @@ def _make_typedstream_long(text: str) -> bytes:
     """Same shape but with the 0x81 uint16 length prefix used when the
     string is 128 bytes or longer. Messages writes it **little-endian**:
     this fixture used to encode big-endian, which is why the decoder's
-    big-endian bug passed its own test (R9, 2026-10-11)."""
+    big-endian bug passed its own test."""
     utf = text.encode("utf-8")
     assert 128 <= len(utf) < 65536
     header = (
@@ -146,8 +150,8 @@ class TestDecodeTypedStream:
 
 
 class TestTypedStreamLengthIsLittleEndian:
-    """R9 (2026-10-11): 1,859 of 1,859 real 0x81-prefixed blobs on the mini
-    decode read little-endian; read big-endian, 9 fit. Every message of 128
+    """Every real 0x81-prefixed blob checked on the host Mac
+    decodes read little-endian; read big-endian, almost none fit. Every message of 128
     bytes or more that lived only in attributedBody (mentions, replies, rich
     text) fell through to the legacy regex, which kept its first line."""
 
@@ -189,6 +193,38 @@ class TestTypedStreamLengthIsLittleEndian:
         blob = _make_typedstream_long(text)
         out = decode_attributed_body(blob)
         assert out == text and out.index("@edward") == 524
+
+
+class TestTheMutableFrame:
+    """Some messages hang off an NSMutableAttributedString, where NSString refers to its superclass
+    as 0x95."""
+
+    def test_a_long_body_decodes_whole(self):
+        text = ("Hey! Two things came up while you were out, and the second one needs an answer "
+                "tonight.\n\n1. The vet moved Thursday to 9:15.\n2. The plumber can come tomorrow. ") * 3
+        text = text[:328] + "- Edward 🤖"
+        blob = attributed_body(text, mutable=True)
+        assert b"NSString\x01\x95\x84\x01+\x81\x55\x01" in blob and len(text.encode()) == 0x155
+        assert decode_attributed_body(blob) == text
+
+    def test_a_short_body_keeps_no_length_byte(self):
+        text = "Not sure, the second coat was still wet when he left, so I'd give it a day."
+        blob = attributed_body(text, mutable=True)
+        assert b"+K" + text.encode() in blob, "75 bytes: the length byte is a printable K"
+        assert decode_attributed_body(blob) == text
+
+
+class TestAFramedBodyIsReturnedAsItIs:
+    """The length prefix says where the message starts, so nothing in front of it is framing."""
+
+    @pytest.mark.parametrize("frame", [
+        attributed_body, lambda text: attributed_body(text, mutable=True), _make_attributed_body,
+    ], ids=["0x94", "0x95", "bplist"])
+    @pytest.mark.parametrize("text", [
+        '"Sure" was all he said', "(maybe)", "[sic]", "*bold*", "#tag", "/shrug", ":D", "$ave the date", "'Tis",
+    ])
+    def test_a_leading_mark_survives(self, frame, text):
+        assert decode_attributed_body(frame(text)) == text
 
 
 class TestLegacyFallbackJoinsLines:

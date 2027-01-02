@@ -1,16 +1,16 @@
 // Messages the owner types while Edward is still working on a turn.
 //
-// Plan Phase 5, "Queue while running" (2026-09-24). The composer used to
-// show Stop while a turn streamed and refuse anything typed, so the next
-// thought had to wait in the owner's head. Now it waits in a queue: a chip above
-// the box (removable), sent automatically in the same conversation when the
-// current turn ends — done or errored — one at a time. A turn the owner stopped
-// pauses the queue instead (Stop means stop, 2026-09-26 review): the chips
-// stay and go when they tap "Send now".
+// "Queue while running". The composer used to show Stop while a turn streamed
+// and refuse anything typed, so the next thought had to wait in the owner's
+// head. Now it waits in a queue: a chip above the box (removable), sent
+// automatically in the same conversation when the current turn ends — done or
+// errored — one at a time. A turn the owner stopped pauses the queue instead
+// (Stop means stop, 2026-09-26 review): the chips stay and go when they tap
+// "Send now".
 //
 // Per conversation, in memory, mirrored into the tab's stash
 // (lib/tabStash.ts): it survives re-renders, switching threads and a page
-// load (restored paused, pre-deploy review 2026-09-27). Pure so the rules
+// load (restored paused). Pure so the rules
 // are pinned without React; the ChatProvider owns the state and runs
 // `nextOnDone` in an effect.
 

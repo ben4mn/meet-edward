@@ -1,20 +1,4 @@
-"""The household photo door: /photos (2026-10-11).
-
-A small PWA with its own password for someone else in the household
-(Rowan, here): they see the photos the hub's screensaver shows, add more,
-edit them (rotate, delete) and set the screensaver. Nothing else. The
-rules worth pinning:
-
-1. The door's password opens only the door. Its session is a different
-   cookie with a different subject, so it can never read Ellis's chat,
-   memory or anything else under /api — and Ellis's password does not log
-   in through the door.
-2. Ellis's own session may use the door's routes (the owner is the house).
-3. The door's routes act on the same album and the same settings row the
-   hub reads; its edits are recorded as the door's.
-4. The door is off unless PHOTO_DOOR_PASSWORD_HASH holds a bcrypt hash:
-   no built-in password, a refused login, and no rooms behind it.
-"""
+"""The household photo door: /photos."""
 
 from __future__ import annotations
 

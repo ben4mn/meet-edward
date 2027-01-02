@@ -495,22 +495,6 @@ async def set_sender_preference(
         }
 
 
-async def check_sender_preference(sender_address: str) -> Optional[str]:
-    """Check if there's a learned preference for a sender's domain. Returns preference or None."""
-    domain = _extract_domain(sender_address)
-    if not domain:
-        return None
-
-    async with async_session() as session:
-        result = await session.execute(
-            select(EmailSenderPrefModel.preference).where(
-                EmailSenderPrefModel.sender_domain == domain
-            )
-        )
-        row = result.scalar_one_or_none()
-        return row
-
-
 async def get_all_preferences(limit: int = 100) -> list[dict]:
     """Get all sender preferences."""
     async with async_session() as session:
@@ -536,7 +520,7 @@ async def get_all_preferences(limit: int = 100) -> list[dict]:
         ]
 
 
-# ---- Edward's reads (messages(mail_search | mail_read), 2026-10-11) ----------
+# ---- Edward's reads (messages(mail_search | mail_read)) ----------
 #
 # Read-only (``connect_index``), every mailbox unless one is named, read and
 # unread alike unless asked, deleted mail never. A query word matches the
@@ -637,7 +621,7 @@ def find_emlx(rowid: int, mailbox_url: Optional[str] = None) -> Optional[str]:
     """The message's ``.emlx`` (or ``.partial.emlx``), or None. Mail keeps
     ``V10/<account>/<mailbox>.mbox/<store>/Data/<digits>/Messages/<rowid>.emlx``
     with the digits of ``rowid // 1000`` reversed (checked read-only on this
-    Mac, 2026-10-11). The mailbox URL names the account and the mailbox: the
+    Mac). The mailbox URL names the account and the mailbox: the
     exact directory first, then that mailbox's tree; only when the mailbox's
     directory isn't there, the account's (or every account's) tree."""
     import glob
@@ -773,17 +757,3 @@ async def delete_sender_preference(sender_domain: str) -> dict:
         await session.delete(pref)
         await session.commit()
         return {"success": True, "sender_domain": sender_domain}
-
-
-async def increment_pref_action_count(sender_domain: str) -> None:
-    """Increment the action count and update last_applied_at for a sender preference."""
-    async with async_session() as session:
-        await session.execute(
-            update(EmailSenderPrefModel)
-            .where(EmailSenderPrefModel.sender_domain == sender_domain)
-            .values(
-                action_count=EmailSenderPrefModel.action_count + 1,
-                last_applied_at=func.now(),
-            )
-        )
-        await session.commit()

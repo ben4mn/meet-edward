@@ -1,5 +1,4 @@
-// The composer keeps what Ellis put in it with its thread (L2, 2026-09-27
-// follow-ups).
+// The composer keeps what Ellis put in it with its thread.
 //
 // - Typed drafts already stayed per conversation (lib/drafts.ts), but
 //   switching threads called setFiles([]): an attached photo vanished the
@@ -129,9 +128,8 @@ describe("attachments stay with their thread", () => {
 
 // Sign-out clears what the tab holds of Ellis's (lib/authSession.ts
 // clearSessionContent + SIGNED_OUT_EVENT). The typed drafts went; the
-// attachments did not: signing out is a client navigation, so the map
-// outlived it and the next sign-in on the tab put Ellis's files back in the
-// composer (2026-09-27 review).
+// attachments did not: signing out is a client navigation, so the map outlived
+// it and the next sign-in on the tab put Ellis's files back in the composer.
 describe("sign-out", () => {
   it("forgets every thread's attachments, like the typed drafts", () => {
     writeDraftFiles("c-a", [note()]);

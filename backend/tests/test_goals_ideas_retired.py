@@ -1,15 +1,4 @@
-"""Goals and ideas leave Today (proactivity rebuild, unit G, 2026-10-11).
-
-Plan Phase 5 (2026-09-24) gave Ellis goals (documents with check-in wakes)
-and Edward ideas (``edward_notes`` of kind ``idea``) on Today. In the
-following two weeks Ellis set 0 goals and Edward left 1 idea. The feature
-goes: ``goals_service``, ``/api/goals*``, ``/api/ideas*`` and Today's goals
-and ideas lists. What stays:
-
-* every goal document (they are documents) and the idea notes in the table;
-* an old idea note is still neither a need nor history on Today;
-* deleting or forgetting a document no longer reaches for check-in wakes.
-"""
+"""Goals and ideas leave Today."""
 
 from __future__ import annotations
 

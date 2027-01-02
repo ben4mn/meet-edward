@@ -20,8 +20,7 @@ system UI, never chat. This is that design scaled down to one process:
   ``turn_log.tainted`` / ``taint_reason``.
 * **The gate** (``gate_decision``): a send to a third party (a message,
   mail, a hosted page, typing anywhere but a search box — and installing
-  an MCP server or starting a Codex session, which run code of the page's
-  choosing), in a tainted
+  an MCP server, which runs code of the page's choosing), in a tainted
   turn that nobody is watching, is a *gated send*. ``EDWARD_TAINT_APPROVALS``
   decides what happens to it: ``off`` (the default) runs it and records
   nothing about the gate; ``shadow`` runs it as today and records ``taint``/``would_gate``; ``on`` does not run it — it becomes a
@@ -32,7 +31,7 @@ Deterministic like ``push_safety_gate``: safety, not taste. The model sees
 only the result string; nothing it writes can change a decision here.
 
 **What counts as third-party text by construction** (from how the packs
-are built, 2026-09-24):
+are built):
 
 * ``heartbeat`` — the trigger is an inbound message.
 * ``mind`` — every wake's pack, whatever the reason (not only ``messages``
@@ -78,12 +77,13 @@ LEDGER_TIMEOUT_S = 5.0
 # turn (sends the owner asked for in this same turn stay automatic).
 OWNER_PRESENT_SOURCES = frozenset({"chat", "voice", "widget", "alexa"})
 
-TAINTED_SOURCES = frozenset({"heartbeat", "mind", "pulse", "twilio"})
+# What somebody says on the phone (``phone``) is untrusted from the start.
+TAINTED_SOURCES = frozenset({"heartbeat", "mind", "pulse", "twilio", "phone"})
 TAINTED_THREADS = frozenset({"edward-mind", "edward-surfaces"})
 
 # Tools that bring untrusted content into the turn when they succeed.
 INGEST_TOOLS = frozenset({
-    # the toolset (2026-10-11): the web, both browsers, what Edward looks at, and
+    # the toolset: the web, both browsers, what Edward looks at, and
     # the shell (``curl`` output is a page). ``messages`` is by action below.
     "web_fetch", "browser", "chrome", "look", "bash",
     # the web
@@ -98,8 +98,6 @@ INGEST_TOOLS = frozenset({
     "get_gmail_unsub_info",
     # files (downloads, attachments saved to storage)
     "read_storage_file",
-    # workers bring back what they read
-    "check_worker", "wait_for_workers",
 })
 # ...and every custom MCP tool (``toolset.names.is_custom_mcp``): its server's
 # reply is someone else's text.
@@ -114,7 +112,7 @@ INGEST_OPERATIONS: Dict[str, frozenset] = {
 # signal only, never a block (design decision, 2026-10-11: no new gates on
 # reading).
 INGEST_ACTIONS: Dict[str, frozenset] = {
-    "messages": frozenset({"recent", "thread", "participants", "mail_search", "mail_read"}),
+    "messages": frozenset({"recent", "thread", "participants", "mail_search", "mail_read", "calls"}),
     "schedule": frozenset({"calendar", "reminders"}),
 }
 
@@ -129,10 +127,6 @@ GATED_SEND_TOOLS = frozenset({
     # this MCP server" would have code of its choosing running on the host Mac
     # (and restarted on every boot) with nobody watching.
     "add_mcp_server", "update_mcp_server",
-    # Likewise starting Codex (2026-09-27, Evolution v2 Phase 0): a coding
-    # session with write access to files, its task taken from whatever the
-    # turn read. Read-only sessions too — the task still steers what runs.
-    "spawn_cc_worker",
 })
 GATED_SEND_PREFIXES = ("whatsapp_send",)
 GATED_SEND_OPERATIONS: Dict[str, frozenset] = {
@@ -157,9 +151,8 @@ _OFF = {"off", "0", "false", "no", "disabled", "disable", "none"}
 # ------------------------------------------------------------------ pure --
 
 def parse_mode(raw: Optional[str]) -> str:
-    """``on`` / ``off`` / ``shadow``. Unset is ``off`` since the toolset
-    (2026-10-11): 20 of 20 ``would_gate`` rows were
-    legitimate replies, and ``send_message``'s recipient rule replaced the
+    """``on`` / ``off`` / ``shadow``. Unset is ``off``: what it
+    would have held were legitimate replies, and ``send_message``'s recipient rule replaced the
     hold. Anything unrecognised is ``shadow`` — record, never silently
     enforce or silently drop."""
     value = (raw or "").strip().lower()
@@ -235,9 +228,10 @@ def _host(url: Optional[str]) -> str:
 
 
 def typed_hosts(tool_name: str, args: Any, current_url: Optional[str] = None) -> List[str]:
-    """The site each piece of typing lands on (``""`` = unknown). A step
-    that can navigate — a click, back, a key — loses track of the site."""
-    if tool_name == "browser_type" or (tool_name == "chrome" and _action(args) == "type"):
+    """The site each piece of typing, or each file, lands on (``""`` =
+    unknown). A step that can navigate — a click, back, a key — loses track
+    of the site."""
+    if tool_name == "browser_type" or (tool_name == "chrome" and _action(args) in ("type", "attach")):
         return [_host(current_url)]
     hosts: List[str] = []
     url: Optional[str] = current_url
@@ -250,7 +244,7 @@ def typed_hosts(tool_name: str, args: Any, current_url: Optional[str] = None) ->
             url = str(step.get("url") or "")
         elif action in ("click", "back", "key"):
             url = None
-        elif action == "type":
+        elif action in ("type", "attach"):
             hosts.append(_host(url))
     return hosts
 
@@ -261,7 +255,7 @@ def is_gated_send(tool_name: str, args: Any = None, current_url: Optional[str] =
     pulse types "lofi piano" into YouTube, not a message to anyone."""
     name = str(tool_name or "")
     if name == "chrome":
-        if _action(args) not in ("type", "steps"):
+        if _action(args) not in ("type", "attach", "steps"):
             return False
         hosts = typed_hosts(name, args, current_url)
         return bool(hosts) and not all(h in SEARCH_TYPING_HOSTS for h in hosts)
@@ -359,12 +353,12 @@ async def egress_refusal(tool_name: str, args: Any) -> Optional[str]:
     return blocked_message(arg, kinds)
 
 
-def _working_tab_url() -> Optional[str]:
-    """Where Edward's hands are in the owner's Chrome (in memory; no I/O)."""
+def _working_tab_url(args: Any) -> Optional[str]:
+    """Where this call's tab in the owner's Chrome is (in memory; no I/O)."""
     try:
         from services import browser_hands
 
-        return ((browser_hands.status() or {}).get("tab") or {}).get("url")
+        return ((browser_hands.status(loop=args.get("loop")) or {}).get("tab") or {}).get("url")
     except Exception:  # noqa: BLE001
         return None
 
@@ -394,7 +388,7 @@ async def gate_refusal(tool_name: str, args: Any) -> Optional[str]:
     """The taint gate. ``None`` to run the call; otherwise the tool result
     that answers it (``on`` mode: the approval is pending)."""
     mode = taint_mode()
-    current_url = _working_tab_url() if str(tool_name).startswith("browser_") or tool_name == "chrome" else None
+    current_url = _working_tab_url(args) if str(tool_name).startswith("browser_") or tool_name == "chrome" else None
     if mode == "off" or not is_gated_send(tool_name, args, current_url=current_url):
         return None
     rec = _turn()
@@ -430,7 +424,13 @@ async def gate_refusal(tool_name: str, args: Any) -> Optional[str]:
 
 async def check_tool_call(tool_name: str, args: Any) -> Optional[str]:
     """Both checks, in order, for the tool executor: a result string that
-    answers the call without running it, or ``None`` to run it."""
+    answers the call without running it, or ``None`` to run it. With
+    ``EDWARD_GUARDRAILS=off``: always None — no egress scan,
+    no taint hold (taint is still noted on the turn as a ledger signal)."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return None
     refused = await egress_refusal(tool_name, args)
     if refused is not None:
         return refused

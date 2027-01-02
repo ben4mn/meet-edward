@@ -23,13 +23,14 @@ holds the rest, at the process level:
    ``screen_window_service.ensure_screen_tab``, ``recover_hands``,
    ``ensure_in_background``; ``browser_ext_service._schedule_recovery``.
 4. **A scratch computer**: ``EDWARD_HOME`` and ``EDWARD_COMPUTER_DIR``
-   under ``~/edward-scratch/evals/<run>/`` (the live state dir's sweep
-   kills the process groups recorded there); ``EDWARD_COMPUTER_SANDBOX=off``
-   is refused.
+   (what ``services/computer/home.py::computer_dir`` reads) under
+   ``~/edward-scratch/evals/<run>/`` (the live state dir's sweep kills the
+   process groups recorded there); ``EDWARD_COMPUTER_SANDBOX=off`` is
+   refused.
 
-``install_for_eval`` is what the eval scripts call: it takes the model's
-provider and key from ``.env`` when the shell set none (nothing else from
-it) and installs the guards. ``Guards.uninstall()`` restores everything
+``install_for_eval`` is what the eval scripts call: it takes the
+Anthropic key from ``.env`` when the shell set none (nothing else from it)
+and installs the guards. ``Guards.uninstall()`` restores everything
 (tests).
 """
 
@@ -55,6 +56,7 @@ SHELL_OPERATORS = frozenset({";", "&", "|", "&&", "||", "(", ")", "{", "}", "!",
 # Edward's live local services: the backend, the frontend, the graph worker,
 # the WhatsApp bridge's REST API (it sends), the UX harness.
 LIVE_LOCAL_PORTS = frozenset({8000, 3000, 8001, 8080, 3100, 8100})
+PRODUCTION_PG_PORT = 5432
 LIVE_STATE_DIR = Path("~/.edward-computer")
 SCRATCH_ROOT = Path("~/edward-scratch/evals")
 EXEC_NAMES = ("execv", "execve", "execvp", "execvpe")
@@ -175,6 +177,10 @@ def connect_refusal(family: int, address: Any) -> Optional[str]:
             loopback = False
     if loopback and port in LIVE_LOCAL_PORTS:
         return f"an eval never talks to Edward's live local service on :{port}"
+    if loopback and port == PRODUCTION_PG_PORT:
+        # The backstop under ``eval_stores.require_test_engine`` (an
+        # engine bound before the test URL wrote an eval's turns there).
+        return f"an eval never talks to production Postgres on :{port}"
     return None
 
 
@@ -384,6 +390,8 @@ def install(*, run: Optional[str] = None, spawner: Optional[Spawner] = None, scr
     guards = Guards(run=run, home=home, state_dir=computer)
     try:
         _setenv(guards, env, "EDWARD_HOME", str(home))
+        # The name computer/home.py reads; any other leaves an eval's shells
+        # and pidfiles in the live ~/.edward-computer.
         _setenv(guards, env, "EDWARD_COMPUTER_DIR", str(computer))
         _install_process_guard(guards, spawner or real_spawner())
         if network:
@@ -397,10 +405,9 @@ def install(*, run: Optional[str] = None, spawner: Optional[Spawner] = None, scr
     return guards
 
 
-PROVIDER_ENV = "EDWARD_LLM_PROVIDER"
-# The only keys an eval takes from ``.env``: what it needs to reach the model
-# production uses. Everything else stays the shell's.
-MODEL_ENV_KEYS = (PROVIDER_ENV, "ANTHROPIC_API_KEY")
+# The only keys an eval takes from ``.env``: what it needs to reach the model.
+# Everything else stays the shell's.
+MODEL_ENV_KEYS = ("ANTHROPIC_API_KEY",)
 
 
 def _env_files() -> List[Path]:
@@ -442,16 +449,11 @@ def _read_env_file(path: Path) -> dict:
     return out
 
 
-def productions_model_env(files: Optional[Sequence[Path]] = None, environ: Any = None) -> Optional[str]:
-    """A gate runs on the provider production runs: ``EDWARD_LLM_PROVIDER``
-    (and the Anthropic key) from ``.env`` unless the shell set them, so a
-    gate run from a bare shell scores the scenarios on the model the install
-    really uses (once the code default and production differed, and every
-    scenario ran on the wrong one). Unset, the code default is Anthropic.
-    Prints which provider it is and where it came from; returns it."""
+def model_env(files: Optional[Sequence[Path]] = None, environ: Any = None) -> bool:
+    """The Anthropic key from ``.env`` unless the shell set one. True when
+    there is a key to run on."""
     env = os.environ if environ is None else environ
     paths = list(files) if files is not None else _env_files()
-    where = "the shell" if env.get(PROVIDER_ENV) else None
     for key in MODEL_ENV_KEYS:
         if key in env:  # the shell chose (an empty value too)
             continue
@@ -459,19 +461,17 @@ def productions_model_env(files: Optional[Sequence[Path]] = None, environ: Any =
             value = (_read_env_file(path).get(key) or "").strip()
             if value:
                 env[key] = value
-                if key == PROVIDER_ENV:
-                    where = str(path)
                 break
-    chosen = env.get(PROVIDER_ENV)
-    print(f"(model provider: {chosen or 'anthropic'} — {where if chosen else 'the code default'})")
-    return chosen
+    return bool((env.get("ANTHROPIC_API_KEY") or "").strip())
 
 
-def install_for_eval(name: str, **_older_keywords: Any) -> str:
-    """The eval scripts' entry: production's model settings from ``.env``
-    (``productions_model_env``), then every guard above. Returns
-    ``"in-repo"`` (the scripts print it). Never runs unguarded. Keywords
-    older callers pass are accepted and ignored."""
-    productions_model_env()
+def install_for_eval(name: str) -> str:
+    """The eval scripts' entry: the model's key from ``.env`` (``model_env``),
+    then every guard above. Returns ``"in-repo"`` (the scripts print it).
+    Never runs unguarded."""
+    if not model_env():
+        print("(no ANTHROPIC_API_KEY in the shell or .env: the model calls will fail)")
+    # Real money on a test database keeps its own hard stop.
+    os.environ.setdefault("EDWARD_EVAL_SPEND_STOP_USD", "8")
     install(run=f"{name}-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
     return "in-repo"

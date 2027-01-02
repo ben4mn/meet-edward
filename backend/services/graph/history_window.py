@@ -2,9 +2,9 @@
 
 The chat path sends `[system] + messages` in full on every tool-loop
 iteration. Heartbeat conversations are per-contact and long-lived, so for a
-high-volume contact that list grows without bound — Rowan's thread reached
-2,333 messages / 3.73M characters (~1M tokens) by 2026-08-25, at which point
-gpt-5.4 began returning empty completions with no text and no tool calls.
+high-volume contact that list grows without bound — one thread reached
+3.73M characters (~1M tokens), at which point
+the model began returning empty completions with no text and no tool calls.
 Each failed turn appended an empty AIMessage plus a nudge HumanMessage, so
 the thread degraded further with every retry.
 
@@ -14,7 +14,7 @@ Three problems, three functions:
   left behind, so a poisoned thread recovers instead of re-reading its own
   silence as precedent. `strip_scaffolding` goes further: every nudge the
   loop injects is scaffolding, never conversation, so none of it is sent
-  back as history or written to the checkpoint (2026-09-24).
+  back as history or written to the checkpoint.
 * `trim_history` bounds what actually goes over the wire, keeping the newest
   messages and never orphaning a tool result from the call that produced it.
   Inside a turn the window is `turn_window.window_for_call`, which applies
@@ -47,13 +47,13 @@ _NUDGE_PREFIXES = (
 )
 _PLAN_NUDGE_RE = re.compile(r"^You still have \d+ incomplete plan step\(s\):")
 
-# ~100K tokens of history. Well inside gpt-5.4's window, and far enough below
+# ~100K tokens of history. Well inside the models' windows, and far enough below
 # it that memory context and the system prompt still fit alongside.
 DEFAULT_MAX_HISTORY_CHARS = 400_000
 
 
 # What an image or a PDF page costs in the window's arithmetic: about 1.6K
-# tokens (a 1600 px JPEG), in characters — never its base64 (2026-10-11).
+# tokens (a 1600 px JPEG), in characters — never its base64.
 IMAGE_COST_CHARS = 6_400
 _MEDIA_TYPES = ("image", "image_url", "document", "file")
 
@@ -84,7 +84,7 @@ def message_cost(message: Any) -> int:
     """Characters a message puts on the wire: its text plus, for a
     tool-calling turn, each call's name and JSON arguments. A 10K
     ``browser_type`` or ``save_document`` argument used to cost nothing
-    in the window's arithmetic (2026-09-24). An image or a PDF
+    in the window's arithmetic. An image or a PDF
     counts as ``IMAGE_COST_CHARS``, not its base64."""
     cost = len(_text(message)) + IMAGE_COST_CHARS * _media_blocks(message)
     if isinstance(message, AIMessage):
@@ -114,7 +114,7 @@ def _is_dead_ai_turn(message: Any) -> bool:
 # step-back, the reply check): scaffolding, never the owner speaking. The Claude
 # adapter keeps the turn's raw blocks (thinking, server-tool results)
 # across a marked note, so the closing call is not written blind and the
-# cached prefix holds (review 2026-10-11).
+# cached prefix holds.
 SCAFFOLDING_KEY = "edward_scaffolding"
 
 
@@ -179,7 +179,7 @@ def _group(messages: List[Any]) -> List[List[Any]]:
     """Bundle each tool-calling AIMessage with the ToolMessages answering it.
 
     A group is the trimming unit: keeping half of one would leave a
-    tool_call_id with no originating call, which the OpenAI API rejects.
+    tool_call_id with no originating call, which the API rejects.
     """
     groups: List[List[Any]] = []
     i = 0
@@ -242,23 +242,6 @@ def trim_history(
     ]
 
 
-def dead_turn_ids(messages: List[Any]) -> List[str]:
-    """Ids of the dead assistant turns and the nudges they provoked.
-
-    `drop_dead_turns` fixes what goes over the wire but cannot shrink the
-    checkpoint: AgentState reduces `messages` with `add_messages`, which
-    merges by id and leaves anything omitted in place. Persistently pruning a
-    poisoned thread means sending an explicit RemoveMessage for each of these.
-    """
-    kept = drop_dead_turns(messages)
-    kept_ids = {id(m) for m in kept}
-    return [
-        m.id
-        for m in messages
-        if id(m) not in kept_ids and getattr(m, "id", None)
-    ]
-
-
 def stale_message_ids(
     messages: List[Any],
     max_chars: int = DEFAULT_MAX_HISTORY_CHARS,
@@ -269,7 +252,7 @@ def stale_message_ids(
 
     `trim_history` only bounded what went over the wire; the checkpoint kept
     everything, so a busy heartbeat thread wrote a 9.5 MB `messages` blob on
-    every turn (2026-09-12). Messages without an id cannot be removed and are
+    every turn. Messages without an id cannot be removed and are
     skipped; add_messages assigns one when it stores them, so they are caught
     on the next turn.
 
@@ -383,7 +366,7 @@ def strip_media_blocks(messages: List[Any]) -> List[Any]:
     could never open it again. Copies what it changes; the originals (the
     live turn) are untouched. For the checkpoint only.
 
-    The one pass (2026-10-11): with the media
+    The one pass: with the media
     module here this calls ``media.dehydrate.strip_media_blocks`` (the same
     rules, plus ``EDWARD_MEDIA=off``); the window's own code is the
     fallback without it."""

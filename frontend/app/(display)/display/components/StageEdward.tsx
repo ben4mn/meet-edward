@@ -1,6 +1,6 @@
 "use client";
 
-// Edward on the stage (2026-09-28). He is the one live Edward on /screen.
+// Edward on the stage. He is the one live Edward on /screen.
 //
 // Where he stands is the scene's (`me`: on the floor, on a piece, in a
 // corner, peeking in from an edge — services/screen_service.py places him);
@@ -12,12 +12,11 @@
 //     appeared or changed) is a glance toward the piece it concerns — motion,
 //     never a claim; a wake that reached outward plays the acted beat;
 //   * poked, he says what is true (presence.poke);
-//   * his hands down turns his antenna tip amber (data-hands, display.css).
+//   * his hands down turns his antenna tip amber (the avatar's handsDown).
 // Between scenes the page keeps him alive at no quota (lib/stageLife.ts):
-// a glance every 8–24 s, or a one- or two-cell step along his floor, away
-// from his lane and the why receipt — a one-shot transform, never a loop.
-// While he thinks or speaks he is back on his spot and looks at his lane.
-// Round 2: the stage may move his spot (a wander, Stage.tsx) — a one-shot
+// a glance every 8–24 s; the small things he does on the spot are his body's.
+// While he thinks or speaks he looks at his lane.
+// The stage may move his spot (he chose to walk, Stage.tsx) — a one-shot
 // walk over the time it takes, or a fade across when a piece is in the way
 // or motion is reduced; thought bubbles rising from his head earn a glance
 // up. The owner at the desk sees him as he is on the stage (no desk bust).
@@ -49,7 +48,7 @@ const STATUS_H = 34;
 const UNMEASURED_PX = 240;
 const MIN_PX = 64;
 
-/** A wander to another spot (Stage.tsx): a walk over `ms`, or a fade across. `n` counts arrivals. */
+/** A walk to another spot (Stage.tsx): a walk over `ms`, or a fade across. `n` counts arrivals. */
 export interface Walk {
   kind: "walk" | "fade";
   ms: number;
@@ -72,7 +71,7 @@ interface Props {
   mode: StageMode;
   /** The side his words and thoughts go. */
   laneSide: "left" | "right" | null;
-  /** Thinking or speaking: he looks at his lane and stays put. */
+  /** Thinking or speaking: he looks at his lane. */
   busy: boolean;
   accent: string;
   /** The owner's size setting: never bigger than this. */
@@ -84,8 +83,10 @@ interface Props {
   /** False while the stock scene stands in before the first read: his first
    *  real scene replacing it is arriving, not news. Default true. */
   sceneRead?: boolean;
-  /** Idle glances and steps (off in tests). Default true. */
+  /** Idle glances (off in tests). Default true. */
   lifeEnabled?: boolean;
+  /** A click on him is "talk to me" (/screen's voice call); offline, the poke's truth instead. */
+  onTalk?: () => void;
   rand?: Rand;
   /** How he got to where `me` puts him, when the stage moved him. */
   walk?: Walk | null;
@@ -112,14 +113,22 @@ function useBoxSize<T extends HTMLElement>(ref: React.RefObject<T | null>): { w:
   return size;
 }
 
-/** His size in a box: the box's width, or its height less his line (his feet are 34/38 down), capped by the owner's setting.
- *  On a piece his line sits beside him, so it takes none of his height. */
-function fitPx(box: { w: number; h: number }, at: StageMe["at"], cap: number): number {
-  if (!(box.w > 0 && box.h > 0)) return Math.min(cap, UNMEASURED_PX);
+/** His drawn body is about this much of his square's width (the rig's arms
+ *  end well inside it), so his square may be this much wider than his box. */
+const BODY_OF_WIDTH = 0.7;
+/** The owner's size setting is in px at a 1080-tall screen; a larger screen scales it. */
+const SETTING_AT_H = 1080;
+
+/** His size in a box: the box's width (his body, not his square), or its height less his line (his feet are
+ *  34/38 down), capped by the owner's setting scaled to the screen. On a piece his line sits beside him, so it takes
+ *  none of his height. */
+export function fitPx(box: { w: number; h: number }, at: StageMe["at"], cap: number, screenH = SETTING_AT_H): number {
+  const scaled = cap * Math.max(1, screenH / SETTING_AT_H);
+  if (!(box.w > 0 && box.h > 0)) return Math.min(scaled, UNMEASURED_PX);
   const tall = ((box.h - (at === "on" ? 0 : STATUS_H)) * 36) / 38;
   // Peeking in from an edge he may be wider than his sliver of stage.
-  const wide = at === "edge" ? box.w * 2 : box.w;
-  return Math.max(MIN_PX, Math.floor(Math.min(cap, tall, wide)));
+  const wide = (at === "edge" ? box.w * 2 : box.w) / BODY_OF_WIDTH;
+  return Math.max(MIN_PX, Math.floor(Math.min(scaled, tall, wide)));
 }
 
 export function StageEdward({
@@ -137,6 +146,7 @@ export function StageEdward({
   cue = null,
   beat = null,
   lifeEnabled = true,
+  onTalk,
   sceneRead = true,
   statusSide = "right",
   rand = Math.random,
@@ -145,18 +155,22 @@ export function StageEdward({
 }: Props) {
   const boxRef = useRef<HTMLDivElement>(null);
   const lifeRef = useRef<EdwardLife | null>(null);
-  const box = useBoxSize(boxRef);
-  const px = fitPx(box, me.at, avatarPx);
 
-  // Where he stands along his floor: a step moves him from his spot; a new
-  // spot (a new scene, or a wander) starts him there again. Busy, he is back
-  // on his spot: the lane, the joint, the speech box and the receipt are laid
-  // out from there. Derived, not synced by an effect, so a wander never
-  // renders a stale step offset against the new spot.
-  const spot = `${me.at}|${me.rect.x}|${me.rect.y}`;
-  const [stepped, setStepped] = useState<{ spot: string; x: number } | null>(null);
-  const x = !busy && stepped && stepped.spot === spot ? stepped.x : me.rect.x;
-  const here = useMemo(() => ({ ...me.rect, x }), [me.rect, x]);
+  // His legs walk only while a walk is under way (the rig's walk clip); the walk
+  // object outlives the arrival, so time it — once a walk (`n`), not once a
+  // render: the stage draws anew every second or so and hands over a new object,
+  // and he walked on the spot for good after his first walk.
+  const [walking, setWalking] = useState(false);
+  useEffect(() => {
+    if (walk?.kind !== "walk" || walk.ms <= 0) return;
+    setWalking(true);
+    const t = window.setTimeout(() => setWalking(false), walk.ms);
+    return () => window.clearTimeout(t);
+  }, [walk?.kind, walk?.ms, walk?.n]);
+  const box = useBoxSize(boxRef);
+  const px = fitPx(box, me.at, avatarPx, typeof window !== "undefined" ? window.innerHeight : SETTING_AT_H);
+
+  const here = me.rect;
 
   // Poked.
   const [speech, setSpeech] = useState<string | null>(null);
@@ -170,13 +184,21 @@ export function StageEdward({
 
   const pokeBeat = presence.poke.beat;
   const pokeSay = presence.poke.say;
+  const canTalk = !!onTalk && presence.mood !== "offline";
   const handlePoke = useCallback(() => {
     if (speechTimerRef.current) window.clearTimeout(speechTimerRef.current);
+    if (canTalk) {
+      // Talk to me: he nods and listens; the call says the rest.
+      setSpeech(null);
+      if (pokeBeat) setLocalBeat((b) => ({ beat: pokeBeat, key: `poke-${Date.now()}-${b?.key ?? ""}` }));
+      onTalk?.();
+      return;
+    }
     const said = pokeSay ?? pickBuddyGreeting();
     setSpeech(said);
     if (pokeBeat) setLocalBeat((b) => ({ beat: pokeBeat, key: `poke-${Date.now()}-${b?.key ?? ""}` }));
     speechTimerRef.current = window.setTimeout(() => setSpeech(null), speechMs(said));
-  }, [pokeBeat, pokeSay]);
+  }, [pokeBeat, pokeSay, canTalk, onTalk]);
   useEffect(
     () => () => {
       if (speechTimerRef.current) window.clearTimeout(speechTimerRef.current);
@@ -215,9 +237,9 @@ export function StageEdward({
     if (g?.gaze) lifeRef.current?.glance(g.gaze, GLANCE_HOLD_MS);
   }, [pieces, sceneRead]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Idle life: a glance or a step every 8–24 s; nothing while busy.
-  const lifeInputs = useRef({ me, x, pieces, stage, busy, laneSide, spot });
-  lifeInputs.current = { me, x, pieces, stage, busy, laneSide, spot };
+  // Idle life: a glance every 8–24 s; nothing while busy.
+  const lifeInputs = useRef({ me, pieces, busy, laneSide });
+  lifeInputs.current = { me, pieces, busy, laneSide };
   useEffect(() => {
     if (!lifeEnabled) return;
     let timer = 0;
@@ -225,8 +247,7 @@ export function StageEdward({
       const inp = lifeInputs.current;
       if (!inp.busy && (typeof document === "undefined" || document.visibilityState !== "hidden")) {
         const act = pickLifeAction(inp, rand);
-        if (act.kind === "step") setStepped({ spot: inp.spot, x: act.x });
-        else if (act.gaze) lifeRef.current?.glance(act.gaze, GLANCE_HOLD_MS);
+        if (act.gaze) lifeRef.current?.glance(act.gaze, GLANCE_HOLD_MS);
         else lifeRef.current?.blink();
       }
       timer = window.setTimeout(tick, nextLifeDelayMs(rand));
@@ -264,6 +285,8 @@ export function StageEdward({
         beat={localBeat?.beat ?? null}
         beatKey={localBeat?.key}
         lifeRef={lifeRef}
+        handsDown={presence.handsDown}
+        locomotion={walking ? "walk" : "idle"}
       />
       {speech && (
         <div data-testid="buddy-speech-bubble" className="mc-edward-bubble st-bubble" role="status" style={{ top: Math.round(px * 0.04), left: `calc(50% + ${Math.round(px * 0.3)}px)` }}>
@@ -274,10 +297,8 @@ export function StageEdward({
     </div>
   );
 
-  const cellW = me.rect.w || 1;
   const style = {
     ...rectStyle(me.rect, stage),
-    transform: x !== me.rect.x ? `translateX(${((x - me.rect.x) / cellW) * 100}%)` : undefined,
     ...(walk?.kind === "walk" ? { "--st-walk-ms": `${walk.ms}ms` } : {}),
   } as CSSProperties;
   return (

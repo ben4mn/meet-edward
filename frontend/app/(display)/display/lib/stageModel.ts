@@ -35,7 +35,7 @@ export interface StageRect {
 
 export type AuthoredKind = "words" | "note" | "list" | "stat" | "countdown" | "timer" | "image" | "video" | "html";
 export type LiveKind =
-  | "clock" | "calendar" | "pets" | "alerts" | "heartbeat" | "recents" | "workers" | "vitals" | "memory_ticker";
+  | "clock" | "calendar" | "pets" | "alerts" | "heartbeat" | "recents" | "working_on" | "stories" | "workers" | "vitals" | "memory_ticker";
 export type PieceKind = AuthoredKind | LiveKind;
 export type PieceSize = "xs" | "s" | "m" | "l" | "xl";
 export type PieceEnter = "fade" | "rise" | "type";
@@ -121,7 +121,7 @@ export const FALLBACK_SCENE: StageScene = {
   pieces: [
     { id: "p1", kind: "clock", size: "s", enter: "fade", place: "top-left", rect: { x: 1, y: 1, w: 5, h: 2 }, title: null },
     { id: "p2", kind: "calendar", size: "m", enter: "fade", place: "top-right", rect: { x: 16, y: 1, w: 7, h: 6 }, title: null },
-    { id: "p3", kind: "pets", size: "s", enter: "fade", place: "bottom-right", rect: { x: 17, y: 7, w: 6, h: 5 }, title: null },
+    { id: "p3", kind: "working_on", size: "s", enter: "fade", place: { x: 16, y: 7, w: 7, h: 4 }, rect: { x: 16, y: 7, w: 7, h: 4 }, title: null },
   ],
   me: { at: "floor", rect: { x: 4, y: 7, w: 4, h: 5 }, on: null, side: "left", look: null },
   why: "",
@@ -211,6 +211,21 @@ export function statusSideFor(me: StageRect, laneSide: "left" | "right", stage: 
   const away = laneSide === "right" ? "left" : "right";
   const room = away === "left" ? me.x : cols - (me.x + me.w);
   return room >= STATUS_CELLS ? away : laneSide;
+}
+
+/**
+ * Standing on a piece, his line sits beside him at his waist; when that is
+ * on his lane's side, the cells it takes (so a thought on his mind keeps
+ * clear of it). Null otherwise.
+ */
+export function statusBesideRect(me: StageMe, laneSide: "left" | "right", stage: StageGrid): StageRect | null {
+  if (me.at !== "on") return null;
+  const side = statusSideFor(me.rect, laneSide, stage);
+  if (side !== laneSide) return null;
+  const { cols } = safeGrid(stage);
+  const y = me.rect.y + Math.max(0, Math.floor(me.rect.h * 0.6) - 1);
+  const x = side === "right" ? me.rect.x + me.rect.w : Math.max(0, me.rect.x - STATUS_CELLS);
+  return { x, y, w: Math.min(STATUS_CELLS, cols - x), h: 2 };
 }
 
 /** Where the compose bar sits when it wakes (bottom-centre, about 70% wide,
@@ -328,6 +343,40 @@ export function nightDrift(nowMs: number): { x: number; y: number } {
     x: (hash32(slot) % span) - NIGHT_DRIFT_PX,
     y: (hash32(slot + 7919) % span) - NIGHT_DRIFT_PX,
   };
+}
+
+/** By day the stage drifts too, less: a display left on all day must not burn in its pieces. */
+export const DAY_DRIFT_PX = 6;
+export const DAY_DRIFT_EVERY_MS = 600_000;
+
+/**
+ * Where the whole stage sits, in px, for burn-in: a step every ten minutes
+ * by day (±6 px), every five at night (±12 px). Each step is one move
+ * (the stage's 1.2 s transition), never a loop or a crawl.
+ */
+export function stageDrift(nowMs: number, mode: StageMode): { x: number; y: number } {
+  if (mode === "night") return nightDrift(nowMs);
+  const slot = Math.floor(nowMs / DAY_DRIFT_EVERY_MS);
+  const span = 2 * DAY_DRIFT_PX + 1;
+  return {
+    x: (hash32(slot + 104_729) % span) - DAY_DRIFT_PX,
+    y: (hash32(slot + 1_299_709) % span) - DAY_DRIFT_PX,
+  };
+}
+
+/** The room's one pool of light sits behind him, about his chest (stage %; it moves when he does). */
+export function ambientAt(me: StageRect, stage: StageGrid): { x: string; y: string } {
+  const { cols, rows } = safeGrid(stage);
+  return { x: pct(((me.x + me.w / 2) / cols) * 100), y: pct(((me.y + me.h * 0.55) / rows) * 100) };
+}
+
+/** A stage with this many pieces is crowded (the backend's CROWDED_AT draws them smaller). */
+export const CROWDED_AT = 5;
+
+/** On a crowded stage a drifting thought that would sit over a piece is not shown (his words and live thinking still are). */
+export function mindCrowded(pieces: Pick<StagePiece, "rect">[], box: StageRect | null | undefined): boolean {
+  if (!box || pieces.length < CROWDED_AT) return false;
+  return pieces.some((p) => overlapArea(p.rect, box) > 0);
 }
 
 // ---------------------------------------------------------------------------

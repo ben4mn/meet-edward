@@ -15,7 +15,9 @@
 // backend and never a cache) every few minutes and whenever it comes back
 // into view, and reloads when the two differ:
 //   - display and hub routes (the (display) layout): whenever nobody has
-//     touched the screen for half a minute;
+//     touched the screen for half a minute, and behind another tab too
+//     (2026-12-23: the /screen tab was hidden when a deploy landed, never
+//     asked, and kept the old build);
 //   - the app (the (app) layout, AppBuildReload): only when the owner is idle —
 //     never mid chat turn, never with live voice on, never with something
 //     typed, attached or queued in the composer, never within two minutes
@@ -44,6 +46,8 @@ export const BUILD_ID_PATH = "/build-id";
 export const CHECK_EVERY_MS = 3 * 60_000;
 /** The first look after a page opens (it was just served, so it is rarely stale). */
 export const FIRST_CHECK_MS = 20_000;
+/** An ask that hangs (the server going away under it) is given up after this. */
+export const ASK_TIMEOUT_MS = 15_000;
 /** How long since the last tap, key or scroll before a reload may happen. */
 export const INPUT_QUIET_MS = { display: 30_000, app: 120_000 } as const;
 /** A reload toward a build that left the old bundle running waits this long before another. */
@@ -104,13 +108,21 @@ export function parseServedBuildId(body: unknown): string | null {
   return typeof id === "string" && id.trim() ? id.trim() : null;
 }
 
-export async function fetchServedBuildId(): Promise<string | null> {
+export async function fetchServedBuildId(timeoutMs: number = ASK_TIMEOUT_MS): Promise<string | null> {
+  const ask = new AbortController();
+  const timer = setTimeout(() => ask.abort(), timeoutMs);
   try {
-    const res = await fetch(`${BUILD_ID_PATH}?t=${Date.now()}`, { cache: "no-store", credentials: "same-origin" });
+    const res = await fetch(`${BUILD_ID_PATH}?t=${Date.now()}`, {
+      cache: "no-store",
+      credentials: "same-origin",
+      signal: ask.signal,
+    });
     if (!res.ok) return null;
     return parseServedBuildId(await res.json());
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -143,13 +155,12 @@ function writeLastAttempt(storage: AttemptStorage | null, attempt: LastAttempt):
 
 // ---- what the page itself would lose -------------------------------------------
 //
-// The composer was the only thing that held a reload, so a new document
-// pasted into its sheet and read over for two minutes, a message
-// half-typed into the /screen compose bar, a video someone was watching
-// on /screen or the hub, or a stream embedded there was lost or started
-// over as soon as nobody had touched the page for a while (2026-09-27
-// review). Read from the page at the moment of each check, so every form,
-// player and embed counts without having to remember to ask.
+// The composer was the only thing that held a reload, so a new document pasted
+// into its sheet and read over for two minutes, a message half-typed into the
+// /screen compose bar, a video someone was watching on /screen or the hub, or a
+// stream embedded there was lost or started over as soon as nobody had touched
+// the page for a while. Read from the page at the moment of each check, so every
+// form, player and embed counts without having to remember to ask.
 
 const TEXT_INPUT_TYPES = new Set(["text", "search", "email", "url", "tel"]);
 
@@ -269,7 +280,9 @@ export function useBuildReload(
     };
 
     const check = async () => {
-      if (checking || stopped || document.visibilityState === "hidden") return;
+      if (checking || stopped) return;
+      // The app waits until the owner looks at it; a display is best reloaded unseen.
+      if (surface === "app" && document.visibilityState === "hidden") return;
       checking = true;
       try {
         const served = await (d.fetchServed ?? fetchServedBuildId)();

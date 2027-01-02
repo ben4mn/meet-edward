@@ -13,13 +13,12 @@ when the hub should drop it. I/O: ``show`` / ``clear`` / ``current``.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
-KINDS = ("image", "video", "alert", "text", "html")
+KINDS = ("image", "video", "alert", "text", "html", "web")
 MAX_HTML_CHARS = 60_000
 MAX_BODY_CHARS = 4_000
 MAX_SECONDS = 12 * 3600
@@ -28,7 +27,6 @@ MAX_SECONDS = 12 * 3600
 # a kitchen alert up. What the owner asks for (their turn, the hub's own
 # panel) keeps "until cleared".
 AUTONOMOUS_SHOW_SECONDS = 2 * 3600
-_YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
 
 
 @dataclass(frozen=True)
@@ -74,19 +72,15 @@ def _check_url(source: Optional[str]) -> str:
 
 
 def _youtube_embed(source: str) -> Optional[str]:
+    from services import hub_video_service
+
     p = urlparse(source)
-    if p.netloc not in _YT_HOSTS:
+    if p.netloc not in hub_video_service.YT_HOSTS:
         return None
-    vid = None
-    if p.netloc == "youtu.be":
-        vid = p.path.strip("/").split("/")[0]
-    elif p.path.startswith("/embed/"):
-        vid = p.path.split("/embed/", 1)[1].split("/")[0]
-    else:
-        vid = (parse_qs(p.query).get("v") or [None])[0]
-    if not vid or not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", vid):
+    vid = hub_video_service.youtube_id(source)
+    if not vid:
         raise ValueError("could not read a YouTube video id from that URL")
-    return f"https://www.youtube.com/embed/{vid}?autoplay=1&mute=0"
+    return hub_video_service.embed_url(vid)
 
 
 def make_content(
@@ -105,7 +99,11 @@ def make_content(
 
     src = embed = None
     text = None
-    if kind in ("image", "video"):
+    if kind == "web":
+        src = _check_url(source)
+        if not src.startswith("https://"):
+            raise ValueError("web needs an https:// address")
+    elif kind in ("image", "video"):
         src = _check_url(source)
         if kind == "video":
             embed = _youtube_embed(src)
@@ -118,6 +116,29 @@ def make_content(
             raise ValueError(f"{kind} body is too long ({len(text)} > {cap} chars)")
     return CanvasContent(kind=kind, title=title, source=src, body=text, embed_url=embed,
                          shown_at=now, expires_at=expires, shown_by=shown_by)
+
+
+def frame_refusal(headers: Dict[str, str]) -> Optional[str]:
+    """Why a site cannot be drawn inside the hub's page, from its response
+    headers; None when nothing forbids it. Pure. A blank iframe on the
+    counter is worse than Edward saying so (2026-11-09)."""
+    low = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    xfo = low.get("x-frame-options", "").strip().lower()
+    if xfo.startswith(("deny", "sameorigin", "allow-from")):
+        return f"X-Frame-Options: {xfo}"
+    for part in low.get("content-security-policy", "").split(";"):
+        words = part.strip().split()
+        if words and words[0].lower() == "frame-ancestors" and "*" not in words[1:]:
+            return "its Content-Security-Policy names who may frame it"
+    return None
+
+
+async def _site_headers(url: str) -> Dict[str, str]:
+    """The site's response headers, through the SSRF guard."""
+    from services import netguard
+
+    fetched = await netguard.guarded_get(url, max_bytes=2048, timeout_s=8)
+    return dict(fetched.headers)
 
 
 def is_expired(content: CanvasContent, now: datetime) -> bool:
@@ -169,12 +190,26 @@ async def show(**kwargs) -> Dict[str, Any]:
     kwargs["seconds"] = default_seconds(kwargs.get("seconds", 0), kwargs.get("shown_by", "edward"),
                                         owner_asked_now())
     content = make_content(**kwargs)
+    if content.kind == "web":
+        try:
+            why = frame_refusal(await _site_headers(content.source or ""))
+        except ValueError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — a site that cannot be reached is not shown
+            raise ValueError(f"could not reach that site ({type(exc).__name__}: {exc})") from exc
+        if why:
+            raise ValueError(f"that site refuses to be shown inside another page ({why}); "
+                             "read it and show what matters as kind=html or text instead")
     async with async_session() as session:
         row = await _row(session)
         row.content = json.dumps(content.as_dict())
         row.dismissed_at = None
         row.dismissed_by = None
         await session.commit()
+    if content.kind == "video" and content.source:
+        from services import hub_video_service
+
+        await hub_video_service.note_played(content.source, content.title)
     print(f"[canvas] show {content.kind}" + (f" '{content.title}'" if content.title else "") +
           (f" until {content.expires_at:%H:%M:%S}Z" if content.expires_at else " until cleared"))
     return content.as_dict()

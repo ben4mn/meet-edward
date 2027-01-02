@@ -3,7 +3,8 @@
 # what is already there and only does what is missing.
 #
 #   ./setup.sh                    # install everything, ask for the few settings
-#   ./setup.sh --with-test-db     # also the backend tests' own Postgres on :5433
+#   ./setup.sh --no-test-db       # without the tests' own Postgres on :5433 (Edward
+#                                 # tests his changes to himself on it)
 #   ./setup.sh --launchagents     # also install the LaunchAgents at the end
 #   ./setup.sh --no-helpers       # skip building the Swift helpers
 #   ./setup.sh --non-interactive  # never prompt; take EDWARD_OWNER_NAME,
@@ -24,8 +25,8 @@
 #   6. npm ci in frontend/.
 #   7. Creates .env from .env.example if there is none and asks for your
 #      name, your Anthropic API key and your time zone.
-#   8. Optionally: the test cluster, the Swift media and EventKit helpers,
-#      the LaunchAgents.
+#   8. The test cluster (a small second Postgres, started only when tests
+#      run), the Swift media and EventKit helpers; optionally the LaunchAgents.
 
 set -euo pipefail
 
@@ -33,7 +34,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$REPO/scripts/lib/edward-env.sh"
 
 PGVECTOR_VERSION="v0.8.2"
-WITH_TEST_DB=false
+WITH_TEST_DB=true
 WITH_HELPERS=true
 WITH_AGENTS=false
 INTERACTIVE=true
@@ -42,7 +43,8 @@ INTERACTIVE=true
 [ -n "${SETUP_LIB_ONLY:-}" ] && set --   # sourced by the tests: no options
 for arg in "$@"; do
     case "$arg" in
-        --with-test-db) WITH_TEST_DB=true ;;
+        --with-test-db) WITH_TEST_DB=true ;;   # the default
+        --no-test-db) WITH_TEST_DB=false ;;
         --no-helpers) WITH_HELPERS=false ;;
         --launchagents) WITH_AGENTS=true ;;
         --non-interactive|--yes|-y) INTERACTIVE=false ;;
@@ -154,6 +156,20 @@ check_python_arch() {
 # yet) step 2 also says where its one-time setup code is
 # (scripts/lib/edward-env.sh: the same line restart.sh and
 # install-launchagents.sh print).
+# claude_step -> what Claude Code still needs here, in a line.
+claude_step() {
+    local bin
+    bin="$(command -v claude 2>/dev/null || true)"
+    [ -z "$bin" ] && [ -x "$HOME/.local/bin/claude" ] && bin="$HOME/.local/bin/claude"
+    if [ -z "$bin" ]; then
+        echo "install it (https://claude.com/claude-code), then run claude once and sign in."
+    elif "$bin" auth status >/dev/null 2>&1; then
+        echo "installed and signed in."
+    else
+        echo "installed; run claude once and sign in."
+    fi
+}
+
 print_next_steps() {
     local with_agents="$1" prefix="$2" fda_py="$3" start_edward setup_note
     setup_note="$(edward_setup_code_note)"
@@ -186,8 +202,11 @@ $start_edward
          (iMessage and Mail are read through it; backups to a removable drive need it too)
        - Automation: macOS asks the first time Edward sends a message or drives Chrome
        - Calendars and Reminders: bash backend/scripts/eventkit_request_access.sh
-  5. Optional: ./setup.sh --with-test-db, then the backend tests:
-       cd backend && ../scripts/with-test-db-lock.sh .venv/bin/python -m pytest tests/test_<name>.py -q
+  5. Edward can improve himself: he builds a change in a copy of his code, tests
+     it, puts it live on this Mac and takes it back if it breaks. It needs Claude
+     Code: $(claude_step)
+     He tells you after each one. Off: Settings > Background activity > Improving
+     myself, or EDWARD_SELF_DEPLOY=off in .env.
 EOF
 }
 
@@ -392,12 +411,6 @@ else
 fi
 unset KEY_NOW
 
-# The provider: every model call on the Claude API.
-if [ -z "$(current EDWARD_LLM_PROVIDER)" ]; then
-    set_env EDWARD_LLM_PROVIDER anthropic
-fi
-ok "EDWARD_LLM_PROVIDER=$(current EDWARD_LLM_PROVIDER)"
-
 # The time zone (cron times, quiet hours and "today" are all in it).
 if [ -z "$(current TIMEZONE)" ]; then
     TZ_DEFAULT="$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)"
@@ -417,11 +430,17 @@ else
     ok "TIMEZONE=$(current TIMEZONE)"
 fi
 
-# ── 8. Optional pieces ────────────────────────────────────────────────
+# ── 8. The test cluster and the helpers ───────────────────────────────
 if $WITH_TEST_DB; then
-    step "Test cluster (:5433, for the backend tests)"
-    bash "$REPO/scripts/test-pg-cluster.sh" ensure
-    ok "$(bash "$REPO/scripts/test-pg-cluster.sh" status)"
+    step "Test cluster (:5433: Edward tests his own changes on it, never on your data)"
+    TEST_DB_WAS_UP="$(edward_listeners 5433)"
+    if bash "$REPO/scripts/test-pg-cluster.sh" ensure; then
+        ok "ready in ~/.edward-test-pg"
+        # It starts by itself when tests run; nothing needs it until then.
+        [ -n "$TEST_DB_WAS_UP" ] || bash "$REPO/scripts/test-pg-cluster.sh" stop >/dev/null 2>&1 || true
+    else
+        warn_later "the test cluster could not be made (/tmp/edward-test-pg.log): until it is, Edward can't test a change to himself, so none goes live. Run ./setup.sh again"
+    fi
 fi
 
 # build_helper NAME SCRIPT SOURCE OUTPUT -> builds when the output is

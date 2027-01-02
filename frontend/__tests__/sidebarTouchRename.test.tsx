@@ -1,7 +1,7 @@
-// Rename on the phone (L14, 2026-09-27 follow-ups). The desktop "⋯" menu
-// offers Rename and Delete; on touch the row's swipe offered Delete only,
-// so a conversation could not be renamed from the phone at all. The swipe
-// now shows Rename beside Delete; Delete (and its Undo) is unchanged.
+// Rename on the phone. The desktop "⋯" menu offers Rename and Delete; on touch
+// the row's swipe offered Delete only, so a conversation could not be renamed
+// from the phone at all. The swipe now shows Rename beside Delete; Delete (and
+// its Undo) is unchanged.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -73,6 +73,11 @@ beforeEach(() => {
     }
     if (path.startsWith("/api/auth/status")) return json({ configured: true, authenticated: true });
     if (path.startsWith("/api/voice/status")) return json({ enabled: false, status: "disabled" });
+    if (path.startsWith("/api/flow"))
+      return json({
+        items: [{ ref: "chat:c-cabin", kind: "mine", who: "You and me", title: serverTitle, line: null, at: NOW, conversation_id: "c-cabin", source: "user", channel: "text", is_new: false, reached: null, live: false, journal: false }],
+        next: null,
+      });
     if (path.startsWith("/api/conversations/latest")) return json({ updated_at: null });
     if (path.startsWith("/api/conversations")) return json({ conversations: conversations(), has_more: false });
     return json({});

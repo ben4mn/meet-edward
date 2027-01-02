@@ -1,21 +1,4 @@
-"""A retired memory stays out of every recall path (memory audit, 2026-09-27).
-
-The audit soft-retires rows by stamping ``valid_until``; ``retrieve_memories``
-already filters them, but four side paths read memories by id or by search
-without that filter, so retired rows kept reaching Edward's wakes:
-
-  * spreading activation (``_spread_connected_memories``) pulls rows linked to
-    a primary hit through ``memory_connections`` — 409 of the audit's retired
-    rows still had an edge to a live row;
-  * entity recall (``retrieve_entity_memories``) loads an entity's linked
-    memories by id;
-  * ``remember_search`` and speculative recall (``search_memories``);
-  * the reflection buffer (``load_enrichments``) replays rows found up to a
-    day ago.
-
-The memories page and verified forget still see retired rows: only recall
-is live-only.
-"""
+"""A retired memory stays out of every recall path."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -39,25 +22,6 @@ async def _mem(content, *, retired=False, memory_type="fact"):
                             .values(valid_until=datetime.utcnow() - timedelta(hours=1)))
             await s.commit()
     return m
-
-
-async def test_spreading_activation_skips_retired_rows_and_still_fills_its_cap(clean_db):
-    from services.database import MemoryConnectionModel, async_session
-    from services.memory_service import _spread_connected_memories
-
-    primary = await _mem("Parker Lowe works as a carpenter")
-    retired = await _mem("Stay out of Parker's direct messages", retired=True)
-    live = await _mem("Parker strongly dislikes conflict")
-    async with async_session() as s:
-        s.add_all([
-            MemoryConnectionModel(memory_id_a=primary.id, memory_id_b=retired.id, connection_type="same_person", strength=0.9),
-            MemoryConnectionModel(memory_id_a=primary.id, memory_id_b=live.id, connection_type="same_person", strength=0.5),
-        ])
-        await s.commit()
-
-    got = await _spread_connected_memories({primary.id}, min_confidence=0.0, cap=1)
-
-    assert [m.id for m in got] == [live.id], "the retired row took the only slot"
 
 
 async def test_entity_recall_skips_retired_rows(clean_db):
@@ -98,7 +62,7 @@ async def test_remember_search_never_shows_a_retired_row(clean_db):
 
     tools._clear_memory_search_cache()
     await _mem("Ellis's search for a vintage kayak is ongoing")
-    await _mem("Remind Ellis on July 23 about the vintage kayak, in-app only", retired=True)
+    await _mem("Remind Ellis on June 3 about the vintage kayak, in-app only", retired=True)
 
     out = await tools.remember_search.ainvoke({"query": "vintage kayak"})
 
@@ -121,3 +85,20 @@ async def test_load_enrichments_drops_rows_retired_since_they_were_found(clean_d
     got = {m.id for m in await load_enrichments("c-enrich")}
 
     assert got == {live.id}
+
+
+async def test_a_row_reworded_since_it_was_found_comes_back_in_its_words_of_now(clean_db):
+    from sqlalchemy import update
+
+    from services.database import MemoryEnrichmentModel, MemoryModel, async_session
+    from services.reflection_service import load_enrichments
+
+    row = await _mem("Nate Brooks is a friend of Ellis's")
+    async with async_session() as s:
+        s.add(MemoryEnrichmentModel(conversation_id="c-reworded", memory_id=row.id, memory_content=row.content,
+                                    memory_type=row.memory_type, score=0.5))
+        await s.execute(update(MemoryModel).where(MemoryModel.id == row.id)
+                        .values(content="Nate Brooks is Ellis's brother"))
+        await s.commit()
+
+    assert [m.content for m in await load_enrichments("c-reworded")] == ["Nate Brooks is Ellis's brother"]

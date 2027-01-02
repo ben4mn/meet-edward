@@ -1,13 +1,4 @@
-"""Ticks become wakes — mind rebuild Phase 3, narrowed 2026-10-11.
-
-Phase 3 made the morning and evening ticks invite the mind and retired the
-stale-thread and push-outcome ticks (what they computed is in the raw pack
-already). The proactivity rebuild (2026-10-11) retired the morning, evening
-and Sunday-reflect ticks too: the only tick is the silent 03:00 nightly,
-and a retired row that fires is cancelled. ``wakeup_service.py`` and
-``wakeup_signals.py`` are deleted; the Journal and the health report read
-the mind's ledger instead of ``wakeup_ticks``.
-"""
+"""The scheduled ticks that are left wake the mind, and the retired ones are gone."""
 
 from __future__ import annotations
 
@@ -22,7 +13,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 def test_the_default_ticks_are_the_nightly_and_free_time():
     from services.scheduler_service import WAKEUP_TICKS
 
-    assert WAKEUP_TICKS == (("nightly", "0 3 * * *"), ("free", "0 13 * * *"))
+    assert WAKEUP_TICKS == (("nightly", "0 3 * * *"),)
 
 
 @pytest.mark.parametrize(
@@ -125,7 +116,7 @@ async def test_retired_tick_kinds_are_cancelled_and_new_ones_seeded(clean_db):
     assert by_id["oldmorning"].status == "cancelled"
     live = {json.loads(r.event_metadata)["kind"]: r for r in rows
             if r.status == "pending" and json.loads(r.event_metadata or "{}").get("type") == "wakeup_tick"}
-    assert set(live) == {"nightly", "free"}
+    assert set(live) == {"nightly"}
     assert live["nightly"].recurrence_pattern == "0 3 * * *"
 
     # Idempotent on the next boot.
@@ -133,7 +124,7 @@ async def test_retired_tick_kinds_are_cancelled_and_new_ones_seeded(clean_db):
     async with async_session() as s:
         n = len([r for r in (await s.execute(select(ScheduledEventModel))).scalars().all() if r.status == "pending"
                  and json.loads(r.event_metadata or "{}").get("type") == "wakeup_tick"])
-    assert n == 2
+    assert n == 1
 
 
 @pytest.mark.integration

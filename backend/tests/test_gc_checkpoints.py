@@ -1,17 +1,4 @@
-"""Nightly GC of superseded LangGraph checkpoints.
-
-``langgraph-checkpoint-postgres`` never deletes anything: every turn adds a
-checkpoint, blobs for the channels that changed, and pending writes. By
-2026-09-05 the three tables held 2.3 GB, every one of the 19,917 write rows
-belonged to a superseded checkpoint, and the 228 GB disk had 23 GB free on a
-machine that already went down once from a full disk (2026-08-12). Edward
-only ever reads the latest checkpoint per thread; nothing calls
-``aget_state_history``.
-
-Pure selection functions are tested directly. The DB tests seed real
-checkpoints through ``AsyncPostgresSaver`` so the keep/drop logic is checked
-against the library's own storage layout, not a hand-rolled imitation.
-"""
+"""Nightly GC of superseded LangGraph checkpoints."""
 
 from __future__ import annotations
 

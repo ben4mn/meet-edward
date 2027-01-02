@@ -38,7 +38,7 @@ const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayout
 // (Today → Chat → Today paints without a frame of skeleton).
 let memory: TodayCacheEntry | null = null;
 // Bumped by a sign-out: a load that started before it never remembers
-// what it fetched (review 2026-09-26, logout-keeps-today-cache).
+// what it fetched.
 let cacheGeneration = 0;
 
 /** Forget Today — module memory and sessionStorage (sign-out). */

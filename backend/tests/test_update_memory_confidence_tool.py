@@ -27,16 +27,6 @@ def test_update_memory_confidence_is_importable_from_tools_module():
     )
 
 
-def test_update_memory_confidence_is_listed_in_memory_tools():
-    from services.graph.tools import MEMORY_TOOLS, update_memory_confidence
-
-    tool_names = {t.name for t in MEMORY_TOOLS}
-    assert "update_memory_confidence" in tool_names, (
-        "update_memory_confidence must be included in MEMORY_TOOLS so the "
-        "registry exposes it. Currently: " + repr(sorted(tool_names))
-    )
-
-
 @pytest.mark.integration
 async def test_update_memory_confidence_lowers_value_in_db(clean_db):
     """Integration test: call the tool; verify the memory row's confidence

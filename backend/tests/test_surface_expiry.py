@@ -1,17 +1,4 @@
-"""Ambient surfaces expire in code (proactivity rebuild, G23, 2026-10-11).
-
-With the pulse change-only, nothing re-reads a surface every hour just in
-case, so a stale item must go on its own — with no model call:
-
-* a widget section may carry ``"until": "<ISO>"``; ``live_sections`` drops it
-  once past, in ``get_widget_state`` (so ``GET /api/widget`` never serves
-  it) and in the pulse's widget signal (so the ``*/15`` check sees the
-  widget change and recomposes). A naive time is read in Ellis's zone;
-* a show on the household screen or the Mac mini screen that Ellis did not
-  ask for and that names no ``seconds`` expires after two hours, so a
-  failed clear can never leave a kitchen alert up. What Ellis asks for (his
-  turn, his policy, the hub's own panel) keeps its "until cleared".
-"""
+"""Ambient surfaces expire in code."""
 
 from __future__ import annotations
 
@@ -25,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from services import widget_service as ws
-from tests.area1_fakes import fake_module
+from tests.policy_fakes import fake_module
 
 NOW = datetime(2026, 10, 11, 20, 0, tzinfo=timezone.utc)
 CHI = ZoneInfo("America/Chicago")
@@ -98,7 +85,7 @@ def nobodys_turn(monkeypatch):
     from services import turn_ledger
 
     monkeypatch.setattr(turn_ledger, "current_turn", lambda: None)
-    fake_module(monkeypatch, "services.toolset.policy", None)  # AREA 2 not merged
+    fake_module(monkeypatch, "services.toolset.policy", None)
 
 
 @pytest.mark.integration

@@ -356,21 +356,53 @@ async def get_lists() -> Dict[str, Any]:
     return {
         "lists": hub_list_service.group_by_list(rows, now=datetime.now(timezone.utc)),
         "names": hub_list_service.DEFAULT_LISTS,
+        "aisles": hub_list_service.AISLES,
+        "usuals": hub_list_service.usuals(rows, hub_list_service.DEFAULT_LISTS[0]),
     }
 
 
 async def add_list_item(list_name: str, text: str, created_by: str) -> Dict[str, Any]:
-    text = (text or "").strip()
-    if not text:
+    """Add what was asked for: one breath may be several items ("milk, eggs
+    and bread"); one already on the list, un-ticked, is not added twice."""
+    list_name = hub_list_service.canonical_list(list_name)
+    items = hub_list_service.split_items(text)
+    if not items:
         return {"error": "empty"}
 
+    added: List[Dict[str, Any]] = []
+    already: List[str] = []
     async with async_session() as session:
-        row = HubListItemModel(
-            list_name=list_name, text=text, created_by=created_by,
-        )
-        session.add(row)
+        rows = list((await session.execute(select(HubListItemModel))).scalars().all())
+        for item in items:
+            if hub_list_service.already_open(item, list_name, rows):
+                already.append(item)
+                continue
+            row = HubListItemModel(list_name=list_name, text=item, created_by=created_by, done=False)
+            session.add(row)
+            rows.append(row)
+            await session.flush()
+            added.append({"id": row.id, "text": row.text})
         await session.commit()
-        return {"id": row.id, "text": row.text, "list_name": list_name}
+    first = added[0] if added else {}
+    return {"id": first.get("id"), "text": first.get("text"), "list_name": list_name,
+            "added": added, "already": already}
+
+
+async def close_list_items(list_name: str, text: str, done_by: str) -> List[str]:
+    """Tick the open items these words name (Edward: "we got the milk")."""
+    list_name = hub_list_service.canonical_list(list_name)
+    wanted = [w.lower() for w in hub_list_service.split_items(text)]
+    ticked: List[str] = []
+    async with async_session() as session:
+        rows = (await session.execute(select(HubListItemModel))).scalars().all()
+        for row in rows:
+            if row.done or hub_list_service.canonical_list(row.list_name) != list_name:
+                continue
+            if " ".join((row.text or "").lower().split()) in wanted:
+                row.done, row.done_by, row.done_at = True, done_by, _now_utc_naive()
+                ticked.append(row.text)
+        await session.commit()
+    return ticked
 
 
 async def set_list_item_done(item_id: str, done: bool, done_by: str) -> Dict[str, Any]:

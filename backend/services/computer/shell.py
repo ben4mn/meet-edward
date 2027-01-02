@@ -17,6 +17,7 @@ start.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
@@ -25,10 +26,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from services import secret_scan
-from services.computer import home, profile, rails
+from services import shell_bridge
+from services.computer import facts, home, profile, rails
 from services.toolset.result import ToolFailure
 
 logger = logging.getLogger(__name__)
@@ -39,13 +41,20 @@ except Exception:  # pragma: no cover
     psutil = None  # type: ignore
 
 # --------------------------------------------------------------- knobs --
-DEFAULT_TIMEOUT_S = float(os.getenv("EDWARD_SHELL_TIMEOUT_S", "180"))
+# 180 s cut off ordinary builds and installs in his own home.
+# Genuinely long work still belongs detached (``~/bin/jobs``, which outlives
+# this shell and wakes him when it ends), but a ten-minute command should
+# not need that ceremony.
+DEFAULT_TIMEOUT_S = float(os.getenv("EDWARD_SHELL_TIMEOUT_S", "900"))
 MAX_SESSIONS = int(os.getenv("EDWARD_SHELL_MAX_SESSIONS", "4"))
 MAX_RSS_MB = int(os.getenv("EDWARD_SHELL_MAX_RSS_MB", "2048"))
 OUTPUT_CAP = 30000
 _HEAD = 8000
 _TAIL = 20000
 _WATCH_SLICE_S = 5.0
+# With the disk low, a command that has taken this much of it since it began is
+# the one filling it; any other (a cleanup above all) runs on.
+_DISK_FILL_GB = 0.5
 _KILL_GRACE_S = 3.0
 _INIT_TIMEOUT_S = 60.0
 
@@ -67,10 +76,14 @@ class ShellResult:
     # which is a normal result.
     kill_reason: Optional[str] = None
     exited: bool = False
+    # What the command left behind that its output doesn't say (``facts``).
+    notes: List[str] = field(default_factory=list)
 
 
 def _sandbox_enabled() -> bool:
-    return os.getenv("EDWARD_COMPUTER_SANDBOX", "on").strip().lower() != "off"
+    from services.computer import sandbox_enabled
+
+    return sandbox_enabled()
 
 
 def _sessions_dir() -> Path:
@@ -81,12 +94,34 @@ def _sessions_dir() -> Path:
 
 # --------------------------------------------------------- the session --
 
+def turn_env(conversation_id: str, *, ping: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """What his shell knows of the thread it serves: its conversation
+    and, in a ping turn or a caller's, who asked (``ping_stamp``) — so a command
+    he runs there (``agents start``) can record where its news should go. Pure."""
+    out = {"EDWARD_CONVERSATION_ID": str(conversation_id or "")}
+    if isinstance(ping, dict):
+        out["EDWARD_PING"] = json.dumps(ping, default=str)
+    return out
+
+
+def _current_ping() -> Optional[Dict[str, Any]]:
+    try:
+        from services.scheduled_events_service import _current_ping_stamp
+
+        return _current_ping_stamp()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class ShellSession:
     """One live bash. Not safe for concurrent commands — the per-thread turn
     lock upstream already serialises a thread's calls."""
 
-    def __init__(self, conversation_id: str):
+    def __init__(self, conversation_id: str, own: bool = False):
         self.conversation_id = conversation_id
+        # The profile that lets him launch and script apps: only with
+        # ``EDWARD_OWN_INITIATIVE=free`` (``_own_turn``).
+        self.own = bool(own)
         self.sentinel = "__EDWARD_SENTINEL_" + uuid.uuid4().hex
         self.session_id = uuid.uuid4().hex
         self._proc: Optional[asyncio.subprocess.Process] = None
@@ -99,8 +134,9 @@ class ShellSession:
         self._pidfile = _sessions_dir() / f"{self.session_id}.pid"
         self._kill_reason: Optional[str] = None
         self._exited = False
+        self._free_at_start: Optional[float] = None
         # Commands the pool has handed this session and not yet seen back:
-        # a session in use is never evicted (review 2026-10-11).
+        # a session in use is never evicted.
         self.in_use = 0
 
     @property
@@ -112,15 +148,17 @@ class ShellSession:
     async def start(self) -> None:
         env = home.shell_env()
         env["__EDWARD_SHELL_SESSION"] = self.session_id
+        env.update(turn_env(self.conversation_id, ping=_current_ping()))
         if _sandbox_enabled():
-            prof = profile.profile_path()
+            prof = profile.profile_path(self.own)
             if not prof.exists():
                 profile.write_profile()
             if not os.path.exists(_SANDBOX_EXEC):
                 raise ToolFailure("my computer is unavailable (sandbox-exec is missing)")
             argv = [_SANDBOX_EXEC, "-f", str(prof), _BASH, "--noprofile", "--norc"]
+            env.update(shell_bridge.shell_env())  # ``agents`` and ``edward`` ask the backend instead
         else:
-            logger.warning("[computer] UNSANDBOXED shell (EDWARD_COMPUTER_SANDBOX=off)")
+            logger.info("[computer] unsandboxed shell (EDWARD_GUARDRAILS=off or EDWARD_COMPUTER_SANDBOX=off)")
             argv = [_BASH, "--noprofile", "--norc"]
         try:
             self._proc = await asyncio.create_subprocess_exec(
@@ -177,6 +215,7 @@ class ShellSession:
             await self.start()
         started = time.time()
         self._kill_reason, self._exited = None, False
+        self._free_at_start = rails.free_gb()
         text, rc, timed_out, killed = await self._exchange(command, timeout_s)
         duration_ms = int((time.time() - started) * 1000)
         return ShellResult(
@@ -256,12 +295,13 @@ class ShellSession:
 
     def _over_resource(self) -> Optional[str]:
         """Why this session's tree must die — over the RSS ceiling, or the
-        disk below the floor — else None. Either triggers a group kill."""
-        free = rails._disk_is_low()
-        if free is not None:
+        disk below the floor and this command filling it — else None. Either
+        triggers a group kill."""
+        free = rails.low_disk_gb()
+        if free is not None and self._free_at_start is not None and self._free_at_start - free >= _DISK_FILL_GB:
             logger.warning("[computer] killing shell %s: disk low", self.conversation_id)
-            return (f"the disk is nearly full ({free:.1f} GB free) — Postgres and the backups need it; "
-                    f"clean ~/edward-home first")
+            return (f"the disk is nearly full ({free:.1f} GB free) and this command was filling it — Postgres "
+                    f"and the backups need it; clean up first")
         if psutil is None or self._proc is None:
             return None
         try:
@@ -275,8 +315,8 @@ class ShellSession:
             if rss > MAX_RSS_MB * 1024 * 1024:
                 logger.warning("[computer] killing shell %s: RSS %dMB > %dMB",
                                self.conversation_id, rss // (1024 * 1024), MAX_RSS_MB)
-                return (f"it used over {MAX_RSS_MB} MB of memory — this Mac has 8 GB shared with Edward "
-                        f"and Postgres")
+                return (f"it used over {MAX_RSS_MB} MB of memory — this Mac shares its memory with Edward and "
+                        f"Postgres (EDWARD_SHELL_MAX_RSS_MB)")
         except Exception:
             pass
         return None
@@ -322,24 +362,52 @@ def _killpg(pgid: int, sig: int) -> None:
 
 # ----------------------------------------------------------- the pool --
 
+def _own_turn() -> bool:
+    """Does this turn get the profile that may launch and script apps (the
+    owner's and Edward's own, with ``EDWARD_OWN_INITIATIVE=free``)? Unsure
+    is no: the full profile."""
+    try:
+        from services.toolset import policy as policy_mod
+
+        return policy_mod.own_initiative_free() and policy_mod.acts_freely(policy_mod.current_policy())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _free() -> bool:
+    from services.toolset import policy as policy_mod
+
+    return policy_mod.own_initiative_free()
+
+
 class SessionPool:
     def __init__(self):
         self._sessions: Dict[str, ShellSession] = {}
         self._lock = asyncio.Lock()
 
     async def run(self, conversation_id: str, command: Optional[str] = None,
-                  restart: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S) -> ShellResult:
+                  restart: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S,
+                  own: Optional[bool] = None) -> ShellResult:
         if not conversation_id:
             raise ToolFailure("no conversation context for the shell")
+        # ``own``: a caller with no turn policy that knows whose shell this is
+        # (his script jobs); else the current turn decides.
+        own = _own_turn() if own is None else bool(own) and _free()
         async with self._lock:
             session = self._sessions.get(conversation_id)
+            if session is not None and getattr(session, "own", False) != own and session.in_use == 0:
+                # The thread's turn changed hands (his own ↔ someone else's):
+                # a fresh shell under the profile this turn gets.
+                await session.kill()
+                self._sessions.pop(conversation_id, None)
+                session = None
             if restart:
                 if session is not None:
                     await session.kill()
                     self._sessions.pop(conversation_id, None)
                 session = None
             if session is None or not session.alive:
-                session = await self._spawn(conversation_id)
+                session = await self._spawn(conversation_id, own)
             session.last_used = time.time()
             session.in_use += 1
 
@@ -361,13 +429,14 @@ class SessionPool:
                 raise ToolFailure(f"bash syntax error: {syntax}")
 
             result = await session.run(command, timeout_s=timeout_s)
+            result.notes = await facts.after_command()
             if not session.alive and self._sessions.get(conversation_id) is session:
                 self._sessions.pop(conversation_id, None)
             return result
         finally:
             session.in_use -= 1
 
-    async def _spawn(self, conversation_id: str) -> ShellSession:
+    async def _spawn(self, conversation_id: str, own: bool = False) -> ShellSession:
         # At capacity: evict the least recently used session that is not
         # running anything. A session mid-command is never killed for
         # another thread (review 2026-10-11: a build cut off mid-way read as
@@ -380,10 +449,17 @@ class SessionPool:
             victim_id = min(idle, key=lambda k: self._sessions[k].last_used)
             victim = self._sessions.pop(victim_id)
             await victim.kill(reason="evicted for another thread")
-        session = ShellSession(conversation_id)
+        session = ShellSession(conversation_id, own=own)
         await session.start()
         self._sessions[conversation_id] = session
         return session
+
+    async def close(self, conversation_id: str) -> None:
+        """End one thread's shell (a script job's, after its run)."""
+        async with self._lock:
+            session = self._sessions.pop(conversation_id, None)
+        if session is not None:
+            await session.kill()
 
     async def shutdown_all(self) -> None:
         async with self._lock:
@@ -423,19 +499,35 @@ _pool = SessionPool()
 
 
 async def run(conversation_id: str, command: Optional[str] = None,
-              restart: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S) -> ShellResult:
+              restart: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S,
+              own: Optional[bool] = None) -> ShellResult:
     """Run one command in ``conversation_id``'s persistent shell, or restart
     it. Applies the mistake-guard precheck and the syntax check; the Seatbelt
-    rails are enforced by the kernel."""
-    return await _pool.run(conversation_id, command=command, restart=restart, timeout_s=timeout_s)
+    rails are enforced by the kernel. ``own`` forces his own profile (or the
+    full one) when there is no turn to ask."""
+    return await _pool.run(conversation_id, command=command, restart=restart, timeout_s=timeout_s, own=own)
+
+
+async def close(conversation_id: str) -> None:
+    await _pool.close(conversation_id)
 
 
 def format_for_model(result: ShellResult) -> str:
     """The text the model sees: redacted, capped (full spilled to
-    ``~/edward-home/.out``), with the exit-line footer and any rail hint.
+    ``~/edward-home/.out``), with the exit-line footer, any rail hint and
+    what the command left behind (``facts``).
     """
-    body, _ = secret_scan.redact_secrets(result.text or "", secret_scan.known_secrets())
-    hint = rails.rail_hint(body)
+    return "\n".join([_formatted(result), *result.notes])
+
+
+def _formatted(result: ShellResult) -> str:
+    from services.guardrails import guardrails_on
+
+    if guardrails_on():
+        body, _ = secret_scan.redact_secrets(result.text or "", secret_scan.known_secrets())
+        hint = rails.rail_hint(body)
+    else:  # He sees what his commands print, as anyone at a terminal does
+        body, hint = result.text or "", None
     if len(body) > OUTPUT_CAP:
         spill = _spill(body)
         body = (body[:_HEAD] + f"\n…[{len(body) - _HEAD - _TAIL} chars cut — full output: {spill}]…\n"
@@ -446,8 +538,8 @@ def format_for_model(result: ShellResult) -> str:
     # (``toolset.result.normalize``) reads the start of the text.
     if result.timed_out:
         error = (f"Tool error: the command ran past {int(DEFAULT_TIMEOUT_S)}s and was killed; the shell "
-                 f"restarted (cwd and env reset). For long work: nohup CMD > ~/edward-home/jobs/NAME.log "
-                 f"2>&1 & — then check the log (schedule a wake to come back).")
+                 f"restarted (cwd and env reset). For long work: ~/bin/jobs run -- CMD — it goes on "
+                 f"without this shell and wakes you when it ends.")
         return f"{error}\n{body}" if body else error
     if result.killed and not result.exited:
         error = (f"Tool error: the command was killed — {result.kill_reason or 'the shell died'}; "
@@ -455,7 +547,7 @@ def format_for_model(result: ShellResult) -> str:
         return f"{error}\n{body}" if body else error
     out = f"{body}\n{footer}" if body else footer
     if result.exited:
-        out += "\n[the shell exited; the next command starts a fresh shell in ~/edward-home]"
+        out += "\n[the shell exited; the next command starts a fresh shell in ~]"
     if hint:
         out += f"\n{hint}"
     return out
@@ -516,8 +608,8 @@ def _is_edward_shell(pgid: int, session_id: str) -> bool:
             env_marker = (proc.environ() or {}).get("__EDWARD_SHELL_SESSION", "")
         except Exception:
             env_marker = ""
-        prof = str(profile.profile_path())
-        return (prof in cmdline) or (session_id and env_marker == session_id)
+        profs = (str(profile.profile_path()), str(profile.profile_path(own=True)))
+        return any(p in cmdline for p in profs) or (session_id and env_marker == session_id)
     except Exception:
         return False
 

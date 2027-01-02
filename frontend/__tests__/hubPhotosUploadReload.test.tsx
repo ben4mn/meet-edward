@@ -30,7 +30,8 @@ describe("HubPhotosPanel", () => {
           pending.push(() => resolve(json({ saved: [], rejected: [], saved_count: 1, converted_count: 0 }))),
         );
       }
-      if (String(input).includes("/api/hub/photos")) return json({ photos: [], skipped_unsupported: 0, dir: "~/edward-photos", dir_present: true });
+      if (String(input).includes("/api/hub/album"))
+        return json({ photos: [], skipped_unsupported: 0, dir_present: true, tags: {}, tagging: { enabled: false, running: false, untagged: 0 } });
       return json({ detail: "not mocked" }, 404);
     }) as typeof fetch;
     const { container } = render(

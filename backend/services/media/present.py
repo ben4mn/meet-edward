@@ -124,7 +124,7 @@ def describe_ref(ref: str) -> Optional[str]:
     return None
 
 
-# ``event_text`` (2026-10-11): a placeholder still without its
+# ``event_text``: a placeholder still without its
 # description ends in its ref (``[image: IMG_0042.heic attachment:449321]``);
 # once described it reads ``[… attachment:449321 - "<description>"]``.
 _BARE_PLACEHOLDER = re.compile(r"\[([^\[\]]*?\b(attachment:\d+))\]")

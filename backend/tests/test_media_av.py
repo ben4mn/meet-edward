@@ -1,4 +1,4 @@
-"""Voice messages, videos and animations (pings-media-spec §3.6 P1a):
+"""Voice messages, videos and animations:
 afconvert/avconvert to M4A, ElevenLabs Scribe for the words (always faked
 here), the Swift media helper (Appendix A7) for frames, probes and PDF text,
 qlmanage when the helper isn't built."""

@@ -2,13 +2,12 @@
 
 // The door's form (docs/design-system-2026-09-25.md §4 "login"): Edward's
 // arrival is the moment. He is the one live Edward on the page; he politely
-// looks away while a hidden password is typed, peeks when it is shown,
-// winces at a wrong one, and nods on the right one before the app fades in.
-// Signed in, the front door is Today. The pure half lives in
-// lib/loginFlow.ts; the page (page.tsx) loads this module as its own chunk.
-// Before any password exists the form also asks for the one-time setup
-// code from backend/.setup_code on the Mac (2026-10-12 review: request
-// headers could not prove the first password came from the Mac).
+// looks away while a hidden password is typed, peeks when it is shown, winces at
+// a wrong one, and nods on the right one before the app fades in. Signed in, the
+// front door is Today. The pure half lives in lib/loginFlow.ts; the page
+// (page.tsx) loads this module as its own chunk. Before any password exists the
+// form also asks for the one-time setup code from backend/.setup_code on the Mac
+// (request headers could not prove the first password came from the Mac).
 
 import React, { useEffect, useRef, useState, type FormEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";

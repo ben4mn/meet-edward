@@ -3,12 +3,11 @@ keg-only, so a fresh `brew install` puts neither libpq nor pg_config where
 pure-python psycopg looks, and `import psycopg` (the LangGraph checkpointer,
 at startup) failed with "no pq wrapper available". Two layers fix it:
 psycopg-binary (its own libpq) pinned to psycopg's version, and Postgres
-16's bin on the PATH of backend/start.sh, the graph worker and the
+16's bin on the PATH of backend/start.sh and the
 LaunchAgents ahead of Homebrew's (psycopg's pg_config fallback, and psql
 for the scripts). The system's own directories come first (and the venv's
 bin before them in the two Python services): these processes run outside
-Edward's sandbox, whose shell can write Homebrew's bin (review
-2026-10-12)."""
+Edward's sandbox, whose shell can write Homebrew's bin."""
 
 from __future__ import annotations
 
@@ -116,14 +115,6 @@ def test_start_sh_takes_another_postgres16_from_edward_pg_bin(tmp_path):
     assert path[1:6] == SYSTEM + ["/opt/pg16/bin"]
 
 
-def test_the_graph_worker_puts_postgres16s_bin_ahead_of_homebrews(tmp_path):
-    # GRAPHITI_ENABLED unset: the worker sleeps (the recorder) and exits
-    # before it touches /tmp/edward-graph-worker.log.
-    path = _run(tmp_path, "start-graph-worker.sh", {"GRAPHITI_ENABLED": "false"})
-    assert path[0] == _venv_bin(tmp_path)
-    assert path[1:6] == SYSTEM + [PG_BIN]
-
-
 def test_the_launchagents_path_puts_the_system_then_postgres16s_bin_first(tmp_path):
     env = {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -133,7 +124,7 @@ def test_the_launchagents_path_puts_the_system_then_postgres16s_bin_first(tmp_pa
         "EDWARD_LAUNCHAGENTS_DIR": str(tmp_path / "agents"),
         "INSTALL_AGENTS_LIB_ONLY": "1",
     }
-    for svc in ("backend", "frontend", "graph-worker", "healthcheck"):
+    for svc in ("backend", "frontend", "healthcheck"):
         proc = subprocess.run(
             ["/bin/bash", "-c", 'f="$1" svc="$2"; . "$f"; render "$svc"', "_",
              str(ROOT / "scripts" / "install-launchagents.sh"), svc],

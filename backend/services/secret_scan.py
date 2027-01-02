@@ -13,8 +13,8 @@ with a regex.
 Pure and table-tested (``tests/test_secret_scan.py``): ``find_secrets``
 reads one string, ``scan_egress`` knows which arguments of which tools
 leave the machine. The one piece of I/O, ``known_secrets()``, collects the
-live values of this process's own secrets (env vars named like keys, the
-Codex OAuth tokens, and the session-signing key — ``JWT_SECRET_KEY`` or
+live values of this process's own secrets (env vars named like keys, a
+Codex login if there is one, and the session-signing key — ``JWT_SECRET_KEY`` or
 ``backend/.jwt_secret``, which mints owner sessions) so an exact copy of
 one is caught even when it has no recognisable shape.
 
@@ -159,7 +159,6 @@ def find_secrets(text: Any, known: Optional[Mapping[str, str]] = None) -> List[F
     findings: List[Finding] = []
     seen: set = set()
     taken = _Taken()
-
     for kind, pattern, group, validator, keep in _RULES:
         for m in pattern.finditer(text):
             if validator is not None and not validator(m):
@@ -220,7 +219,7 @@ ALL_STRINGS = ("*",)
 # own surfaces (the push to their phone, the widget, the household screen)
 # are not egress.
 EGRESS_TOOLS: Dict[str, Tuple[str, ...]] = {
-    # The toolset (2026-10-11): the shell's command (``curl`` can carry a
+    # The toolset: the shell's command (``curl`` can carry a
     # secret out — output scanning can't see an upload), a fetched URL, and
     # the one send with its attachments.
     "bash": ("command",),
@@ -251,10 +250,10 @@ OPERATION_EGRESS: Dict[str, frozenset] = {
 }
 # The toolset's action tools: which arguments leave the machine, by action.
 ACTION_EGRESS: Dict[str, Dict[str, Tuple[str, ...]]] = {
-    "chrome": {"open": ("url",), "type": ("text",), "steps": ("steps",)},
-    "browser": {"open": ("url",), "type": ("text",), "steps": ("steps",)},
+    "chrome": {"open": ("url",), "type": ("text",), "attach": ("files",), "steps": ("steps",)},
+    "browser": {"open": ("url",), "type": ("text",), "attach": ("files",), "steps": ("steps",)},
     # The owner's calendar and Reminders sync to iCloud, and invitees get the
-    # event (2026-10-11).
+    # event.
     "schedule": {"event_add": ("what", "location", "notes", "attendees"),
                  "event_update": ("what", "location", "notes", "attendees"),
                  "reminder_add": ("what", "notes")},
@@ -344,6 +343,8 @@ def egress_texts(tool_name: str, args: Any) -> List[Tuple[str, str, str]]:
                     out.append((f"steps[{i}].text", str(step["text"]), "text"))
                 elif action == "open" and step.get("url") is not None:
                     out.append((f"steps[{i}].url", str(step["url"]), "url"))
+                elif action == "attach":
+                    out += [(label, f, "path") for label, f in _strings(step.get("files"), f"steps[{i}].files")]
             continue
         for label, text in _strings(value, arg):
             leaf = label.rsplit(".", 1)[-1].split("[", 1)[0].lower()
@@ -507,7 +508,6 @@ def _secret_spans(text: str, known: Optional[Mapping[str, str]] = None) -> List[
     and left-to-right. Reuses the same rules as :func:`find_secrets`."""
     spans: List[Tuple[int, int, str]] = []
     taken = _Taken()
-
     for kind, pattern, group, validator, _keep in _RULES:
         for m in pattern.finditer(text):
             if validator is not None and not validator(m):
@@ -550,17 +550,19 @@ def redact_secrets(text: Any, known: Optional[Mapping[str, str]] = None) -> Tupl
     if not text:
         return text, []
     spans = _secret_spans(text, known)
+    return _replace_spans(text, spans), sorted({kind for _start, _end, kind in spans})
+
+
+def _replace_spans(text: str, spans: Sequence[Tuple[int, int, str]]) -> str:
     if not spans:
-        return text, []
+        return text
     out: List[str] = []
     last = 0
-    kinds: set = set()
     for start, end, kind in spans:
         if start < last:  # safety against any residual overlap
             continue
         out.append(text[last:start])
         out.append(f"[redacted: {kind}]")
-        kinds.add(kind)
         last = end
     out.append(text[last:])
-    return "".join(out), sorted(kinds)
+    return "".join(out)

@@ -1,18 +1,4 @@
-"""
-Bug: Edward replied "No conversation context available" when asked
-to use browser tools. Source: tools.py:browse_web (and friends) call
-get_current_conversation_id() and bail with that error if it's None.
-
-stream_with_memory_events sets the ContextVar at line 1197. But
-chat_with_memory (used by orchestrator workers, scheduled events,
-heartbeat auto-replies, error recovery loops) does NOT — so any
-browser/code-execution/SQL/shell tool call from those paths fails
-with the same error.
-
-This test pins that BOTH chat entry points set the conversation-id
-ContextVar before invoking the tool loop. Easy to verify by parsing
-the source — the call must appear at the top of each function body.
-"""
+"""Bug: Edward replied "No conversation context available" when asked to use browser tools."""
 
 from __future__ import annotations
 
@@ -45,10 +31,10 @@ def _delegates_to(source: str, wrapper: str, impl: str) -> bool:
     return _function_bodies_call(source, {wrapper}, impl)[wrapper]
 
 
-# Since the turn ledger (2026-09-12) both public entry points are thin
+# Since the turn ledger both public entry points are thin
 # wrappers around an ``_impl`` that runs the turn; the ContextVar is set
 # there. Pin both halves: the wrapper delegates, and the impl sets it.
-# (Updated 2026-09-24: the original test looked in the wrappers and had
+# (Updated the original test looked in the wrappers and had
 # failed by inspection ever since.)
 @pytest.mark.parametrize(
     "fn_name,impl_name",

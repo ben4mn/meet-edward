@@ -22,7 +22,6 @@ langgraph>=0.2.60
 langgraph-checkpoint-postgres>=2.0.11
 langchain-core>=0.3.36,<0.4.0
 langchain-anthropic>=0.3.5
-langchain-openai>=0.3.0
 pgvector>=0.2.0
 sentence-transformers>=2.2.0
 # Messaging integrations
@@ -47,19 +46,13 @@ python-jose[cryptography]>=3.3.0
 bcrypt>=4.0.0
 # Push notifications
 pywebpush>=1.14.0
-# The Codex fallback provider (EDWARD_LLM_PROVIDER=codex) and langchain-openai.
-openai>=1.0.0
+# APNs (services/push_apns.py): Apple's push service speaks only HTTP/2, and
+# httpx speaks it only with h2 installed. Used only with an APNs key set.
+h2>=4.1,<5
 # Gmail API
 google-api-python-client>=2.100.0
 google-auth-httplib2>=0.2.0
 google-auth-oauthlib>=1.2.0
-# Knowledge-graph memory (optional): Graphiti + Kuzu embedded graph DB.
-# Both use the local sentence-transformers embedder and Edward's
-# build_background_llm() adapter — no OpenAI API key required. Installed
-# always, used only with GRAPHITI_ENABLED=true (and the graph worker:
-# scripts/install-launchagents.sh --with-graph).
-graphiti-core>=0.28.0
-kuzu>=0.11.0
 # Host stats for /display vitals panel (CPU/mem/disk/net/uptime).
 psutil>=5.9
 

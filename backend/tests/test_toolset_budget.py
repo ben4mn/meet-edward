@@ -1,11 +1,4 @@
-"""The toolset's prompt budget (tools-spec §3.15, §7).
-
-Tools plus the manual stay at or under ~7K tokens, static and cached:
-today's static prompt is chat 31.8K / mind 15.4K / pulse 10.4K tokens.
-Counted here: the JSON schemas of the custom tools (native and server
-tools are counted on Anthropic's side) and ``TOOL_MANUAL``, at ≤ 22,000
-characters (≈ 5.5K tokens). No description teaches a retired tool name.
-"""
+"""The toolset's prompt budget."""
 
 from __future__ import annotations
 
@@ -20,7 +13,7 @@ from services.toolset.manual import TOOL_MANUAL
 
 pytestmark = pytest.mark.unit
 
-BUDGET_CHARS = 22_000
+BUDGET_CHARS = 35_250  # (measured 35,221): memory's ``undo``, update's type/about and several ids;
 ALL_ON = {"shell_interpreter": True, "brave_search": True, "imessage_applescript": True}
 
 
@@ -30,6 +23,7 @@ def _custom(tools):
 
 def test_custom_schemas_plus_manual_fit_the_budget():
     tools = build_toolset(ALL_ON)
+    assert [t.name for t in tools[-4:]] == ["pursue", "call", "devices", "react"]
     schema_chars = sum(len(json.dumps(convert_to_openai_tool(t))) for t in _custom(tools))
     total = schema_chars + len(TOOL_MANUAL)
     assert total <= BUDGET_CHARS, f"{total} chars ({schema_chars} schemas + {len(TOOL_MANUAL)} manual)"
@@ -57,3 +51,8 @@ def test_no_description_teaches_a_retired_name():
 def test_the_manual_names_every_tool():
     for name in names.TOOL_ORDER:
         assert f"- {name}" in TOOL_MANUAL or name in TOOL_MANUAL
+
+
+def test_the_manual_says_search_before_fetch():
+    """Web_fetch takes only a URL already in the conversation."""
+    assert "search first, then fetch" in TOOL_MANUAL

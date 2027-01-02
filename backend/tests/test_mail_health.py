@@ -1,15 +1,6 @@
-"""Mail's health, honestly (2026-10-11, integrations audit).
-
-iCloud mail reaches Edward only while Mail.app runs on the Mac (it was
-down 2026-09-14 → 10-11 and nothing said so), and the mail listeners were
-dark for months behind a quiet inbox. ``mail_service.email_block()`` says
-which: Mail.app running (``pgrep -x Mail``), how old the newest mail in
-Mail's index is, whether each listener polled cleanly in the last 30 min,
-Gmail connected and signed in. ``/api/health/report`` carries it as
-``email``; the watchdog has no cookie, so ``GET /api/health/email`` is
-public and answers only a verdict and a summary with no address and no
-subject in it. Nothing here runs pgrep for real or reads Ellis's mail.
-"""
+"""``mail_service.email_block()`` says whether mail reaches Edward: Mail.app running, the newest mail in
+its index, each listener's last clean poll, Gmail connected. ``GET /api/health/email`` is public and
+answers only a verdict, with no address or subject. Nothing here runs pgrep or reads real mail."""
 
 from __future__ import annotations
 
@@ -50,6 +41,7 @@ def mail(tmp_path, monkeypatch):
     from services import gmail_service
 
     monkeypatch.setattr(gmail_service, "_last_refresh_error", None)
+    monkeypatch.setattr(gmail_service, "_refresh_errors", {})
     return store
 
 
@@ -285,7 +277,7 @@ def test_html_becomes_readable_text():
 # ------------------------------------------------------------- the clock --
 
 def test_an_email_from_another_year_says_the_year():
-    """2026-10-11 review: "Sep 6 8:43 pm" for a message 400 days old read
+    """"Sep 6 8:43 pm" for a message 400 days old read
     like one from last month."""
     import re
 
@@ -305,7 +297,7 @@ def test_an_email_from_another_year_says_the_year():
 # ------------------------------------------------ Gmail's sign-in marker --
 
 async def test_reconnecting_gmail_clears_the_lapsed_warning(mail, monkeypatch):
-    """2026-10-11 review: the lapsed marker cleared only on a later token
+    """The lapsed marker cleared only on a later token
     refresh, so the report and the watchdog kept warning after Ellis
     reconnected."""
     from services import gmail_service, mail_service
@@ -322,7 +314,7 @@ async def test_reconnecting_gmail_clears_the_lapsed_warning(mail, monkeypatch):
     async def nothing(*_a, **_k):
         return None
 
-    monkeypatch.setattr(gmail_service, "_take_state", lambda state: {"redirect_uri": "r", "verifier": "v"})
+    monkeypatch.setattr(gmail_service, "_take_state", lambda state, *_a, **_k: {"redirect_uri": "r", "verifier": "v"})
     monkeypatch.setattr(gmail_service, "_oauth_flow", lambda *_a, **_k: Flow())
     monkeypatch.setattr(gmail_service, "_build_service", lambda creds: mail.gmail)
     monkeypatch.setattr(gmail_service, "_check_account", nothing)
@@ -348,18 +340,18 @@ async def test_disconnecting_gmail_clears_the_lapsed_marker(monkeypatch):
         async def execute(self, *_a, **_k):
             return SimpleNamespace(scalar_one_or_none=lambda: None)
 
-    async def no_credentials():
-        return None
+    async def no_accounts():
+        return []
 
     monkeypatch.setattr(gmail_service, "_last_refresh_error", "RefreshError: invalid_grant")
-    monkeypatch.setattr(gmail_service, "_get_credentials", no_credentials)
+    monkeypatch.setattr(gmail_service, "_connected_rows", no_accounts)
     monkeypatch.setattr(gmail_service, "async_session", Session)
     await gmail_service.revoke_and_disconnect()
     assert gmail_service.token_refresh_failed() is None
 
 
 async def test_a_burst_of_public_hits_does_the_work_once(mail, monkeypatch):
-    """2026-10-11 review: the public route is reachable through the tunnel
+    """The public route is reachable through the tunnel
     and each hit ran pgrep, opened Mail's index and queried Postgres. The
     summary is kept 60 s, and hits that arrive together share one check."""
     import asyncio

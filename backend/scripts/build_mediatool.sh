@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Edward's Swift media helper (2026-10-11; docs/architecture/media.md).
+# Build Edward's Swift media helper (docs/architecture/media.md).
 #
 #   bash backend/scripts/build_mediatool.sh [output path]
 #

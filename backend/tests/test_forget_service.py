@@ -1,4 +1,4 @@
-"""A verified forget (plan Phase 5, 2026-09-24).
+"""A verified forget.
 
 Muse ships a "forget" skill that removes matches "to the best of its
 ability", and deleting a chat does not remove what it learned. Edward's
@@ -63,7 +63,7 @@ async def _wipe_side_tables():
     from services.database import async_session
 
     async with async_session() as session:
-        for table in ("entity_mentions", "entities", "graph_ingest_queue"):
+        for table in ("entity_mentions", "entities"):
             await session.execute(text(f"DELETE FROM {table}"))
         await session.commit()
 
@@ -73,10 +73,7 @@ async def _seed():
     from services.database import (
         EntityMentionModel,
         EntityModel,
-        GraphIngestQueueModel,
-        MemoryConnectionModel,
         MemoryEnrichmentModel,
-        MemoryFlagModel,
         async_session,
     )
     from services.document_service import Document, save_document
@@ -107,11 +104,6 @@ async def _seed():
                                   memory_type="fact"),
             MemoryEnrichmentModel(conversation_id="c-1", memory_id=mems[6].id, memory_content=texts[6],
                                   memory_type="fact"),
-            MemoryConnectionModel(memory_id_a=mems[0].id, memory_id_b=mems[6].id, connection_type="related"),
-            MemoryConnectionModel(memory_id_a=mems[6].id, memory_id_b=mems[7].id, connection_type="related"),
-            MemoryFlagModel(memory_id=mems[1].id, flag_type="stale", description="old"),
-            GraphIngestQueueModel(memory_id=mems[2].id, content=texts[2], status="pending"),
-            GraphIngestQueueModel(memory_id=mems[6].id, content=texts[6], status="pending"),
         ])
         await session.commit()
     await save_document(Document(id=None, title="Notes on Alex", content="Alex likes climbing gyms", tags="people"))
@@ -135,8 +127,8 @@ async def test_plan_forget_hits_alex_and_nothing_else(clean_db):
     assert [d["title"] for d in plan.documents] == ["Notes on Alex"]
     assert [d["title"] for d in plan.protected_documents] == ["Edward: state"]
     assert [c["title"] for c in plan.conversations] == ["Planning Alex's party"]
-    assert len(plan.enrichment_ids) == 1 and len(plan.connection_ids) == 1 and len(plan.flag_ids) == 1
-    assert len(plan.entity_ids) == 1 and len(plan.mention_ids) == 2 and len(plan.queue_ids) == 1
+    assert len(plan.enrichment_ids) == 1
+    assert len(plan.entity_ids) == 1 and len(plan.mention_ids) == 2
 
     narrow = await fs.plan_forget("Alex's birthday")
     assert {m["id"] for m in narrow.memories} == {mems[1].id}
@@ -150,9 +142,7 @@ async def test_apply_forget_deletes_exactly_the_plan_and_verifies(clean_db):
         EntityMentionModel,
         EntityModel,
         LedgerEventModel,
-        MemoryConnectionModel,
         MemoryEnrichmentModel,
-        MemoryFlagModel,
         async_session,
     )
     from services.document_service import list_documents
@@ -161,8 +151,8 @@ async def test_apply_forget_deletes_exactly_the_plan_and_verifies(clean_db):
     mems = await _seed()
     plan = await fs.plan_forget("Alex")
     result = await fs.apply_forget(plan_id=plan.id, source="api")
-    assert result["deleted"] == {"memories": 4, "documents": 0, "enrichments": 1, "connections": 1, "flags": 1,
-                                 "entity_mentions": 2, "entities": 1, "graph_queue": 1}
+    assert result["deleted"] == {"memories": 4, "documents": 0, "enrichments": 1,
+                                 "entity_mentions": 2, "entities": 1, "history": 0}
     assert result["still_matching"]["memories"] == 0
     assert result["still_matching"]["documents"] == 1, "documents stay unless asked"
     assert result["conversations_mentioning"] == 1
@@ -174,8 +164,6 @@ async def test_apply_forget_deletes_exactly_the_plan_and_verifies(clean_db):
     assert {d.title for d in docs} == {"Notes on Alex", "Sushi places", "Edward: state"}
     async with async_session() as session:
         assert (await session.execute(select(func.count()).select_from(MemoryEnrichmentModel))).scalar() == 1
-        assert (await session.execute(select(func.count()).select_from(MemoryConnectionModel))).scalar() == 1
-        assert (await session.execute(select(func.count()).select_from(MemoryFlagModel))).scalar() == 0
         assert (await session.execute(select(func.count()).select_from(EntityModel))).scalar() == 1
         assert (await session.execute(select(func.count()).select_from(EntityMentionModel))).scalar() == 1
         row = (await session.execute(select(LedgerEventModel).where(LedgerEventModel.kind == "forget"))).scalar_one()
@@ -208,7 +196,7 @@ async def test_forget_about_tool_previews_then_needs_a_later_turn(clean_db):
 
     mems = await _seed()
     set_current_conversation_id("c-chat")
-    t1 = turn_ledger.begin_turn(conversation_id="c-chat", source="chat", model=None, provider=None)
+    t1 = turn_ledger.begin_turn(conversation_id="c-chat", source="chat", model=None)
     try:
         preview = await forget_about.ainvoke({"subject": "Alex"})
         assert "4 memories" in preview and "Alex loves bouldering" in preview
@@ -219,7 +207,7 @@ async def test_forget_about_tool_previews_then_needs_a_later_turn(clean_db):
     finally:
         turn_ledger.end_turn(t1, "completed")
 
-    t2 = turn_ledger.begin_turn(conversation_id="c-chat", source="chat", model=None, provider=None)
+    t2 = turn_ledger.begin_turn(conversation_id="c-chat", source="chat", model=None)
     try:
         done = await forget_about.ainvoke({"subject": "alex", "confirm": True})
     finally:
@@ -247,7 +235,7 @@ async def test_forget_about_is_refused_outside_a_conversation_with_owner(clean_d
     from services.graph.tools import forget_about
 
     await _seed()
-    rec = turn_ledger.begin_turn(conversation_id="edward-mind", source="mind", model=None, provider=None)
+    rec = turn_ledger.begin_turn(conversation_id="edward-mind", source="mind", model=None)
     try:
         out = await forget_about.ainvoke({"subject": "Alex"})
     finally:

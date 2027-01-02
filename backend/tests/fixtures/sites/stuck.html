@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>File a claim</title></head>
+<body>
+<main>
+  <h1>File a claim</h1>
+  <button type="button" onclick="document.title = 'Pressed'">Continue</button>
+  <iframe id="ad" title="Advertisement" width="600" height="230"></iframe>
+</main>
+<script>
+  // Served on 127.0.0.1; localhost is another site, in a process of its own.
+  document.getElementById("ad").src = "http://localhost:" + location.port + "/hangs.html";
+</script>
+</body>
+</html>

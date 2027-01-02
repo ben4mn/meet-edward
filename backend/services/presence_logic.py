@@ -60,6 +60,7 @@ class Beacon:
     last_seen_at: datetime
     app: Optional[str] = None
     capabilities: frozenset = frozenset()
+    account: Optional[str] = None    # who is signed in on that computer, not who sits at it
 
     def surface(self) -> str:
         return f"{self.kind}:{self.device_id}"
@@ -74,6 +75,7 @@ class Beacon:
             "last_seen_at": self.last_seen_at.isoformat(),
             "app": self.app,
             "capabilities": sorted(self.capabilities),
+            "account": self.account,
         }
 
 
@@ -143,6 +145,7 @@ def normalize_beacon(payload: Dict[str, Any], now: datetime) -> Beacon:
     if not isinstance(caps, (list, tuple, set, frozenset)):
         raise ValueError("capabilities must be a list")
     app = payload.get("app")
+    account = " ".join(str(payload.get("account") or "").split())[:80]
     return Beacon(
         device_id=device_id,
         device_name=str(payload.get("device_name") or device_id)[:120],
@@ -152,6 +155,7 @@ def normalize_beacon(payload: Dict[str, Any], now: datetime) -> Beacon:
         last_seen_at=_as_utc(now),
         app=str(app)[:200] if app else None,
         capabilities=frozenset(str(c)[:40] for c in caps),
+        account=account or None,
     )
 
 
@@ -247,3 +251,74 @@ def compute_attention(beacons: Sequence[Beacon], signals: DerivedSignals, now: d
         reason="; ".join(reasons),
         computed_at=now,
     )
+
+
+# ---- where the owner is working (2026-10-26) ----------------------------------------
+#
+# Which Mac or phone the owner is using right now. Every surface beacons (the Mac
+# app with its Mac's name, the PWA as iPhone or a Mac browser, this Mac's own
+# probe); this folds them into one sentence for Edward's turns and wakes.
+
+WHERE_WINDOW_SECONDS = 12 * 3600
+_LEGACY_WEB_NAME = re.compile(r"^[a-z-]+ · ")
+
+
+def surface_label(beacon: Beacon) -> Optional[str]:
+    """A name the owner would use for the surface, or None when it isn't the owner's (the hub, a display)."""
+    if beacon.kind not in PERSONAL_KINDS:
+        return None
+    name = (beacon.device_name or "").strip()
+    if beacon.kind == "iphone-pwa":
+        return "iPhone" if not name or _LEGACY_WEB_NAME.match(name) else name
+    if beacon.kind == "mac-web":
+        return "a Mac browser" if not name or _LEGACY_WEB_NAME.match(name) or name == beacon.device_id else name
+    return re.sub(r"\s*\(Edward\)$", "", name) or "a Mac"
+
+
+def _ago(seconds: float) -> str:
+    s = int(seconds)
+    if s < 90:
+        return "just now"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    return f"{s // 3600}h ago"
+
+
+def _theirs(label: str) -> str:
+    return label if label.startswith("a ") or "’s" in label or "'s" in label else f"their {label}"
+
+
+def where_line(beacons: Sequence[Beacon], now: datetime, places: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """"The owner looks to be on their Work MacBook Pro (in use now, signed in as sam, at Office 5m ago); also iPhone 4m
+    ago (at Main St 12m ago)" — or None with nothing to go on. "Looks to be": a surface knows it is being
+    used and by which account, not whose hands. ``places``: where each device is, by id; one with a place is
+    named however long ago it was touched."""
+    now, places = _as_utc(now), places or {}
+    best: Dict[str, tuple] = {}
+    for b in beacons:
+        label = surface_label(b)
+        if label is None:
+            continue
+        since_input = _age(b, now) + b.idle_seconds
+        place = places.get(b.device_id)
+        if since_input > WHERE_WINDOW_SECONDS and not place:
+            continue
+        active = is_active(b, now)
+        key = (0 if active else 1, since_input)
+        if label not in best or key < best[label][0]:
+            # Only a machine that is reporting now says who is signed in.
+            who = f"signed in as {b.account}" if b.account and is_fresh(b, now) else None
+            best[label] = (key, since_input, active, ", ".join(x for x in (who, place) if x))
+    if not best:
+        return None
+    ranked = sorted(best.items(), key=lambda kv: kv[1][0])
+    (label, (_, since, active, facts)), rest = ranked[0], ranked[1:4]
+    noted = lambda f: f" ({f})" if f else ""  # noqa: E731
+    if active:
+        line = f"{owner_name()} looks to be on {_theirs(label)} (in use now{', ' + facts if facts else ''})"
+    else:
+        line = f"{owner_name()} is away; last on {label} {_ago(since)}{noted(facts)}"
+        rest = [r for r in ranked[1:] if r[1][3]][:3]
+    if rest:
+        line += "; also " + ", ".join(f"{l} {_ago(v[1])}{noted(v[3])}" for l, v in rest)
+    return line

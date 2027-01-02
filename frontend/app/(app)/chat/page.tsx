@@ -1,16 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import React, { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Paperclip } from "lucide-react";
 
-import { decideChatRoute, readVoiceParam, withoutVoiceParam } from "@/lib/chatRoute";
+import { takeHandover } from "@/lib/homeHandoff";
+import { chatLayout, decideChatRoute, readVoiceParam, withoutVoiceParam } from "@/lib/chatRoute";
+import { cn } from "@/lib/utils";
 import { readPromptParam, withoutPrompt } from "@/lib/chatPrompt";
 import { ChatWindow } from "@/components/chat/ChatWindow";
 import { InputBar, type ComposerPrefill, type InputBarHandle } from "@/components/chat/InputBar";
 import { ConversationHeader } from "@/components/chat/ConversationHeader";
 import { useChat } from "@/lib/ChatContext";
 import { useWakeLock } from "@/lib/useWakeLock";
+
+// The ways in under the composer: their own chunk (/chat first-load budget).
+const ChatEmptyWays = React.lazy(() => import("@/components/chat/ChatEmptyWays").then((m) => ({ default: m.ChatEmptyWays })));
 
 function carriesFiles(e: DragEvent): boolean {
   return Array.from(e.dataTransfer?.types ?? []).includes("Files");
@@ -32,7 +37,13 @@ export default function ChatPage() {
     voiceEnabled,
     enterVoiceMode,
     startVoiceMode,
+    isLoadingConversation,
   } = useChat();
+  // A new, empty chat: hero, composer and the ways in as one centred group;
+  // the composer drops to the bottom with the first message — the same
+  // InputBar in the same place, so its draft and focus stay (#7).
+  const layout = chatLayout({ messages: messages.length, conversationId, isVoiceMode, isLoadingConversation });
+  const centered = layout === "centered";
   // The phone stays awake while Edward is working on this chat (tools,
   // long answers); released the moment the turn ends.
   useWakeLock(isLoading);
@@ -56,6 +67,13 @@ export default function ChatPage() {
       startNewChat();
     }
   }, [searchParams, loadConversation, refreshConversations, startNewChat]);
+
+  // A message sent from the home: this new chat takes it, once.
+  useEffect(() => {
+    const m = takeHandover();
+    if (m) void sendMessage(m.text, m.files);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ?prompt= (an idea's "Try it" on Today): put it in the
   // composer once for the owner to send, then drop it from the URL so a reload
@@ -124,7 +142,16 @@ export default function ChatPage() {
       {!isVoiceMode && (
         <ConversationHeader conversation={conversations.find((c) => c.id === conversationId) ?? null} />
       )}
-      <ChatWindow messages={messages} isLoading={isLoading} />
+      <div
+        data-chat-layout={layout}
+        className={cn(
+          "flex min-h-0 flex-1 flex-col",
+          centered
+            ? "overflow-y-auto overscroll-contain bg-primary-bg [&>*:first-child]:mt-auto [&>*:last-child]:mb-auto"
+            : "overflow-hidden",
+        )}
+      >
+      <ChatWindow messages={messages} isLoading={isLoading} centered={centered} />
       <InputBar
         ref={composerRef}
         onSend={sendMessage}
@@ -135,6 +162,12 @@ export default function ChatPage() {
         voiceEnabled={voiceEnabled}
         prefill={prefill}
       />
+      {centered ? (
+        <React.Suspense fallback={null}>
+          <ChatEmptyWays />
+        </React.Suspense>
+      ) : null}
+      </div>
       {dropping ? (
         <div
           aria-hidden

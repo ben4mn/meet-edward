@@ -1,16 +1,4 @@
-"""The outgoing-send ledger must record sends made from worker threads.
-
-The 2026-07-07 heartbeat overhaul moved osascript sends into
-``asyncio.to_thread`` (they were blocking the event loop). But
-``_record_outgoing_send`` scheduled its DB insert via
-``asyncio.get_running_loop()`` — in a worker thread there is no running
-loop, so the ledger insert silently skipped. Without a ledger row,
-Edward's own iCloud-echoed reply in Ellis's self-chat is indistinguishable
-from an owner ping → direct-channel triage could reply to itself in a loop.
-
-Fix: the send tool notes the main loop before dispatching; the ledger
-falls back to ``run_coroutine_threadsafe`` when called off-loop.
-"""
+"""The outgoing-send ledger must record sends made from worker threads."""
 
 import asyncio
 
@@ -63,14 +51,3 @@ async def test_ledger_still_records_on_loop_callers(clean_db):
             break
 
     assert len(rows) == 1
-
-
-def test_send_tool_notes_main_loop_before_dispatch():
-    """The graph send_imessage tool must capture the main loop before
-    handing the blocking send to a worker thread."""
-    import inspect
-
-    from services.graph import tools as graph_tools
-
-    src = inspect.getsource(graph_tools.send_imessage.coroutine)
-    assert "note_main_loop" in src

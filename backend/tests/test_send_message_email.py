@@ -1,17 +1,4 @@
-"""``send_message`` with a subject is an email from Ellis's Gmail (2026-10-11).
-
-Ellis: email goes out when he asks, through ``send_message`` — the one
-guarded send, never a second path. A subject (or ``chat_id`` = a mail id
-from ``mail_search``, a reply) makes it an email; without either, ``to`` =
-an address is still iMessage to an Apple ID, as before. Both channels share
-every guard and differ only at the transport: exactly one recipient, a name
-that resolves to one person with one address, never Ellis from a turn he is
-not part of (his Gmail, ``GMAIL_ACCOUNT``, the addresses he sends from in
-Mail.app), the turn may reach people, stand-downs and the recipient rule
-outside his turns, the 10-minute dedupe, the dry run, the files rails, the
-egress scan (``subject`` included). "Sent" only when Gmail labels it SENT.
-Nothing here reaches Google, Messages or Mail: the Gmail service is a fake.
-"""
+"""``send_message`` with a subject is an email from Ellis's Gmail."""
 
 from __future__ import annotations
 
@@ -31,6 +18,8 @@ pytestmark = pytest.mark.unit
 
 OWNER = P.TurnPolicy(source="chat", owner_asked=True, may_reach_people=True, may_push=True)
 WAKE = P.TurnPolicy(source="mind", may_reach_people=True, may_push=True)
+# Someone else's turn that may reach people.
+AGENT = P.TurnPolicy(source="twilio", may_reach_people=True, may_push=True)
 OWNERS_PHONE = "+12015550100"
 SENT = "imap://11111111-2222-3333-4444-555555555555/Sent%20Messages"
 
@@ -39,7 +28,7 @@ SENT = "imap://11111111-2222-3333-4444-555555555555/Sent%20Messages"
 def world(monkeypatch, tmp_path):
     from services import contacts_service, imessage_service, mail_service
 
-    legacy.reset_send_history()
+    legacy._SEND_HISTORY.clear()
     texts = []
     monkeypatch.setattr(imessage_service, "is_available", lambda: True)
     monkeypatch.setattr(imessage_service, "send_imessage_to_chat", lambda c, t, **k: texts.append((c, t)) or
@@ -83,6 +72,17 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(P, "addressed_recently", addressed)
     monkeypatch.setattr(P, "in_conversation", conversation)
 
+    async def no_sends_yet():
+        return 0
+
+    async def ledger(**kw):
+        return 1
+
+    from services import event_ledger
+
+    monkeypatch.setattr(P, "proactive_sends_today", no_sends_yet)
+    monkeypatch.setattr(event_ledger, "record_event_now", ledger)
+
     async def notified(cid):
         w.notified.append(cid)
 
@@ -90,10 +90,8 @@ def world(monkeypatch, tmp_path):
         w.windows.append(a)
 
     import services.conversation_service as cs
-    from services.heartbeat import triage_service
 
     monkeypatch.setattr(cs, "mark_user_notified", notified)
-    monkeypatch.setattr(triage_service, "register_listening_window_for_chat", window)
     monkeypatch.setattr(legacy, "get_current_conversation_id", lambda: "conv-1")
     monkeypatch.delenv("GMAIL_ACCOUNT", raising=False)
     w.gmail = FakeGmail("owner@gmail.example").install(monkeypatch)
@@ -144,7 +142,7 @@ async def test_a_subject_makes_it_an_email(world):
     assert world.gmail.sent[-1]["mimetype"] == "message/rfc822"
     assert world.gmail.sent[-1]["body"] == {}, "a new email starts its own thread"
     assert world.notified == ["conv-1"] and world.windows == [], "no iMessage listening window"
-    assert legacy.looks_delivered(out)
+    assert out.startswith("Sent via")
 
 
 async def test_an_address_without_a_subject_is_still_imessage(world):
@@ -225,7 +223,7 @@ async def test_an_icloud_reply(world):
 
 
 async def test_a_reply_to_a_thread_owner_answered_last_goes_to_the_other_side(world):
-    """2026-10-11 review: "reply to Parker's thread" emailed Ellis when Ellis's own
+    """"reply to Parker's thread" emailed Ellis when Ellis's own
     reply was the newest message in it."""
     world.gmail.add("m1", thread="t1", sender="Parker Smith <parker@example.com>", subject="Dinner Friday?",
                     internal_date=hours_ago(5), message_id_header="<one@x>")
@@ -260,9 +258,9 @@ async def test_a_reply_to_owners_own_email_goes_to_whom_he_wrote(world):
     # Outside Ellis's turns it is an email to Parker — the recipient rule's
     # question, never the "tell_owner" refusal.
     with pytest.raises(ToolFailure, match="Ellis's call"):
-        await send(WAKE, chat_id="gmail:m2", message="noted")
+        await send(AGENT, chat_id="gmail:m2", message="noted")
     world.addressed.add("parker@example.com")
-    assert (await send(WAKE, chat_id="gmail:m2", message="noted")).startswith("Sent via Gmail to Parker Smith")
+    assert (await send(AGENT, chat_id="gmail:m2", message="noted")).startswith("Sent via Gmail to Parker Smith")
 
 
 async def test_an_icloud_reply_to_owners_sent_mail_goes_to_whom_he_wrote(world):
@@ -301,12 +299,20 @@ async def test_a_reply_to_owners_own_email_is_refused_from_a_wake(world):
 
 # ----------------------------------------------- the rules outside Ellis --
 
-async def test_the_recipient_rule_holds_outside_owners_turns(world):
+async def test_the_recipient_rule_holds_in_someone_elses_turn(world):
     with pytest.raises(ToolFailure, match="Ellis's call"):
-        await send(WAKE, to="stranger@example.com", subject="Hello", message="hi")
+        await send(AGENT, to="stranger@example.com", subject="Hello", message="hi")
     assert world.gmail.sent == []
     world.addressed.add("parker@example.com")
-    out = await send(WAKE, to="parker@example.com", subject="Hello", message="hi")
+    out = await send(AGENT, to="parker@example.com", subject="Hello", message="hi")
+    assert out.startswith("Sent via Gmail")
+
+
+async def test_his_own_turn_emails_a_stranger_only_when_free(world, monkeypatch):
+    with pytest.raises(ToolFailure, match="Ellis's call"):
+        await send(WAKE, to="stranger@example.com", subject="Hello", message="hi")
+    monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+    out = await send(WAKE, to="stranger@example.com", subject="Hello", message="hi")
     assert out.startswith("Sent via Gmail")
 
 
@@ -356,7 +362,7 @@ async def test_a_friends_ping_cannot_email_a_stranger(world, monkeypatch):
 async def test_the_same_email_twice_is_sent_once(world):
     from services import turn_ledger
 
-    rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", provider="p", message="x")
+    rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", message="x")
     try:
         await send(OWNER, to="parker@example.com", subject="Dinner", message="Are we on?")
         out = await send(OWNER, to="parker@example.com", subject="Dinner", message="Are we on?")
@@ -419,7 +425,7 @@ async def test_more_than_twenty_megabytes_is_refused(world, tmp_path):
     assert world.gmail.sent == []
 
 
-async def test_autonomous_turns_attach_only_what_edward_made(world, tmp_path, monkeypatch):
+async def test_someone_elses_turn_attaches_only_what_edward_made(world, tmp_path, monkeypatch):
     home = tmp_path / "edward-home"
     home.mkdir()
     owners = tmp_path / "taxes.pdf"
@@ -427,7 +433,7 @@ async def test_autonomous_turns_attach_only_what_edward_made(world, tmp_path, mo
     monkeypatch.setenv("EDWARD_HOME", str(home))
     world.addressed.add("parker@example.com")
     with pytest.raises(ToolFailure, match="edward-home"):
-        await send(WAKE, to="parker@example.com", subject="Taxes", message="here", files=[str(owners)])
+        await send(AGENT, to="parker@example.com", subject="Taxes", message="here", files=[str(owners)])
 
 
 # ------------------------------------------------- what the others read --
@@ -468,7 +474,7 @@ def test_the_journal_says_emailed_and_counts_it_as_reached():
 # --------------------------------------------- sent, but not confirmed --
 
 async def test_send_gmail_says_when_a_send_is_unconfirmed(monkeypatch):
-    """2026-10-11 review: Gmail took the send (it has an id) but the
+    """Gmail took the send (it has an id) but the
     labels couldn't be read back — the email went out."""
     from services import gmail_service
 
@@ -486,7 +492,7 @@ async def test_an_unconfirmed_email_is_never_sent_twice(world):
 
     world.gmail.send_labels = None
     world.gmail.confirm_error = ConnectionError("network blip")
-    rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", provider="p", message="x")
+    rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", message="x")
     try:
         with pytest.raises(ToolFailure) as e:
             await send(OWNER, to="parker@example.com", subject="Dinner", message="Are we on?")
@@ -501,7 +507,7 @@ async def test_an_unconfirmed_email_is_never_sent_twice(world):
 # ----------------------------------- Ellis's waiting self-chat is not email --
 
 async def test_owners_waiting_self_chat_never_lets_a_wake_email_him(world, monkeypatch):
-    """2026-10-11 review: the exception that lets a reply go into Ellis's
+    """The exception that lets a reply go into Ellis's
     self-chat where his ping waits (or the chat this turn was asked in) is
     for a text there — never an email to that address."""
     async def owner_handles():
@@ -520,16 +526,3 @@ async def test_owners_waiting_self_chat_never_lets_a_wake_email_him(world, monke
     assert world.gmail.sent == []
     out = await send(WAKE, chat_id="owner@icloud.example", message="logged")
     assert out.startswith("Sent via iMessage"), "a text into his waiting self-chat still goes"
-
-
-async def test_the_executor_knows_owners_email_addresses_too(world, monkeypatch):
-    """The executor's never-text-Ellis check (legacy sends) counts Ellis's Gmail
-    and Mail.app addresses, not only his iMessage handles."""
-    from types import SimpleNamespace
-
-    from services import turn_ledger
-
-    monkeypatch.setattr(turn_ledger, "current_turn", lambda: SimpleNamespace(source="mind", id="t1"))
-    out = await legacy.text_to_owner_refusal("send_imessage", {"contact": "OWNER@gmail.example", "message": "x"})
-    assert out == legacy.TEXT_TO_OWNER_REFUSAL
-    assert await legacy.text_to_owner_refusal("send_imessage", {"contact": "parker@example.com", "message": "x"}) is None

@@ -1,7 +1,7 @@
 // Phase 11 of the mind rebuild: Ellis's window on what Edward thought,
 // intended and did. The panel only draws what this module decides —
-// grouping by day, folding quiet wakes, the one-line meta per wake, the
-// next fire on an intention, and which verdict buttons are still open.
+// grouping by day, folding quiet wakes, the one-line meta per wake and the
+// next fire on an intention.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,6 @@ import {
   describeIntention,
   describeWake,
   groupWakesByDay,
-  VERDICT_OPTIONS,
   type MindIntention,
   type MindWake,
   wakeSourceLabel,
@@ -30,7 +29,6 @@ function wake(over: Partial<MindWake> = {}): MindWake {
     delivered: true,
     turn_id: "t1",
     pushes: [],
-    verdict: null,
     ...over,
   };
 }
@@ -71,10 +69,9 @@ describe("groupWakesByDay", () => {
 describe("describeWake", () => {
   it("names the trigger, what it did and what came of it", () => {
     const line = describeWake(
-      wake({ pushes: [{ id: "p1", title: "ACME", opened: true }], verdict: { verdict: "right_call", note: null } }),
+      wake({ pushes: [{ id: "p1", title: "ACME", opened: true }] }),
       { now: NOW, timeZone: "UTC" },
     );
-    // The verdict is the Segment under the line now, not repeated in it.
     assert.equal(line, "evening wake · 1h ago · pushed, opened");
   });
   it("says what a failed or skipped wake was", () => {
@@ -120,12 +117,6 @@ describe("describeIntention", () => {
   });
 });
 
-describe("VERDICT_OPTIONS", () => {
-  it("offers right call and wrong call, in that order", () => {
-    assert.deepEqual(VERDICT_OPTIONS.map((o) => o.value), ["right_call", "wrong_call"]);
-  });
-});
-
 describe("wakeSourceLabel", () => {
   it("names the surplus wakes in words", () => {
     assert.equal(wakeSourceLabel("reflect_lite"), "nightly reflection");
@@ -135,10 +126,10 @@ describe("wakeSourceLabel", () => {
   });
 });
 
-// Reading Edward's thinking (2026-09-25): a wake that acted leaves a short
-// thought conversation, and its log row carries `thought_id`. The panel
-// links to it — a URL, never loadConversation from a click (CLAUDE.md
-// "Chat URL is the source of truth").
+// Reading Edward's thinking: a wake that acted leaves a short thought
+// conversation, and its log row carries `thought_id`. The panel links to it — a
+// URL, never loadConversation from a click (CLAUDE.md "Chat URL is the source of
+// truth").
 import { thoughtHref } from "../lib/mindLog.ts";
 
 describe("thoughtHref", () => {
@@ -158,8 +149,8 @@ describe("thoughtHref", () => {
 // when it is done. The panel shows an optimistic "Waking…" row and polls
 // the log until a wake it has not seen lands. Ledger ids only grow, so
 // "new" is "an id I did not have when you pressed", never a clock compare
-// (the phone's clock and the mini's disagree).
-import { canJudge, landedWake, outcomeLabel } from "../lib/mindLog.ts";
+// (the phone's clock and the Mac's disagree).
+import { landedWake, outcomeLabel } from "../lib/mindLog.ts";
 
 describe("landedWake", () => {
   const before = [wake({ id: 10, source: "manual" }), wake({ id: 9, source: "evening" })];
@@ -188,12 +179,6 @@ describe("the wake vocabulary", () => {
     assert.equal(outcomeLabel("failed"), "Failed");
     assert.equal(outcomeLabel("skipped"), "Skipped");
   });
-  it("asks for a verdict only on a wake that decided something", () => {
-    assert.equal(canJudge(wake({ outcome: "acted" })), true);
-    assert.equal(canJudge(wake({ outcome: "left_alone" })), true);
-    assert.equal(canJudge(wake({ outcome: "failed" })), false);
-    assert.equal(canJudge(wake({ outcome: "skipped" })), false);
-  });
 });
 
 // A failed wake's note is an exception string ("ValueError: HTTP 503");
@@ -206,10 +191,13 @@ describe("wakeTitle", () => {
   });
   it("says what happened, in his words, when there is no line or it is an error", () => {
     assert.equal(wakeTitle(wake({ outcome: "failed", note: "ValueError: HTTP 503" })), "I couldn't finish this wake.");
-    assert.equal(wakeTitle(wake({ outcome: "skipped", note: "Codex quota exhausted" })), "I skipped this wake — the week's quota was spent.");
+    assert.equal(wakeTitle(wake({ outcome: "skipped", note: "Codex quota exhausted" })), "I skipped this wake.");
     assert.equal(wakeTitle(wake({ outcome: "skipped", note: null })), "I skipped this wake.");
     assert.equal(wakeTitle(wake({ outcome: "skipped", note: "today's Claude spend cap reached" })),
       "I skipped this wake — today's budget was spent.");
+    // 2026-12-21: no spend cap; the only money skip is the credit being out.
+    assert.equal(wakeTitle(wake({ outcome: "skipped", note: "the Claude credit is out" })),
+      "I skipped this wake — the Claude credit is out.");
     assert.equal(wakeTitle(wake({ outcome: "left_alone", note: null })), "Nothing needed me.");
     assert.equal(wakeTitle(wake({ outcome: "acted", note: "" })), "I acted.");
   });

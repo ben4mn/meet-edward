@@ -1,17 +1,4 @@
-"""Ellis's calendar read straight from Calendar's own database (AREA 2,
-2026-10-11; tools-spec §4.4): apple-mcp's calendar call timed out 201
-times in 8.4 days and every wake's pack read "calendar unreadable".
-
-The fixture is a SQLite file built here with the four tables and the
-encodings this Mac's Calendar uses (checked 2026-10-11 by schema and
-aggregate counts only, no event content): Core Data seconds since
-2001-01-01; ``OccurrenceCache`` holds one row per day an occurrence
-touches — the first with ``occurrence_start_date`` NULL, the following
-days with ``occurrence_date`` at that day's start and the real start in
-``occurrence_start_date``; all-day occurrences run local midnight to the
-last second of their last day. No test reads Ellis's real calendar
-(conftest turns the sqlite path off; these tests point it at the fixture).
-"""
+"""Ellis's calendar, read straight from Calendar's own database."""
 
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -229,16 +216,6 @@ class TestTheDisplayHook:
         cal = await ds.get_calendar()
         assert cal["source"] == "scheduled_events"
         assert cs.status()["source"] == "unavailable"
-
-
-class TestToday:
-    async def test_today_is_owners_day(self, calendar_db, monkeypatch):
-        monkeypatch.setattr(cs, "_now", lambda: at(2026, 10, 11, 23, 30))
-        build_db(calendar_db, [
-            {"summary": "Late", "start": at(2026, 10, 11, 23), "end": at(2026, 10, 11, 23, 45)},
-            {"summary": "Next day", "start": at(2026, 10, 12, 0, 30), "end": at(2026, 10, 12, 1)},
-        ])
-        assert [e.title for e in await cs.today_events()] == ["Late"]
 
 
 class TestHealthLine:

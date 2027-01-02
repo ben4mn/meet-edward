@@ -1,4 +1,4 @@
-// Fetches for provenance and the verified forget (plan Phase 5,
+// Fetches for provenance and the verified forget(
 // 2026-09-24; the goals and ideas ones went with unit G, 2026-10-11). Kept out of lib/api.ts so this wave's pages do not
 // collide with other agents' edits there; the auth behaviour is the same
 // (credentials included, a 401 goes to /login once — lib/authSession.ts).

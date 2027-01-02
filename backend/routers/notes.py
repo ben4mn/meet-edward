@@ -33,4 +33,15 @@ async def dismiss_note(note_id: str, body: Optional[DismissBody] = None):
     n = await ns.dismiss_notes(note_id, (body.also if body else None) or [])
     if n is None:
         raise HTTPException(status_code=404, detail="Note not found")
+    from services.today_service import forget_needs_count
+
+    forget_needs_count()  # the number on Today's tab goes down with the card
+    try:
+        # The same question held on the lock screen (a Live Activity) comes
+        # down with its card. Never in the way of Done.
+        from services import live_activity
+
+        live_activity.note_dismissed(note_id, (body.also if body else None) or [])
+    except Exception as exc:  # noqa: BLE001
+        print(f"[notes] live activity hook failed: {type(exc).__name__}")
     return {"ok": True, "dismissed": n}

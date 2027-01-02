@@ -1,5 +1,5 @@
-// Canned one-liners for when the user pokes the Pane buddy. Tone borrowed
-// from PaneStreet's click reactions — friendly, not chatty. Kept tiny so
+// Canned one-liners for when the user pokes the Pane buddy. Friendly,
+// not chatty. Kept tiny so
 // the buddy doesn't talk on every other tap.
 
 export const BUDDY_GREETINGS: readonly string[] = [

@@ -1,10 +1,9 @@
 """ChatClaude — a LangChain chat model over the Anthropic Messages API.
 
-Built 2026-10-10; Edward's default provider (``EDWARD_LLM_PROVIDER``,
-``services/claude_routing.py``). It speaks the same LangChain contract the
-Codex adapter (``codex_chat_model.ChatCodexResponses``) set and the tool
-loops in ``services/graph/streaming.py`` read, so a turn does not know which
-provider it is on:
+Every model call Edward makes goes through it: Claude's
+own, and an open model's through OpenRouter's copy of the same API
+(``services/open_models.py``). ``services/claude_routing.py`` says which model
+serves what. What the loops in ``services/graph/streaming.py`` read from it:
 
 * **Streaming.** Text deltas are ``AIMessageChunk.content``; thinking
   summaries are ``additional_kwargs["reasoning_delta"]`` (the work rail's
@@ -23,18 +22,20 @@ provider it is on:
   HumanMessage). Older turns are rebuilt from text + tool calls with their
   thinking dropped — a leading run of thinking blocks, which preserved
   thinking allows — and ``strip_claude_thinking`` keeps checkpoints from
-  carrying signatures past their turn (the twin of
-  ``strip_reasoning_items``). Requests send ``thinking.block_binding.
+  carrying signatures past their turn. Requests send ``thinking.block_binding.
   prefix_mismatch_behavior="drop_block"`` (beta
   ``thinking-binding-controls-2026-08-01``), so an edited earlier turn (the
   window eliding an old tool result) degrades instead of failing with a 400.
 * **Reasoning.** Thinking summaries also ride
-  ``additional_kwargs["reasoning_items"]`` in the Codex shape
-  (``summary: [{type: summary_text, text}]``, no ``encrypted_content``), so
-  the turn trace, the thought journal and the screen read them unchanged.
-* **The prompt cache.** A SystemMessage may carry ``STATIC_DYNAMIC_SPLIT``:
-  the text before it is one top-level system block with ``cache_control``
-  (``cache_ttl``, 1 h by default); the per-turn text after it is sent as a
+  ``additional_kwargs["reasoning_items"]``
+  (``summary: [{type: summary_text, text}]``), where the turn trace, the
+  thought journal and the screen read them.
+* **The prompt cache.** A SystemMessage may carry ``ROUTE_PROMPT_SPLIT``
+  and ``STATIC_DYNAMIC_SPLIT``: the text before the first is one top-level
+  system block with ``cache_control`` (``cache_ttl``, 1 h) — the shared
+  static text, the same bytes on every route of a model — the
+  route's own prompt between them a second block read through the tail's
+  breakpoint; the per-turn text after the second is sent as a
   mid-conversation ``{"role": "system"}`` message directly after the last
   human message, so the frozen prefix — tools, the static prompt, the
   history up to the owner's last message — is reused across turns. That human
@@ -50,7 +51,7 @@ provider it is on:
   whose ``retryable`` ``mind_service.is_transient_error`` reads. A transient
   failure is retried once, after a short pause, while nothing has reached
   the consumer.
-* **Spend** (review 2026-10-11). Claude is paid per token, so before
+* **Spend**. Claude is paid per token, so before
   **every** HTTP request — the first, each ``pause_turn`` continuation and
   the one retry — the daily spend cap decides (``_admit``: the rate gate's
   ``acquire_spend`` for the first, which keeps background's stampede
@@ -58,7 +59,7 @@ provider it is on:
   records the request, so a refused call sends and records nothing. Each
   request is then priced on its own ``usage`` (``llm_pricing``, the one
   price table) and written to ``llm_calls`` (``llm_spend.record_claude_call``,
-  failures too, never ``codex_calls``) with one ``[claude-cache]`` log line.
+  failures too) with one ``[claude-cache]`` log line.
   When a server-side fallback served it, the row's model is the one that
   served it (``served_model``), the counts are the sum of
   ``usage.iterations`` (``billed_usage``) and each attempt is priced at the
@@ -69,17 +70,20 @@ provider it is on:
 * **The stream** is split into lines on raw bytes (``_byte_lines``): a
   U+2028 inside a JSON string is not a line end.
 
-Request rules for the 5.5 models: adaptive thinking always (Opus 5.5 cannot
-turn it off), ``output_config.effort``, no ``temperature`` / ``top_p``, no
-assistant prefill, no forced ``tool_choice`` on Opus / Sonnet 5.5, and
-``fallbacks: "default"`` (beta ``server-side-fallback-2026-07-01``) only on
-Opus and Sonnet 5.5 — Haiku 5.5 has no server-side fallback.
+Request rules for the 5.5 and 5.6 models: adaptive thinking always (only
+Haiku and Sonnet 5.5 can turn it off), ``output_config.effort``, no
+``temperature`` / ``top_p``, no assistant prefill, no forced ``tool_choice``
+on Opus / Sonnet, and ``fallbacks: "default"`` (beta
+``server-side-fallback-2026-07-01``) only on Opus and Sonnet — Haiku 5.5 has
+no server-side fallback. On 5.6 a thinking summary arrives when its block
+ends, not as it is written; nothing here waits for one.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -87,10 +91,11 @@ import logging
 import os
 import random
 import re
+import sys
 import time
 import weakref
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, AsyncIterator, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -105,9 +110,9 @@ from langchain_core.messages import (
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from services import llm_pricing
-from services.codex_chat_model import INVALID_JSON_KEY, _parse_arguments, _turn_context
+from services import llm_pricing, open_models
 from services.llm_errors import LLMProviderError
+from services.tool_schema import ensure_object_schema, sanitize_schema
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +121,14 @@ PROVIDER = "anthropic"
 # The seam ``compose_system_prompt`` puts between the frozen prompt and the
 # per-turn context when the turn runs on Claude.
 STATIC_DYNAMIC_SPLIT = "\n<<<EDWARD_DYNAMIC_CONTEXT>>>\n"
+# The API's out-of-credit 400 (``llm_spend.CREDIT_ERROR_MARK``).
+CREDIT_ERROR_MARK = "credit balance is too low"
+# The seam between the shared static text (the owner's identity prompt, the tool
+# manual, the fixed directives — byte-identical on every route of a model)
+# and the route's own prompt (the mind's job, own time, the pulse, a ping).
+# ``streaming.with_route_prompt`` puts it in a caller's base and
+# ``compose_system_prompt`` moves the route's part behind the shared text.
+ROUTE_PROMPT_SPLIT = "\n<<<EDWARD_ROUTE_PROMPT>>>\n"
 CLAUDE_CONTENT_KEY = "claude_content"
 EARLIER_CONVERSATION_PLACEHOLDER = "(Earlier conversation omitted.)"
 NO_MESSAGE_PLACEHOLDER = "(Begin.)"
@@ -136,20 +149,28 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 300.0
 PER_READ_TIMEOUT_SECONDS = 120.0
 CONNECT_TIMEOUT_SECONDS = 10.0
 RETRY_BACKOFF_S = (1.0, 3.0)
+# A call whose arguments are not a JSON object carries the raw text under this
+# key (``graph/tool_policy.invalid_json_error`` answers it).
+INVALID_JSON_KEY = "__invalid_json__"
+INVALID_JSON_MAX_CHARS = 2000
 
 TOOL_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,128}$")
 SUPPORTED_IMAGE_TYPES = frozenset({"image/jpeg", "image/png", "image/gif", "image/webp"})
 _DATE_SUFFIX = re.compile(r"-\d{8}$")
 
-# Server-side refusal fallback ("default" form) — Opus 5.5 and Sonnet 5.5 only.
-FALLBACK_MODELS = frozenset({"claude-opus-5-5", "claude-sonnet-5-5"})
+# Server-side refusal fallback ("default" form) — Opus and Sonnet 5.5 and 5.6 only.
+FALLBACK_MODELS = frozenset({"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"})
 # A forced tool_choice (any / tool) is a 400 on these.
-NO_FORCED_TOOL_CHOICE_MODELS = frozenset({"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-1",
-                                          "claude-mythos-5-1"})
+NO_FORCED_TOOL_CHOICE_MODELS = frozenset({
+    "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+    "claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1",
+})
 # Mid-conversation {"role": "system"} messages, no beta header.
 MID_CONVERSATION_SYSTEM_MODELS = frozenset({
-    "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5-5", "claude-haiku-5-5",
-    "claude-fable-5", "claude-fable-5-1", "claude-mythos-5", "claude-mythos-5-1",
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8",
+    "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1",
+    "claude-mythos-5",
 })
 # Models that answered "role 'system' is not supported" in this process.
 _LEARNED_NO_MID_SYSTEM: set = set()
@@ -330,7 +351,7 @@ def _image_from_url(url: Any) -> Dict[str, Any]:
 
 def _document_block(part: Dict[str, Any]) -> Dict[str, Any]:
     """A document block with only the fields the API accepts (Edward's PDF
-    blocks used to carry a ``filename`` inside ``source`` for Codex)."""
+    blocks used to carry a ``filename`` inside ``source``)."""
     src = part.get("source") if isinstance(part.get("source"), dict) else {}
     kind = src.get("type")
     if kind == "base64":
@@ -509,6 +530,17 @@ def _after_fallback(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return kept + [b for b in after if b.get("type") != "fallback"]
 
 
+def host_of(model: Optional[str]) -> str:
+    return open_models.PROVIDER if open_models.is_open_model(model) else PROVIDER
+
+
+def from_another_host(msg: Any, model: Optional[str]) -> bool:
+    """Did the other of Anthropic and OpenRouter answer this? Its thinking
+    signatures and server-tool ids mean nothing to ``model``'s."""
+    host = (getattr(msg, "response_metadata", None) or {}).get("model_provider")
+    return host in (PROVIDER, open_models.PROVIDER) and host != host_of(model)
+
+
 def _replay_blocks(msg: AIMessage) -> Optional[List[Dict[str, Any]]]:
     """The raw blocks of a current-turn message, as the API returned them,
     or None when they are missing or no longer match the tool calls the loop
@@ -528,11 +560,24 @@ def _replay_blocks(msg: AIMessage) -> Optional[List[Dict[str, Any]]]:
     return blocks
 
 
-def _split_system(text: str) -> Tuple[str, str]:
+def _server_tool_waits(blocks: List[Dict[str, Any]]) -> bool:
+    """The model called a server tool beside one of ours: Anthropic runs it
+    when our results are back, so it has no result block yet."""
+    done = {b.get("tool_use_id") for b in blocks if str(b.get("type", "")).endswith("_tool_result")}
+    return any(b.get("type") == "server_tool_use" and b.get("id") not in done for b in blocks)
+
+
+def _split_system(text: str) -> Tuple[str, str, str]:
+    """(shared static, the route's prompt, per-turn) of a system text."""
+    dynamic = ""
     if STATIC_DYNAMIC_SPLIT in text:
-        static, dynamic = text.split(STATIC_DYNAMIC_SPLIT, 1)
-        return static, dynamic.replace(STATIC_DYNAMIC_SPLIT, "\n")
-    return text, ""
+        text, dynamic = text.split(STATIC_DYNAMIC_SPLIT, 1)
+        dynamic = dynamic.replace(STATIC_DYNAMIC_SPLIT, "\n")
+    route = ""
+    if ROUTE_PROMPT_SPLIT in text:
+        text, route = text.split(ROUTE_PROMPT_SPLIT, 1)
+        route = route.replace(ROUTE_PROMPT_SPLIT, "\n")
+    return text, route, dynamic.replace(ROUTE_PROMPT_SPLIT, "\n")
 
 
 def _cache_control(ttl: Optional[str], *, explicit: bool = False) -> Optional[Dict[str, Any]]:
@@ -546,6 +591,8 @@ def _cache_control(ttl: Optional[str], *, explicit: bool = False) -> Optional[Di
 
 
 def supports_mid_conversation_system(model: Optional[str]) -> bool:
+    if open_models.is_open_model(model):
+        return True  # ``open_models.fold_context`` puts it in the message it follows
     family = model_family(model)
     return family in MID_CONVERSATION_SYSTEM_MODELS and family not in _LEARNED_NO_MID_SYSTEM
 
@@ -565,16 +612,21 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
     """LangChain messages → (``system`` blocks, ``messages``). Pure.
 
     * SystemMessages join into the top-level system prompt; the text before
-      ``STATIC_DYNAMIC_SPLIT`` is one block with ``cache_control``
-      (``cache_ttl``), the text after it a ``{"role": "system"}`` message
+      ``ROUTE_PROMPT_SPLIT`` (else ``STATIC_DYNAMIC_SPLIT``) is one block with
+      ``cache_control`` (``cache_ttl``) — the shared static text, the same
+      bytes on every route — the route's prompt between the two markers a
+      second block with no breakpoint, the text after the dynamic one a
+      ``{"role": "system"}`` message
       right after the last human message (a second, uncached system block on
       a model without mid-conversation system messages).
     * An AIMessage after the last HumanMessage replays its raw blocks
-      (``claude_content``); every other is rebuilt from text + tool calls.
+      (``claude_content``); every other, and one another host answered, is
+      rebuilt from text + tool calls.
     * ToolMessages become ``tool_result`` blocks in one user message right
       after the assistant turn that asked for them, ``is_error`` when the
       tool failed; a ``tool_use`` with no result gets an error result, a
-      result with no ``tool_use`` before it is dropped.
+      result with no ``tool_use`` before it is dropped. A loop note goes
+      beside them, or inside the last one while a server tool waits.
     * The first message is a user message (a placeholder when the window
       starts mid-conversation) and the last is never an assistant prefill.
     * The last human message's last block carries the tail breakpoint.
@@ -588,13 +640,14 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
                 system_texts.append(text)
         else:
             convo.append(m)
-    static, dynamic = _split_system("\n\n".join(system_texts))
+    static, route, dynamic = _split_system("\n\n".join(system_texts))
+    route = route.strip()
     dynamic = dynamic.strip()
 
     # The owner's last message — never a note the loop added (``history_window.
     # scaffolding_note``): a note moved this boundary, so every earlier
     # message of the turn lost its thinking and server-tool results and the
-    # cached prefix changed (review 2026-10-11). A note rides as text in
+    # cached prefix changed. A note rides as text in
     # the tool-result turn before it.
     last_human = max((i for i, m in enumerate(convo) if isinstance(m, HumanMessage) and not _is_loop_note(m)),
                      default=-1)
@@ -605,7 +658,7 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
         if isinstance(m, HumanMessage):
             entries.append({"role": "user", "content": _user_blocks(m.content), "last_human": i == last_human})
         elif isinstance(m, AIMessage):
-            blocks = _replay_blocks(m) if i > last_human else None
+            blocks = _replay_blocks(m) if i > last_human and not (model and from_another_host(m, model)) else None
             if blocks is None:
                 blocks = _rebuilt_ai_blocks(m)
             if blocks:
@@ -622,9 +675,11 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
     i = 0
     while i < len(entries):
         entry = entries[i]
+        waits = False
         if entry["role"] == "assistant":
             out.append({"role": "assistant", "content": entry["content"]})
             use_ids = [b.get("id") for b in entry["content"] if b.get("type") == "tool_use"]
+            waits = _server_tool_waits(entry["content"])
             i += 1
         else:
             use_ids = []
@@ -647,6 +702,13 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
             if uid not in seen:
                 answered.append({"type": "tool_result", "tool_use_id": uid, "content": NO_TOOL_RESULT_TEXT,
                                  "is_error": True})
+        if waits and answered and others:
+            # Text beside the results would close the assistant turn with the
+            # server tool still open: a 400 (docs, server tools).
+            body = answered[-1]["content"]
+            body = body if isinstance(body, list) else [_text_block(body)]
+            answered[-1] = {**answered[-1], "content": body + others}
+            others = []
         content = answered + others
         if content:
             out.append({"role": "user", "content": content, "last_human": is_last_human})
@@ -677,6 +739,9 @@ def to_anthropic_messages(messages: Sequence[BaseMessage], *, model: Optional[st
         if cc is not None:
             block["cache_control"] = cc
         system.append(block)
+    if route:
+        # No breakpoint of its own: it is read through the tail's.
+        system.append(_text_block(route))
     if dynamic:
         mid = supports_mid_conversation_system(model) if mid_conversation_system is None else mid_conversation_system
         if mid:
@@ -750,20 +815,72 @@ def without_tool_blocks(api_messages: List[Dict[str, Any]]) -> List[Dict[str, An
 
 def strip_claude_thinking(messages: List[BaseMessage]) -> List[BaseMessage]:
     """Drop ``claude_content`` (thinking signatures, server tool payloads)
-    from every AIMessage before the last HumanMessage. Pure: copies what it
-    changes. The twin of ``codex_chat_model.strip_reasoning_items`` — older
-    turns are rebuilt from text and tool calls, so their raw blocks are
-    dead weight in a checkpoint."""
+    and ``reasoning_items`` (summaries; a thread from before 2026-12-23 can
+    hold the GPT models' encrypted blobs there) from every AIMessage before
+    the last HumanMessage. Pure: copies what it changes. Older turns are
+    rebuilt from text and tool calls, so these are dead weight in a
+    checkpoint."""
     last_human = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
     out: List[BaseMessage] = []
     for i, msg in enumerate(messages):
         if i < last_human and isinstance(msg, AIMessage):
             ak = getattr(msg, "additional_kwargs", None) or {}
-            if CLAUDE_CONTENT_KEY in ak:
-                kept = {k: v for k, v in ak.items() if k != CLAUDE_CONTENT_KEY}
+            kept = {k: v for k, v in ak.items() if k not in (CLAUDE_CONTENT_KEY, "reasoning_items")}
+            if len(kept) != len(ak):
                 msg = msg.model_copy(update={"additional_kwargs": kept})
         out.append(msg)
     return out
+
+
+def _parse_arguments(raw: Any) -> Dict[str, Any]:
+    """Function-call arguments → a dict. Empty means no arguments; anything
+    that is not a JSON object is marked, never silently ``{}``
+    — a tool must not run with arguments the model did not give it."""
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw)
+    if not text.strip():
+        return {}
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        return {INVALID_JSON_KEY: text[:INVALID_JSON_MAX_CHARS]}
+    if not isinstance(parsed, dict):
+        return {INVALID_JSON_KEY: text[:INVALID_JSON_MAX_CHARS]}
+    return parsed
+
+
+def _tool_context_conversation_id() -> Optional[str]:
+    """The tool layer's task-local conversation id — read only when that
+    module is already loaded (importing it here would pull in every tool)."""
+    mod = sys.modules.get("services.graph.tools")
+    getter = getattr(mod, "get_current_conversation_id", None) if mod is not None else None
+    try:
+        cid = getter() if getter is not None else None
+    except Exception:  # noqa: BLE001
+        cid = None
+    return str(cid) if cid else None
+
+
+def _turn_context() -> Dict[str, Optional[str]]:
+    """The turn this call belongs to (``turn_ledger.current_turn``): its
+    source, id and conversation. A fire-and-forget job spawned inside a
+    turn (extraction, tags) inherits it — its spend is that turn's."""
+    try:
+        from services.turn_ledger import current_turn
+
+        rec = current_turn()
+    except Exception:  # noqa: BLE001
+        rec = None
+    if rec is None:
+        return {"turn_source": None, "turn_id": None, "conversation_id": _tool_context_conversation_id()}
+    return {
+        "turn_source": rec.source,
+        "turn_id": rec.id,
+        "conversation_id": rec.conversation_id or _tool_context_conversation_id(),
+    }
 
 
 # ================================================================== tools ==
@@ -771,13 +888,11 @@ def strip_claude_thinking(messages: List[BaseMessage]) -> List[BaseMessage]:
 def _object_schema(schema: Any) -> Dict[str, Any]:
     """An ``input_schema`` the API accepts: an object at the root. A union
     at the root (MCP servers write "one of these is required" there) is
-    flattened the way the Codex adapter does it."""
+    flattened (``tool_schema``)."""
     if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
     if any(k in schema for k in ("anyOf", "oneOf", "allOf")):
-        from services.codex_chat_model import _ensure_object_schema, _sanitize_schema
-
-        return _ensure_object_schema(_sanitize_schema(schema))
+        return ensure_object_schema(sanitize_schema(schema))
     out = dict(schema)
     if "type" not in out:
         out["type"] = "object"
@@ -795,7 +910,7 @@ def _from_openai_function(fn: Dict[str, Any]) -> Dict[str, Any]:
 
 def _anthropic_spec(tool: Any, model: Optional[str]) -> Optional[Dict[str, Any]]:
     """The Anthropic-defined tool a LangChain tool stands for, if any
-    (2026-10-11): ``metadata["anthropic_tool_resolver"]``
+   : ``metadata["anthropic_tool_resolver"]``
     (``"module:function"``, called with the tool's name and the model —
     flags and per-model versions are read per bind), else a static
     ``metadata["anthropic_tool"]`` dict. None binds the tool's own schema
@@ -1009,6 +1124,13 @@ async def _sse_events(lines: AsyncIterator[str]) -> AsyncIterator[Dict[str, Any]
 
 _TOOL_BLOCK_TYPES = ("tool_use", "server_tool_use", "mcp_tool_use")
 
+# Called with the text written before a server-side tool as that tool starts:
+# a search runs inside the response (6 to 10 s), so a caller that only gets
+# the whole message could not use the line before it (2026-12-21,
+# ``services/pings/first_words.py``). Set by the tool loop around its call.
+ON_SERVER_TOOL: "contextvars.ContextVar[Optional[Callable[[str], None]]]" = contextvars.ContextVar(
+    "on_server_tool", default=None)
+
 
 class _Segment:
     """One HTTP response, folded from its events."""
@@ -1053,6 +1175,9 @@ class _Segment:
                 return [("text", block["text"])]
             if block.get("type") == "thinking" and isinstance(block.get("thinking"), str) and block["thinking"]:
                 return [("reasoning", block["thinking"])]
+            if block.get("type") == "server_tool_use":
+                return [("server_tool", "".join(str(b.get("text") or "") for b in self.blocks.values()
+                                                if b.get("type") == "text"))]
             return []
         if etype == "content_block_delta":
             index = _n(ev.get("index"))
@@ -1223,6 +1348,10 @@ def _from_sdk_error(exc: BaseException) -> Optional[LLMProviderError]:
         err = body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), dict) else {}
         code = str(err.get("type") or f"http_{exc.status_code}")
         message = str(err.get("message") or getattr(exc, "message", "") or exc)
+        if exc.status_code == 400 and CREDIT_ERROR_MARK in message.lower():
+            # Out of credit: a fact, never retried.
+            return LLMProviderError("credit_exhausted", message, retryable=False, http_status=400,
+                                    provider=PROVIDER, request_id=getattr(exc, "request_id", None), body=body)
         return LLMProviderError(code, message, http_status=exc.status_code, provider=PROVIDER,
                                 request_id=getattr(exc, "request_id", None), body=body)
     if anthropic is not None and isinstance(exc, anthropic.APITimeoutError):
@@ -1277,12 +1406,14 @@ def cache_line(kwargs: Dict[str, Any], row: Dict[str, Any], usage: Dict[str, Any
 _CLIENTS: Dict[Tuple[int, int, str], Tuple[Any, Any]] = {}
 
 
-def _anthropic_client(max_retries: int) -> Any:
+def _anthropic_client(max_retries: int, *, open_model: bool = False) -> Any:
     """One ``AsyncAnthropic`` per event loop (its connection pool belongs to
-    the loop that opened it) and per key."""
-    api_key = os.environ.get("ANTHROPIC_API_KEY") or ""
+    the loop that opened it) and per key. ``open_model``: OpenRouter's
+    address and key instead of Anthropic's (``services/open_models``)."""
+    api_key = open_models.api_key() if open_model else (os.environ.get("ANTHROPIC_API_KEY") or "")
     if not api_key:
-        raise LLMProviderError("no_api_key", "ANTHROPIC_API_KEY is not set", retryable=False, provider=PROVIDER)
+        name = open_models.KEY_ENV if open_model else "ANTHROPIC_API_KEY"
+        raise LLMProviderError("no_api_key", f"{name} is not set", retryable=False, provider=PROVIDER)
     loop = asyncio.get_running_loop()
     key = (id(loop), int(max_retries), _short_hash(api_key))
     entry = _CLIENTS.get(key)
@@ -1293,8 +1424,12 @@ def _anthropic_client(max_retries: int) -> Any:
     import anthropic
     import httpx
 
+    # An open model's key goes as a bearer token, and Anthropic's never leaves
+    # for another address (an empty ``api_key`` keeps the SDK off the env's).
+    where = ({"base_url": open_models.BASE_URL, "auth_token": api_key, "api_key": ""} if open_model
+             else {"api_key": api_key})
     client = anthropic.AsyncAnthropic(
-        api_key=api_key, max_retries=max_retries,
+        **where, max_retries=max_retries,
         timeout=httpx.Timeout(PER_READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
     )
     _CLIENTS[key] = (weakref.ref(loop), client)
@@ -1313,7 +1448,7 @@ def request_timeout_seconds() -> float:
 class ChatClaude(BaseChatModel):
     """LangChain chat model over the Anthropic Messages API (see module doc)."""
 
-    model: str = "claude-opus-5-5"
+    model: str = "claude-opus-5-6"
     # low | medium | high | xhigh | max; None = the model's default.
     effort: Optional[str] = "medium"
     # Room for thinking and the reply: thinking counts against it.
@@ -1330,12 +1465,12 @@ class ChatClaude(BaseChatModel):
     # TTL of the static system block's breakpoint, and of the tail's.
     cache_ttl: Optional[str] = "1h"
     tail_cache_ttl: Optional[str] = "5m"
-    # Accepted for builder compatibility; never sent (5.5 models reject it).
+    # Accepted for builder compatibility; never sent (the models reject it).
     temperature: Optional[float] = None
     bound_tools: List[Dict[str, Any]] = Field(default_factory=list)
     tool_choice: Any = None
-    # One tool call per response unless a caller opts in (as on Codex: the
-    # browser's steps depend on order).
+    # One tool call per response unless a caller opts in (the browser's
+    # steps depend on order).
     parallel_tool_calls: Optional[bool] = False
     eager_input_streaming: bool = False
     retry_backoff: Tuple[float, float] = RETRY_BACKOFF_S
@@ -1440,6 +1575,9 @@ class ChatClaude(BaseChatModel):
             betas.append(BETA_SERVER_FALLBACK)
         kwargs["extra_body"] = body
         kwargs["extra_headers"] = {"anthropic-beta": ",".join(betas)}
+        if open_models.is_open_model(self.model):
+            session = _turn_context().get("conversation_id") or self.purpose or None
+            return open_models.adapt(kwargs, session=session)
         return kwargs
 
     def _call_context(self) -> Dict[str, Any]:
@@ -1463,7 +1601,9 @@ class ChatClaude(BaseChatModel):
         return ctx
 
     def _client(self) -> Any:
-        return self.client if self.client is not None else _anthropic_client(self.max_retries)
+        if self.client is not None:
+            return self.client
+        return _anthropic_client(self.max_retries, open_model=open_models.is_open_model(self.model))
 
     def _deadline(self) -> float:
         seconds = self.timeout if (self.timeout and self.timeout > 0) else request_timeout_seconds()
@@ -1481,12 +1621,13 @@ class ChatClaude(BaseChatModel):
         from services import llm_spend
 
         purpose = ctx.get("purpose") or None
+        kw = {"open_model": True} if open_models.is_open_model(self.model) else {}
         if first:
             from services.llm_rate_gate import get_llm_rate_gate
 
-            await get_llm_rate_gate().acquire_spend(self.priority, purpose=purpose or "")
+            await get_llm_rate_gate().acquire_spend(self.priority, purpose=purpose or "", **kw)
         else:
-            await llm_spend.check_spend(self.priority, purpose=purpose)
+            await llm_spend.check_spend(self.priority, purpose=purpose, **kw)
 
     def _record(self, seg: "_Segment", ctx: Dict[str, Any], row: Dict[str, Any]) -> float:
         """Price one request into ``llm_calls``; never raises."""
@@ -1502,6 +1643,9 @@ class ChatClaude(BaseChatModel):
                 self.model, seg.usage, purpose=ctx.get("purpose"), priority=self.priority,
                 latency_ms=row.get("latency_ms"), ttft_ms=row.get("ttft_ms"), ok=ok, error=error,
                 conversation_id=ctx.get("conversation_id"), served_model=seg.model,
+                # Never "anthropic" for another host's answer: that reads as
+                # Claude's credit being back (it told the owner so).
+                provider=host_of(self.model),
             )
         except Exception as exc:  # noqa: BLE001 — the ledger never breaks a call
             logger.debug("claude spend record failed: %s", exc)
@@ -1509,8 +1653,8 @@ class ChatClaude(BaseChatModel):
 
     async def _stream_once(self, kwargs: Dict[str, Any], deadline: float, ctx: Dict[str, Any],
                            offset: int, *, first: bool = False) -> AsyncIterator[Tuple[str, Any]]:
-        """One HTTP request → ("text"|"reasoning"|"tool_args", …) items, then
-        ("done", segment). The spend cap is asked first (a refusal raises
+        """One HTTP request → ("text"|"reasoning"|"tool_args"|"server_tool", …)
+        items, then ("done", segment). The spend cap is asked first (a refusal raises
         before anything is sent or recorded); after that it writes exactly
         one ``llm_calls`` row, whatever happens."""
         await self._admit(ctx, first)
@@ -1570,8 +1714,7 @@ class ChatClaude(BaseChatModel):
             if seg.model:
                 row["model"] = seg.model  # the model that served it (a fallback may have)
             # Priced on this request's own usage, failures included (whatever
-            # usage arrived before the failure is billed) — into ``llm_calls``
-            # only, never ``codex_calls``.
+            # usage arrived before the failure is billed) — into ``llm_calls``.
             seg.cost_usd = self._record(seg, ctx, row)
             row["cost_usd"] = seg.cost_usd
             try:
@@ -1639,6 +1782,11 @@ class ChatClaude(BaseChatModel):
                 return
             except LLMProviderError as exc:
                 first = False
+                if exc.code == "credit_exhausted" and not open_models.is_open_model(self.model):
+                    from services import llm_spend
+
+                    llm_spend.note_credit_exhausted()
+                    raise llm_spend.credit_exhausted_error() from exc
                 if (not moved_system and not committed and _is_mid_system_rejection(exc)
                         and any(m.get("role") == "system" for m in kwargs["messages"])):
                     moved_system = True
@@ -1659,7 +1807,7 @@ class ChatClaude(BaseChatModel):
         meta: Dict[str, Any] = {
             "model": result.model or self.model,
             "model_name": result.model or self.model,
-            "model_provider": PROVIDER,
+            "model_provider": host_of(self.model),
             "id": result.id,
             "request_id": result.request_id,
             "stop_reason": result.stop_reason,
@@ -1742,9 +1890,12 @@ class ChatClaude(BaseChatModel):
     async def _agenerate(self, messages: List[BaseMessage], stop: Optional[List[str]] = None,
                          run_manager: Optional[AsyncCallbackManagerForLLMRun] = None, **kwargs: Any) -> ChatResult:
         result: Optional[_TurnResult] = None
+        on_server_tool = ON_SERVER_TOOL.get()
         async for kind, payload in self._iter_turn(messages, streaming=False):
             if kind == "final":
                 result = payload
+            elif kind == "server_tool" and on_server_tool is not None:
+                on_server_tool(payload)
         assert result is not None
         return ChatResult(generations=[ChatGeneration(message=self._final_message(result))])
 

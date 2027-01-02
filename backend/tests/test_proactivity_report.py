@@ -1,6 +1,6 @@
 """``proactivity_report`` — one place to see whether noticing works.
 
-Why (proactivity-spec §2.9, 2026-10-11): a dead noticer looks exactly like
+Why: a dead noticer looks exactly like
 a quiet day. The report counts passes (and failed, deferred and
 parse-failed ones apart from an honest ``[]``), noticings and what the gate
 and the speaker did with them, and gives a verdict a health check can read:
@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from services import noticing_service
-from tests.area1_fakes import fake_module
+from tests.policy_fakes import fake_module
 
 pytestmark = pytest.mark.integration
 
@@ -76,7 +76,7 @@ async def _noticing(**kw):
 async def test_off_mode_with_a_recent_sweep_reads_off(clean_db, monkeypatch, no_pings, swept):
     monkeypatch.setenv("EDWARD_PROACTIVITY", "off")
     r = await noticing_service.proactivity_report(days=7)
-    assert r["mode"] == "off" and r["verdict"] == "off" and r["push_scope"] == "floor"
+    assert r["mode"] == "off" and r["verdict"] == "off"
     assert r["trust"].startswith("pings: (the ping runner is not installed)")
     assert "proactive:" in r["trust"]
     assert r["stalls"]["last_sweep_at"]
@@ -207,7 +207,7 @@ async def test_the_report_never_raises(monkeypatch, no_pings):
 async def test_the_last_care_check_comes_from_care_watch(clean_db, monkeypatch, no_pings, swept):
     """care_watch (1A) keeps ``last_check() -> {"at": <iso>, "result": …}``;
     the report read a ``last_check_at`` it never had, so the stall line
-    always said the late-dose check had never run (integration, 2026-10-11)."""
+    always said the late-dose check had never run."""
     from services import care_watch
 
     at = (_clock() - timedelta(minutes=4)).replace(microsecond=0)

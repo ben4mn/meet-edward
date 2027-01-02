@@ -1,9 +1,7 @@
 "use client";
 
-// The owner's menu, top right of the desktop header: appearance (Light /
-// Dark / System), Edward's screen, sign out (behind a confirm). The button
-// shows the owner's initial (EDWARD_OWNER_NAME via lib/owner.ts), or a
-// person glyph when no name is configured. A menu button with
+// The owner's menu, at the head of the desktop column: appearance (Light / Dark /
+// System), Edward's screen, sign out (behind a confirm). A menu button with
 // a small popover: ↑↓ move, Home/End, Esc closes and returns focus, a click
 // outside closes.
 
@@ -26,7 +24,7 @@ const MODES: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 const ITEM =
   "flex h-9 w-full items-center gap-2.5 rounded-sm px-2.5 text-left text-footnote font-medium text-text-primary outline-none " +
   "transition-colors duration-fast hover:bg-surface-3 focus-visible:bg-surface-3 " +
-  // A keyboard ring, not only a tint (review 2026-09-26: weak-focus-indicators).
+  // A keyboard ring, not only a tint.
   "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-terminal/60";
 
 export function AvatarMenu() {

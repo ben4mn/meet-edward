@@ -1,7 +1,4 @@
-"""A wake's push opens its journal entry — through ``mind_service.wake``
-(2026-09-25; the wiring in mind_service: ``begin_entry`` before the turn,
-``record_entry(conversation_id=…)``, ``finish_entry`` after the journal
-step, and the mind log finding pushes by their entry)."""
+"""A wake's push opens its journal entry — through ``mind_service.wake``."""
 
 from __future__ import annotations
 
@@ -26,7 +23,7 @@ def _pack():
     from services.mind_service import MindPack
 
     return MindPack(now=NOW, reason="mention", last_wake_at=None, attention={"owner_present": False},
-                    messages=[], calendar=[], board="", notes="", pushes="", verdicts=[], thoughts=[], actions=[],
+                    messages=[], calendar=[], board="", notes="", pushes="", thoughts=[], actions=[],
                     surfaces={}, escalations=[{"id": "ev-1", "sender": "Parker", "chat": "Family",
                                                "text": "@edward is Ellis free at 3?", "at": NOW.isoformat()}],
                     state_document=None, extra=None)
@@ -59,7 +56,7 @@ def _wire(monkeypatch, script):
 
     monkeypatch.setattr("services.push_service.is_configured", lambda: True)
     monkeypatch.setattr("services.push_service.send_push_notification", send)
-    # A wake's push goes through reach_service (2026-10-11): daytime, so
+    # A wake's push goes through reach_service: daytime, so
     # quiet hours never turn it into a note whenever the suite runs.
     from services import reach_service
 
@@ -135,6 +132,6 @@ async def test_the_link_resolves_when_the_journal_times_out(clean_db, monkeypatc
 async def test_the_pulse_links_as_before(clean_db, monkeypatch):
     ms, sent = _wire(monkeypatch, _script())
     out = await ms.wake("surfaces", message="[PULSE] tick", conversation_id="edward-surfaces",
-                        tools=["send_push_notification"], turn_source="pulse", skip_extraction=True, record=False)
+                        turn_source="pulse", skip_extraction=True, record=False)
     assert out["ok"] is True and not out.get("thought_id")
     assert sent[0]["url"] == "/chat?c=edward-surfaces" and sent[0]["conversation_id"] == "edward-surfaces"

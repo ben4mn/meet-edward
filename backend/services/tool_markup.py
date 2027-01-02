@@ -1,4 +1,4 @@
-"""A tool call written as text never reaches a chat (2026-10-11).
+"""A tool call written as text never reaches a chat.
 
 The model benchmark (docs/architecture/testing.md#the-model-benchmark)
 found that with no tool definitions in the request, 44 of 47 ping replies

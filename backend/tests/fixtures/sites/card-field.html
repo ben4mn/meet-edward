@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Secure field</title>
+<style>body { margin: 0 } input { border: 0; padding: 0; height: 19px; width: 100%; box-sizing: border-box; font-size: 14px }
+.decoy { position: absolute; opacity: 0; height: 1px; width: 1px }</style></head>
+<body>
+<input class="decoy" autocomplete="cc-number" aria-hidden="true" tabindex="-1">
+<input id="it">
+<script>
+  // One field of a payment provider's, in a frame of its own: it keeps what
+  // real keys typed, and shows the last four alone once the card is in.
+  const what = new URLSearchParams(location.search).get("field"), it = document.getElementById("it");
+  const SPEC = { number: ["cc-number", "1234 1234 1234 1234", 16, "4242424242424242"], expiry: ["cc-exp", "MM / YY", 4, "0429"],
+    code: ["cc-csc", "CVC", 3, "123"], postal: ["billing postal-code", "ZIP", 5, "60601"] }[what];
+  it.name = { number: "cardnumber", expiry: "exp-date", code: "cvc", postal: "postal" }[what];
+  it.autocomplete = SPEC[0]; it.placeholder = SPEC[1];
+  let keys = "";
+  const show = () => { it.value = what === "number" ? keys.replace(/(\d{4})(?=\d)/g, "$1 ") : what === "expiry" && keys.length > 1 ? keys.slice(0, 2) + " / " + keys.slice(2) : keys;
+    parent.postMessage({ field: what, ok: keys === SPEC[3] }, "*"); };
+  it.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" || !e.isTrusted) return;
+    e.preventDefault();
+    if (getSelection().toString() || it.selectionStart !== it.selectionEnd) keys = "";
+    if (e.key === "Backspace") keys = keys.slice(0, -1); else if (/^\d$/.test(e.key)) keys = (keys + e.key).slice(0, SPEC[2]);
+    show();
+  });
+  it.addEventListener("blur", () => { if (what === "number" && keys.length === 16) it.value = "•••• " + keys.slice(-4); });
+  it.addEventListener("input", (e) => { e.stopImmediatePropagation(); show(); });
+</script>
+</body>
+</html>

@@ -1,20 +1,8 @@
-"""Where the Claude spend shows (2026-10-10).
-
-* ``GET /api/health/spend`` gains a ``claude`` block: today's spend by
-  purpose and model, the cap and the background share, what is left today,
-  the credits remaining and the days they last, and a per-day series.
-* ``GET /api/health/report`` gains ``spend.claude`` — the same headline
-  numbers, and a warning once today's spend passes 80 % of the cap.
-* ``GET /api/settings/codex-usage`` keeps its Codex payload and gains
-  ``provider`` and the ``claude`` block; under the anthropic provider it
-  fetches no Codex meter (the surplus queue's block went with it, 2026-10-11).
-* A chat turn the cap refuses says the cap's own sentence — no model call
-  to explain it (that call would be refused too).
-"""
+"""Where the Claude spend shows."""
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -26,9 +14,7 @@ CHI = ZoneInfo("America/Chicago")
 
 @pytest.fixture(autouse=True)
 def _ten_dollar_cap(monkeypatch):
-    """These cases read the thresholds of a $10 cap (a $6 background stop,
-    $13 with the reserve). The default became $5 on Ellis's answer
-    (2026-10-11); ``test_llm_spend`` pins that."""
+    """A $10 cap reads as a $6 background stop and a $13 hard stop."""
     monkeypatch.setenv("EDWARD_DAILY_SPEND_CAP_USD", "10")
 
 
@@ -55,6 +41,12 @@ def _group(purpose, model, cost, calls=1, errors=0, **tokens):
     return g
 
 
+def _credits(*, spent, before, burn):
+    """$100 prepaid on Oct 11; the burn is over three days."""
+    return ls.credit_view(source="prepaid", start_usd=100.0, since=date(2026, 10, 11), spent=spent,
+                          spent_before_today=before, today=date(2026, 10, 12), burn_spent=burn, burn_span_days=3.0)
+
+
 # --------------------------------------------------------------- pure --
 
 @pytest.mark.unit
@@ -65,15 +57,13 @@ def test_the_block_says_where_today_stands():
         _group("memory_service.extract", "claude-haiku-5-5", 0.25, calls=10),
         _group("turn:chat", "claude-haiku-5-5", 0.25, calls=1, input_tokens=50),
     ]
-    credits = ls.credits_view(start_usd=100.0, start_date=date(2026, 10, 11), spent=20.0, burn_spent=12.0,
-                              burn_span_days=3.0)
-    block = ls.compose_claude_block(spent=4.0, limits=ls.SpendLimits(cap=10.0), day=date(2026, 10, 12),
-                                    tz_name="America/Chicago", groups=groups, credits=credits, active=True)
+    credits = _credits(spent=20.0, before=16.0, burn=12.0)
+    block = ls.compose_claude_block(spent=4.0, limits=ls.SpendLimits(cap=10.0, balance=84.0), day=date(2026, 10, 12),
+                                    tz_name="America/Chicago", groups=groups, credits=credits)
     assert block["provider"] == "anthropic" and block["active"] is True
     assert block["day"] == "2026-10-12" and block["timezone"] == "America/Chicago"
-    assert block["spent_today_usd"] == 4.0 and block["cap_usd"] == 10.0
-    assert block["background_share"] == 0.6 and block["background_stop_usd"] == pytest.approx(6.0)
-    assert block["interactive_reserve_usd"] == 3.0 and block["hard_stop_usd"] == 13.0
+    assert block["spent_today_usd"] == 4.0 and block["credit_left_usd"] == 80.0
+    assert (block["cap_usd"], block["background_stop_usd"], block["hard_stop_usd"]) == (10.0, 6.0, 13.0)
     assert block["remaining_today_usd"] == 6.0 and block["percent_of_cap"] == 40.0
     assert block["state"] == "ok" and block["background_allowed"] is True
     assert block["calls_today"] == 16 and block["errors_today"] == 1
@@ -87,33 +77,43 @@ def test_the_block_says_where_today_stands():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("spent,state", [(5.99, "ok"), (6.0, "background_paused"), (10.0, "own_work_paused"),
-                                         (13.0, "stopped")])
-def test_the_blocks_state_follows_the_thresholds(spent, state):
-    block = ls.compose_claude_block(spent=spent, limits=ls.SpendLimits(cap=10.0), day=date(2026, 10, 12), tz_name="UTC",
-                                    groups=[], credits=None, active=True)
-    assert block["state"] == state
-    assert block["remaining_today_usd"] == max(0.0, round(10.0 - spent, 4))
+@pytest.mark.parametrize("spent,state,own,people", [
+    (5.99, "ok", True, True), (6.0, "background_paused", True, True), (10.0, "own_work_paused", False, True),
+    (13.0, "stopped", False, False)])
+def test_the_blocks_state_says_who_the_cap_stops(spent, state, own, people):
+    limits = ls.SpendLimits(cap=10.0)
+    block = ls.compose_claude_block(spent=spent, limits=limits, day=date(2026, 10, 12), tz_name="UTC",
+                                    groups=[], credits=None)
+    assert (block["state"], block["own_work_allowed"], block["interactive_allowed"]) == (state, own, people)
+    assert block["percent_of_cap"] == pytest.approx(spent * 10, abs=0.1)
 
 
 @pytest.mark.unit
-def test_the_health_headline_warns_past_eighty_percent_of_the_cap():
-    def head(spent):
-        block = ls.compose_claude_block(spent=spent, limits=ls.SpendLimits(cap=10.0), day=date(2026, 10, 12), tz_name="UTC",
+def test_without_a_cap_only_the_credit_changes_the_state():
+    def state(**kw):
+        return ls.compose_claude_block(spent=500.0, limits=ls.SpendLimits(cap=None, **kw), day=date(2026, 10, 12),
+                                       tz_name="UTC", groups=[], credits=None)
+
+    assert state()["state"] == "ok" and state()["percent_of_cap"] is None
+    out = state(credit_out=True)
+    assert out["state"] == "credit_out" and not out["interactive_allowed"]
+
+
+@pytest.mark.unit
+def test_the_health_headline_warns_near_the_cap_and_when_the_credit_is_out():
+    def head(spent, credit_out=False):
+        block = ls.compose_claude_block(spent=spent, limits=ls.SpendLimits(cap=10.0, credit_out=credit_out),
+                                        day=date(2026, 10, 12), tz_name="UTC",
                                         groups=[_group("turn:chat", "claude-opus-5-5", spent)],
-                                        credits=ls.credits_view(start_usd=100.0, start_date=date(2026, 10, 11),
-                                                                spent=30.0, burn_spent=9.0, burn_span_days=3.0),
-                                        active=True)
+                                        credits=_credits(spent=30.0, before=22.0, burn=9.0))
         return ls.headline(block)
 
-    calm = head(8.0)
-    assert calm["warning"] is None
-    assert calm["spent_today_usd"] == 8.0 and calm["cap_usd"] == 10.0 and calm["background_share"] == 0.6
-    assert calm["remaining_today_usd"] == 2.0
+    calm = head(4.0)
+    assert calm["warning"] is None and calm["spent_today_usd"] == 4.0 and calm["cap_usd"] == 10.0
     assert calm["credits_remaining_usd"] == 70.0 and calm["credits_days_left"] == pytest.approx(70.0 / 3.0)
     assert calm["top_purposes"][0]["purpose"] == "turn:chat"
-    hot = head(8.01)
-    assert hot["warning"] and "$8.01" in hot["warning"] and "$10.00" in hot["warning"]
+    assert "85%" in head(8.5)["warning"]
+    assert "credit is out" in head(1.0, credit_out=True)["warning"]
 
 
 # -------------------------------------------------------- the reports --
@@ -150,8 +150,8 @@ async def _seed():
 
 @pytest.mark.integration
 async def test_the_block_reads_todays_rows_and_the_credits(clean_db, chicago, at_one_pm, monkeypatch):
-    monkeypatch.setenv("EDWARD_CREDITS_START_DATE", "2026-10-11")
-    monkeypatch.setenv("EDWARD_CREDITS_START_USD", "100")
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_DAY", "11")
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_USD", "1000")
     await _seed()
     block = await ls.claude_block(days=3)
     assert block["day"] == "2026-10-12"
@@ -161,7 +161,8 @@ async def test_the_block_reads_todays_rows_and_the_credits(clean_db, chicago, at
     assert block["by_model"]["claude-haiku-5-5"]["errors"] == 1
     assert block["errors_today"] == 1 and block["calls_today"] == 3
     assert block["credits"]["spent_usd"] == pytest.approx(10.5)
-    assert block["credits"]["remaining_usd"] == pytest.approx(89.5)
+    assert block["credits"]["remaining_usd"] == pytest.approx(989.5)
+    assert block["credits"]["renews_on"] == "2026-11-11"
     assert block["by_day"] == [
         {"day": "2026-10-10", "calls": 1, "cost_usd": 50.0},
         {"day": "2026-10-11", "calls": 1, "cost_usd": 2.0},
@@ -178,19 +179,19 @@ async def test_the_spend_report_carries_the_claude_block(clean_db, chicago, at_o
     assert "claude" in out
     assert out["claude"]["spent_today_usd"] == pytest.approx(8.5)
     assert out["claude"]["by_day"]                 # a series as long as the report's window
-    assert "totals" in out and "by" in out         # the Codex report is unchanged
+    assert "bought" in out
 
 
 @pytest.mark.integration
-async def test_the_health_report_carries_the_claude_headline(clean_db, chicago, at_one_pm):
+async def test_the_health_report_carries_the_claude_headline(clean_db, chicago, at_one_pm, monkeypatch):
     from services.health_report_service import build_report
 
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_USD", "100000")
     await _seed()
     out = await build_report(7)
     claude = out["spend"]["claude"]
     assert claude["spent_today_usd"] == pytest.approx(8.5)
-    assert claude["cap_usd"] == 10.0 and claude["remaining_today_usd"] == pytest.approx(1.5)
-    assert claude["warning"] and "85%" in claude["warning"]
+    assert "85%" in claude["warning"] and claude["state"] == "background_paused"
     assert "turns" in out and "storage" in out
     assert "llm_calls" in out["storage"]
 
@@ -203,71 +204,21 @@ async def test_a_report_section_that_fails_never_sinks_the_report(monkeypatch):
     monkeypatch.setattr(ls, "_db_groups", _boom)
     monkeypatch.setattr(ls, "_db_spent_between", _boom)
     block = await ls.claude_block()
-    assert "error" in block and block["cap_usd"] == 10.0
+    assert "error" in block and block["credit_out"] is False
 
 
 # --------------------------------------------------------- the card --
 
-@pytest.fixture
-def gate(monkeypatch):
-    from services.llm_rate_gate import LLMRateGate
-
-    g = LLMRateGate()
-    monkeypatch.setattr("services.llm_rate_gate._gate", g)
-    return g
-
-
-@pytest.fixture
-def fake_block(monkeypatch):
-    calls = []
-
+async def test_the_fuel_card_reads_the_spend(monkeypatch):
     async def _block(days=None):
-        calls.append(days)
-        return {"provider": ls.provider(), "active": ls.is_anthropic(), "spent_today_usd": 1.25, "cap_usd": 10.0,
-                "credits": {"remaining_usd": 88.0, "days_left": 21.0, "note": ls.CREDITS_NOTE}}
+        return {"provider": "anthropic", "active": True, "spent_today_usd": 1.25, "background_allowed": True,
+                "credits": {"remaining_usd": 88.0}}
 
     monkeypatch.setattr(ls, "claude_block", _block)
-    return calls
-
-
-async def test_the_card_under_anthropic_reads_the_spend_and_no_codex_meter(gate, fake_block, monkeypatch):
-    from services import codex_usage_service as cus
-
-    monkeypatch.setenv("EDWARD_LLM_PROVIDER", "anthropic")
-
-    async def _no_meter():
-        raise AssertionError("no Codex meter is fetched under pay-per-token")
-
-    monkeypatch.setattr(cus, "refresh_gate_meter", _no_meter)
-    out = await cus.get_usage_status(with_surplus=True)
-    assert out["provider"] == "anthropic"
+    out = await ls.fuel_status()
+    assert out["provider"] == "anthropic" and out["status"] == "available"
     assert out["claude"]["spent_today_usd"] == 1.25 and out["claude"]["credits"]["remaining_usd"] == 88.0
-    assert out["meter"]["windows"] == {}
-    assert "surplus" not in out, "the surplus queue is retired (2026-10-11)"
-    assert out["status"] == "available"
-
-
-async def test_the_card_under_codex_keeps_the_meter_and_gains_the_block(gate, fake_block, monkeypatch):
-    from services import codex_usage_service as cus
-
-    gate.note_usage_headers({"x-codex-plan-type": "pro", "x-codex-primary-used-percent": "22",
-                             "x-codex-primary-window-minutes": "10080",
-                             "x-codex-primary-reset-after-seconds": "300000"})
-
-    out = await cus.get_usage_status(with_surplus=True)
-    assert out["provider"] == "codex"
-    assert out["meter"]["windows"]["primary"]["used_percent"] == 22
-    assert "surplus" not in out and "spend_top" not in out
-    assert out["claude"]["active"] is False
-
-
-async def test_the_bare_meter_status_reads_no_ledger(gate, fake_block):
-    from services import codex_usage_service as cus
-
-    gate.note_usage_headers({"x-codex-primary-used-percent": "22", "x-codex-primary-window-minutes": "10080",
-                             "x-codex-primary-reset-after-seconds": "300000"})
-    out = await cus.get_usage_status()
-    assert "claude" not in out and fake_block == []
+    assert out["meter"] == {"windows": {}, "age_seconds": None, "limit_reached": False}
 
 
 # ----------------------------------------------------------- the chat --
@@ -280,7 +231,7 @@ async def test_a_turn_the_cap_refuses_says_the_caps_own_sentence(monkeypatch):
         raise AssertionError("no model call to explain a spent cap")
 
     monkeypatch.setattr(services.llm_utils, "build_background_llm", _no_llm)
-    why = ls.spend_decision("interactive", 13.4, ls.SpendLimits())
+    why = ls.spend_decision("interactive", 13.4, ls.SpendLimits(cap=10.0))
 
     async def _refused(*args, **kwargs):
         raise ls.LLMSpendCapReached(why.reason, why)
@@ -289,7 +240,7 @@ async def test_a_turn_the_cap_refuses_says_the_caps_own_sentence(monkeypatch):
     monkeypatch.setattr(chat_router, "stream_with_memory_events", _refused)
     events = [e async for e in chat_router._wrap_chat_stream(
         message="hi", conversation_id="conv-1", system_prompt="", model="m", temperature=0.7, graph=None,
-        attachments=None, provider="anthropic")]
+        attachments=None)]
     contents = [e["content"] for e in events if isinstance(e, dict) and e.get("type") == "content"]
     assert contents == [why.reason]
     assert any(isinstance(e, dict) and e.get("type") == "done" for e in events)

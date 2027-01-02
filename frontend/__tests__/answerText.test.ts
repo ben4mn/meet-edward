@@ -1,4 +1,4 @@
-// R/G for how an answer's links and read-aloud text behave (2026-09-26).
+// For how an answer's links and read-aloud text behave.
 //
 // A link to somewhere in the app (/chat?c=…, /today, or the app's own origin)
 // stays in the app — no new tab, no ↗. A link off the app opens in a new tab

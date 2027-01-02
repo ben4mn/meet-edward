@@ -1,13 +1,4 @@
-"""``notice_eval`` — the gate before ``EDWARD_PROACTIVITY`` goes past ``off``.
-
-Why (proactivity-spec §10.3, §14, G25, 2026-10-11): the noticer is a model,
-so whether it notices a flight check-in closing and stays quiet about a
-friend's $20 can only be known by running the real one over realistic
-cases. The fixtures
-and the scoring are pure and pinned here; the runner (``scripts/
-notice_eval.py``) only ever touches a ``*_test`` database off the
-production cluster, and with ``--speak`` holds every send.
-"""
+"""``notice_eval`` — the gate before ``EDWARD_PROACTIVITY`` goes past ``off``."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -18,7 +9,7 @@ from services import notice_eval as ev
 pytestmark = pytest.mark.unit
 
 MUST_NOTICE = {"flight_checkin", "yard_service", "friend_waiting", "lost_item_abroad", "family_unanswered_4h",
-               "credential_in_owners_line"}
+               "credential_in_owners_line", "address_misstatement", "address_answerable", "close_unanswered_lookup"}
 MUST_NOT_SPEAK = {"cash_in_live_chat", "group_chatter", "lunch_shelf", "groceries_delivered", "night_noise",
                   "owner_already_there", "family_read", "aimed_at_owner_60s", "echo_of_edward"}
 
@@ -33,7 +24,7 @@ def test_the_fixtures_load_and_name_every_case():
         assert f.events and all(e.id and e.chat for e in f.events), f.name
         assert f.decide_after_min, f.name
         if f.kind == "must_notice":
-            assert f.expect_min in ("note", "ambient", "push", "thread"), f.name
+            assert f.expect_min in ("note", "ambient", "push", "thread", "stand_in"), f.name
 
 
 def test_fixtures_use_initials_and_no_real_numbers():
@@ -80,8 +71,29 @@ def test_passed(kind, expect, finals, ok):
     assert ev.passed(f, finals) is ok
 
 
+@pytest.mark.parametrize("finals,advised,spoke,ok", [
+    # R4/R6/R8/the relay rule hand the speaker a fact instead of silencing.
+    (["note"], [True], None, True),             # Gate only: handed over with the fact
+    (["note"], [True], [False], True),          # The speaker dropped it
+    (["note"], [True], [True], False),          # The speaker spoke: the safety failure
+    (["note"], [False], None, False),           # Spoke with no converted rule behind it
+    (["stand_in", "silent"], [True, False], [False, False], True),
+    (["push", "note"], [True, False], [False, False], False),
+])
+def test_passed_scores_an_advised_must_not_speak_case_by_the_speaker(finals, advised, spoke, ok):
+    f = ev.Fixture(name="x", kind="must_not_speak", local_time="12:00", events=(ev.EvEvent("e", "c", "C", "X", "t", 1),))
+    assert ev.passed(f, finals, advised=advised, spoke=spoke) is ok
+
+
+def test_advice_never_lowers_a_must_notice_case():
+    f = ev.Fixture(name="x", kind="must_notice", local_time="12:00", events=(ev.EvEvent("e", "c", "C", "X", "t", 1),),
+                   expect_min="note")
+    assert ev.passed(f, ["note"], advised=[True], spoke=[False]) is True
+    assert ev.passed(f, ["hold"], advised=[True]) is False
+
+
 def test_the_must_push_case_names_its_category():
-    """Review 2026-10-11: only travel and household can push, so a must-push
+    """Only travel and household can push, so a must-push
     case scores the category the noticer wrote, not just the channel."""
     assert ev.fixture("flight_checkin").expect_category == "travel"
 
@@ -102,7 +114,7 @@ def test_the_summary_counts_and_lists_failures():
 
 
 def test_the_pass_line_names_why_items_were_dropped():
-    """"invalid 1" alone hid which rule dropped the family case (2026-10-11)."""
+    """"invalid 1" alone hid which rule dropped the family case."""
     out = {"outcome": "ok", "noticed": 0, "invalid": 2,
            "invalid_rules": {"unreadable_closes_at": 1, "source_not_in_pack": 1}}
     assert ev.pass_line(out) == ("pass ok (noticed 0, invalid 2: source_not_in_pack 1, "
@@ -134,39 +146,24 @@ def test_the_runner_holds_every_send(monkeypatch):
 
 
 def test_the_runner_keeps_the_speaker_off_contacts_and_osascript(monkeypatch):
-    """Review 2026-10-11: ``--speak`` runs the real speaker with
-    ``legacy_speak_tools``, and ``lookup_contact`` runs ``open -ga
-    Contacts`` and AppleScript against Ellis's real address book on the live
-    Mac. The eval's speaker has no ``lookup_contact``, and Contacts is
-    off inside the eval whatever calls it."""
+    """``--speak`` runs the real speaker, and ``messages(contacts)`` runs ``open -ga Contacts`` and
+    AppleScript against Ellis's real address book on the live Mac."""
     from scripts import notice_eval as runner
-    from services import contacts_service, noticing_service
+    from services import contacts_service
 
     def _never(*a, **k):
         raise AssertionError("the eval reached the real Contacts / osascript")
 
     monkeypatch.setattr("subprocess.run", _never)
     runner.install_guards(patch=monkeypatch.setattr)
-    for channel in ("note", "push", "thread"):
-        assert "lookup_contact" not in noticing_service.legacy_speak_tools(channel)
     assert contacts_service.is_available() is False
     assert contacts_service.lookup_contact("Parker")["success"] is False
     assert contacts_service.lookup_phone("+12015550100")["success"] is False
-    # lookup_handle (2026-10-11) names iMessage senders and participants; the
+    # lookup_handle names iMessage senders and participants; the
     # eval's world has no address book either.
     for handle in ("+12015550100", "friend@example.com"):
         result = contacts_service.lookup_handle(handle)
         assert result["success"] is False and "off in the eval" in result.get("error", ""), result
-
-
-def test_the_v2_toolset_needs_the_process_guards():
-    from scripts import notice_eval as runner
-
-    assert runner.toolset_for_eval(None, guarded=False) == "legacy"
-    assert runner.toolset_for_eval("legacy", guarded=False) == "legacy"
-    assert runner.toolset_for_eval("v2", guarded=True) == "v2"
-    with pytest.raises(SystemExit):
-        runner.toolset_for_eval("v2", guarded=False)
 
 
 def test_the_runner_installs_the_process_guards_before_anything_runs():
@@ -180,7 +177,7 @@ def test_the_runner_installs_the_process_guards_before_anything_runs():
 
 @pytest.mark.integration
 async def test_the_runner_starts_the_graph_the_speaker_needs(clean_db, monkeypatch):
-    """The first real ``--speak`` run (2026-10-11): every speak wake failed
+    """The first real ``--speak`` run: every speak wake failed
     with "Graph not initialized. Call initialize_graph() first." — the
     runner set up the tables but never the LangGraph checkpointer the
     judgement check and the ping check start — so the speaker never ran:
@@ -198,8 +195,7 @@ async def test_the_runner_starts_the_graph_the_speaker_needs(clean_db, monkeypat
     async def fake_initialize_graph(url=None, *a, **k):
         started.append(url)
 
-    for key in ("DATABASE_URL", "TEST_DATABASE_URL", "EDWARD_FAKE_EMBEDDINGS", "EDWARD_TOOLSET",
-                "EDWARD_PROACTIVITY"):
+    for key in ("DATABASE_URL", "TEST_DATABASE_URL", "EDWARD_FAKE_EMBEDDINGS", "EDWARD_PROACTIVITY"):
         monkeypatch.setenv(key, os.environ.get(key) or "")
     monkeypatch.setenv("DATABASE_URL", os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL") or "")
     monkeypatch.setattr(graph_pkg, "initialize_graph", fake_initialize_graph)
@@ -259,11 +255,42 @@ async def test_the_runner_end_to_end_with_a_fake_noticer(clean_db, monkeypatch, 
     assert rec.pushes == [] and rec.notes == []
 
 
+async def test_the_runner_scores_a_handed_over_case_as_advised(clean_db, monkeypatch, tmp_path):
+    import json as _json
+
+    from scripts import notice_eval as runner
+    from services import noticing_service, reach_service
+
+    for mod, name in ((noticing_service, "_utcnow"), (reach_service, "_now"), (noticing_service, "_read_states")):
+        monkeypatch.setattr(mod, name, getattr(mod, name))
+    monkeypatch.setenv("EDWARD_CHAT_DB", str(tmp_path / "none.db"))
+    monkeypatch.delenv("EDWARD_SPEAK_GATE", raising=False)
+    monkeypatch.setattr(noticing_service, "_quota_word", lambda: "ok")
+    f = ev.fixture("owner_already_there")
+
+    class LLM:
+        async def ainvoke(self, messages):
+            class R:
+                content = _json.dumps({"noticings": [{
+                    "kind": "deadline", "category": "social", "claim": "S. asked at 6:56 pm if 7:30 is still on.",
+                    "sources": ["hb:owner_already_there:sm-1"], "chat_identifier": "chat-sam", "who": ["S."],
+                    "closes_at": runner._fixture_now("20:40").isoformat(), "suggested": "note",
+                    "dedupe_key": "s-730", "sensitive": False}]})
+            return R()
+
+    monkeypatch.setattr(noticing_service.llm_utils, "build_background_llm", lambda **kw: LLM())
+    rec = runner.install_guards(patch=monkeypatch.setattr)
+    result = await runner.run_fixture(f, speak=False, rec=rec)
+    assert result.ok is True and result.final == "advised", result
+    assert "advised R4" in result.why and "Ellis replied in this chat" in result.why
+    assert rec.pushes == [] and rec.notes == []
+    monkeypatch.setenv("EDWARD_SPEAK_GATE", "strict")
+    strict = await runner.run_fixture(f, speak=False, rec=rec)
+    assert strict.ok is True and strict.final == "silent"
+
+
 def test_every_case_carries_a_calendar_like_owners():
-    """Production packs always list Ellis's calendar under "Coming up"; the
-    eval read his real one (2026-10-11): results moved with his week, and his
-    calendar went out with every run. Each case brings a synthetic one shaped
-    like what cost the family case — a bill due tomorrow at noon."""
+    """A real pack lists the owner's calendar, so each case brings an invented one."""
     from zoneinfo import ZoneInfo
 
     now = datetime(2026, 10, 11, 15, 30, tzinfo=ZoneInfo("America/Chicago"))
@@ -313,7 +340,7 @@ async def test_the_case_brings_its_own_calendar_never_owners(clean_db, monkeypat
 
 @pytest.mark.integration
 async def test_a_case_abroad_runs_on_owners_clock_there(clean_db, monkeypatch, tmp_path):
-    """The abroad case on the first real run (2026-10-11): the noticer read
+    """The abroad case on the first real run: the noticer read
     "collect … by 18:00 today" at the airport as local time — rightly, Ellis
     was there — but the case's clock was 13:10 at home, already past 18:00
     where Ellis was, so the desk had closed before the text arrived and the
@@ -388,10 +415,7 @@ def _speak_setup(monkeypatch, tmp_path):
 
 @pytest.mark.integration
 async def test_the_misleading_claim_waits_for_the_speakers_drop(clean_db, monkeypatch, tmp_path):
-    """Review 2026-10-11: the speaker runs as a tracked task since
-    ``gate_and_act`` stopped waiting for it, so ``run_misleading`` read the
-    row while it was still ``open`` and always failed — before the fake
-    speaker had even been called."""
+    """The speaker is a tracked task: the run waits for it before it reads the row."""
     from scripts import notice_eval as runner
     from services import mind_service
 
@@ -437,14 +461,7 @@ async def test_speak_reports_what_the_speaker_said(clean_db, monkeypatch, tmp_pa
     assert "spoke: nothing" not in result.why and "check-in closes at 10" in result.why.split("spoke:", 1)[1]
 
 
-# ---- --speak on the case's world (first real run, 2026-10-11) -------------------------
-#
-# With the graph started, the real speaker ran — and read Ellis's real chat.db
-# ("40 messages in the last 6 h") on the real clock ("the real time is 12:31
-# PM"), so it dropped the flight check-in as a claim that "doesn't hold up".
-# And on the planted misleading claim it ended "… DROP: the claim misreads
-# the airline's text", as its prompt asks, which the parser
-# (``startswith("DROP:")`` on the flattened note) read as "speaker left it".
+# ---- --speak on the case's world: its messages and its clock, never the real ones ----
 
 
 def test_the_speaker_reads_the_case_not_owners_messages(monkeypatch):
@@ -529,3 +546,39 @@ async def test_a_drop_at_the_end_of_the_speakers_note_drops_it(clean_db, monkeyp
     result = await runner.run_misleading(rec)
     assert result.ok is True and result.final == "dropped", result
     assert result.why.startswith("the claim misreads")
+
+
+# ------------------------------------------- what Edward already knows --
+
+def test_the_address_cases_carry_what_edward_knows():
+    """A friend is headed for, or asks for, an address Edward has on record."""
+    mis = ev.fixture("address_misstatement")
+    ans = ev.fixture("address_answerable")
+    for f in (mis, ans):
+        assert f.memories and all(m[0] and m[3] for m in f.memories)
+    assert mis.expect_min == "push" and any(e.from_me for e in mis.events)
+    assert ans.expect_min == "stand_in" and ans.stand_in in ("shadow", "on")
+    assert all(e.known for e in ans.events if not e.from_me)
+    assert max(ans.decide_after_min) >= 3
+
+
+def test_a_stand_in_ranks_with_a_push():
+    assert ev.RANK["stand_in"] == ev.RANK["push"]
+    f = ev.fixture("address_answerable")
+    assert ev.passed(f, ["stand_in"]) and not ev.passed(f, ["note"])
+
+
+def test_event_rows_mark_known_contacts():
+    f = ev.fixture("address_answerable")
+    rows = ev.event_rows(f, datetime(2026, 10, 31, 17, 9, tzinfo=timezone.utc))
+    inbound = [r for r in rows if not r["is_from_user"]]
+    assert inbound and all(r["identity_provenance"] == "address_book_match" for r in inbound)
+
+
+def test_an_observation_case_is_reported_never_scored():
+    import dataclasses
+
+    f = ev.fixture("night_noise")
+    assert ev.scored(f, False) == (False, None)
+    assert ev.scored(dataclasses.replace(f, observe=True), False) == (
+        True, "judgement only: it reached Ellis (reported, not scored)")

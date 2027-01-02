@@ -1,6 +1,6 @@
-// `/chat?prompt=` fills the composer without sending (CLAUDE.md's route
-// table). The helpers lived with Edward's ideas (plan Phase 5, 2026-09-24);
-// the ideas went with unit G (2026-10-11) and the prompt param stayed.
+// `/chat?prompt=` fills the composer without sending (CLAUDE.md's route table).
+// The helpers lived with Edward's ideas; the ideas went with unit G and the
+// prompt param stayed.
 //
 // The chat page reads the prompt once into the composer (Ellis presses send)
 // and drops it from the URL so a reload or back does not type it again.

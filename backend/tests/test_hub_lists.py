@@ -83,7 +83,7 @@ def test_grouping_splits_by_list_name():
     grouped = svc.group_by_list([shopping, household], now=NOW)
 
     assert set(grouped) == set(svc.DEFAULT_LISTS)
-    assert [i["text"] for i in grouped["Shopping"]] == ["eggs"]
+    assert [i["text"] for i in grouped["Groceries"]] == ["eggs"]
     assert [i["text"] for i in grouped["Household"]] == ["change filter"]
 
 

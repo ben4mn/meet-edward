@@ -1,6 +1,6 @@
 // All-day events on Edward's screen — pure (__tests__/calendarDay.test.tsx).
 //
-// An all-day event ("Rowan's sister in town") is part of the day, not an
+// An all-day event ("Friends in town") is part of the day, not an
 // appointment: it reads "all day" and never takes NEXT UP from the real next
 // meeting. The backend's calendar normaliser does not pass apple-mcp's
 // isAllDay through yet, so an event is also all-day by its shape: it starts

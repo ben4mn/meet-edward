@@ -1,4 +1,4 @@
-// R/G red for the shared primitives every panel composes from.
+// For the shared primitives every panel composes from.
 //
 // Twenty settings panels each hand-roll their own rows, chips and empty
 // states. The primitives are deliberately tiny; what matters is that a
@@ -99,10 +99,10 @@ describe("Segment (2026-09-26 review)", () => {
       <Segment
         value={v}
         onChange={setV}
-        label="Right call?"
+        label="Any good?"
         options={[
-          { value: "a", label: <>Yes<span className="sr-only">, right call</span></> },
-          { value: "b", label: <>No<span className="sr-only">, wrong call</span></> },
+          { value: "a", label: <>Yes<span className="sr-only">, it was</span></> },
+          { value: "b", label: <>No<span className="sr-only">, it wasn&apos;t</span></> },
           { value: "c", label: "Skip" },
         ]}
       />
@@ -600,7 +600,7 @@ describe("Toast", () => {
 describe("PanelShell", () => {
   it("breadcrumbs back to the panel's room with a title1 heading", () => {
     render(
-      <PanelShell slug="memories" title="Memories" description="What he remembers" actions={<Button>New</Button>}>
+      <PanelShell slug="memories" title="Memories" description="What I remember" actions={<Button>New</Button>}>
         <p>body</p>
       </PanelShell>,
     );
@@ -608,7 +608,7 @@ describe("PanelShell", () => {
     assert.equal(back.getAttribute("href"), "/settings/room/memory");
     const h1 = screen.getByRole("heading", { level: 1, name: "Memories" });
     assert.match(h1.className, /text-title1/);
-    assert.ok(screen.getByText("What he remembers"));
+    assert.ok(screen.getByText("What I remember"));
     assert.ok(screen.getByRole("button", { name: "New" }));
     assert.ok(screen.getByText("body"));
   });

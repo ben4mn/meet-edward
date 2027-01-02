@@ -65,7 +65,7 @@ const QUIET = {
   next_wake_at: null,
   approvals_waiting: 0,
   unread_thoughts: 0,
-  quota: { used_percent: 30, exhausted: false, resets_at: null },
+  quota: { exhausted: false, resets_at: null },
   hands: { connected: true, down_for_s: null },
 };
 
@@ -215,10 +215,10 @@ describe("polling mind/now", () => {
   });
 
   it("two failed polls in a row read as offline; the next answer brings him back", async () => {
-    // Wide margins (2026-09-26): with retryMs 80 the "still 2 calls" check
-    // sat 10 ms before the backoff retry and failed about one run in three
-    // under node --test's parallel workers. Now every check is ≥ 100 ms from
-    // the timer it races: retry at ~250 ms, backoff try at ~750 ms.
+    // Wide margins: with retryMs 80 the "still 2 calls" check sat 10 ms before
+    // the backoff retry and failed about one run in three under node --test's
+    // parallel workers. Now every check is ≥ 100 ms from the timer it races:
+    // retry at ~250 ms, backoff try at ~750 ms.
     mindReply = () => new Response("bad gateway", { status: 502 });
     await mountBare({ pollMs: 60_000, retryMs: 250 });
     assert.equal(mindCalls, 1);
@@ -301,12 +301,12 @@ describe("before the first answer (2026-09-26)", () => {
   });
 
   it("keeps each answer for the next cold open", async () => {
-    mindReply = () => json({ ...QUIET, unread_thoughts: 4 });
+    mindReply = () => json({ ...QUIET, needs_waiting: 4 });
     await mountBare();
     const raw = window.localStorage.getItem(MIND_NOW_CACHE_KEY);
     assert.ok(raw, "cached");
-    assert.equal(JSON.parse(raw!).data.unread_thoughts, 4);
-    assert.equal(presence.status, "Wants you · 4 new thoughts");
+    assert.equal(JSON.parse(raw!).data.needs_waiting, 4);
+    assert.equal(presence.status, "Wants you · 4 things");
   });
 
   it("an older backend (404) drops a cached answer rather than keep claiming it", async () => {
@@ -373,5 +373,25 @@ describe("outside a provider", () => {
     assert.equal(presence.beat, null);
     assert.equal(presence.mindNow, null);
     assert.equal(mindCalls, 0);
+  });
+});
+
+describe("Ellis answers a question of his (2026-12-21)", () => {
+  it("his pick taken is one shimmy, another answer a nod, a second tap nothing — never a loop", async () => {
+    const { ANSWERED_EVENT } = await import("../lib/questions.ts");
+    const answered = async (beat: "shimmy" | "nod" | null) => {
+      clockNow += 5000; // past the 2 s gap between beats
+      await act(async () => {
+        window.dispatchEvent(new window.CustomEvent(ANSWERED_EVENT, { detail: { thread: "t", words: "Go", newThread: false, beat } }));
+        await tick(25);
+      });
+    };
+    await mountBare();
+    await answered("shimmy");
+    await answered(null);
+    assert.deepEqual(beats, ["shimmy"]);
+    await answered("nod");
+    await flush(60);
+    assert.deepEqual(beats, ["shimmy", "nod"], "nothing repeats on its own");
   });
 });

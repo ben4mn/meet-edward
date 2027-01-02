@@ -1,4 +1,4 @@
-"""How often Edward answers pings in one chat (AREA 3, 2026-10-11).
+"""How often Edward answers pings in one chat.
 
 Two limits, both decided at claim time by the runner and nothing else:
 
@@ -7,7 +7,7 @@ Two limits, both decided at claim time by the runner and nothing else:
   in five minutes. The owner's lines already pass the structural echo checks
   (ROWID, the in-flight claim, the ledger hash, the signature) and the
   unconfirmed-send breaker, so four quick lines from them are a
-  conversation, not a loop (review 2026-10-11: "remind me at 9", "actually
+  conversation, not a loop ("remind me at 9", "actually
   8:30", "and add milk", "thanks" was stopped); the higher count is the
   backstop if every one of those checks failed. Each party counts only its
   own pings. The owner is told.

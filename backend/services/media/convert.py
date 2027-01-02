@@ -24,6 +24,10 @@ from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
 MAX_EDGE = 1600
+# A picture of a screen, or a file he opens by its path, is read for where
+# things are: whole up to the longest edge the models take, or a
+# click aimed from a shrunken picture lands short.
+FULL_EDGE = 2576
 JPEG_QUALITY = 82
 SIPS_TIMEOUT_S = 30
 QLMANAGE_TIMEOUT_S = 15
@@ -107,6 +111,16 @@ def sips_jpeg_argv(src: str, dst: str, *, width: Optional[int], height: Optional
     if width is None or height is None or max(width, height) > max_edge:
         argv += ["-Z", str(max_edge)]
     return argv + [str(src), "--out", str(dst)]
+
+
+def shrunk_note(width: Optional[int], height: Optional[int], max_edge: int) -> str:
+    """What a picture drawn smaller than it is says, so a point read off it
+    can be put back on the original; "" when it is shown whole. Pure."""
+    if not width or not height or max(width, height) <= max_edge:
+        return ""
+    k = max(width, height) / max_edge
+    return (f"shown at {round(width / k)}x{round(height / k)}, really {width}x{height}: "
+            f"multiply a point you read off it by {k:.3f}")
 
 
 def image_size(src: Path | str) -> Tuple[Optional[int], Optional[int]]:

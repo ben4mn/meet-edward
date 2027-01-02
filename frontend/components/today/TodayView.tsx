@@ -1,14 +1,13 @@
 "use client";
 
-// Today — the PWA's front door (UX pass 2026-09-26): a briefing that shows
-// Edward has been working for the owner. His presence and greeting first,
-// then what needs the owner, what he did and the owner's threads.
+// Today — the PWA's front door, the calm home: Edward and one line, one card at
+// a time, then the flow of records, and "Message Edward" always at the bottom.
 // Paints at once from the last feed, revalidates quietly, and never spins.
 //
-// Desktop (lg): two panes — hero and For you on the left; What I did and
-// conversations on the right, sticky. (Goals and ideas left Today with
-// unit G of the proactivity rebuild, 2026-10-11.) j / k move between
-// cards, e runs the primary action, x dismisses.
+// Desktop (lg): the flow is the shell's column (DesktopSide), so the page is
+// Edward, his line and the card, centred. "Working on", "What I did" and the
+// conversations left Today for the flow. j / k move between cards, e runs the
+// primary action, x dismisses.
 //
 // Review 2026-09-26: one action per card (a double tap, or a tap on a card
 // already leaving, does nothing); a resolved card stays gone until a feed
@@ -17,6 +16,7 @@
 // first; a held send is "Sent" only when the server says it was delivered.
 
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { LazyMotion, m } from "framer-motion";
 import { MOTION_FEATURES } from "@/components/ui/motionFeatures";
@@ -27,57 +27,74 @@ import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/primitives";
 import { EdwardPulse } from "@/components/ui/Pulse";
 import { TOAST_EXIT_MS, useToast } from "@/components/ui/toastContext";
-import { DURATION, EASE_OUT, REDUCED_FADE, usePrefersReducedMotion } from "@/components/ui/motion";
+import { DURATION, EASE_OUT, REDUCED_FADE, useMediaQuery, usePrefersReducedMotion } from "@/components/ui/motion";
 import { SCROLL_TOP_EVENT } from "@/components/layout/scrollTopEvent";
 import { postSignal, runTodayAction } from "@/lib/api";
 import { buildTodayActionSignal } from "@/lib/signals";
 import { useUserTimezone } from "@/lib/timezoneContext";
 import { lazyComponent } from "@/lib/lazyComponent";
+import { useFoldState } from "@/lib/useFoldState";
+import { useEdwardPresence } from "@/lib/presenceHooks";
+import type { Answered } from "@/lib/answerQuestion";
+import { shownQuestion, useAnswers } from "@/lib/questions";
 import { cn } from "@/lib/utils";
 import { NeedsSection } from "./NeedsSection";
 import { TodayHero, useMinuteClock } from "./TodayHero";
-import {
-  ConversationsSkeleton,
-  DidSkeleton,
-  ListSkeleton,
-  NeedsSkeleton,
-} from "./TodaySkeleton";
+import { ComposerSpace, FlowSkeleton, NeedsSkeleton } from "./TodaySkeleton";
 import { pullContentOffset, pullPipY, pullProgress } from "./pullToRefresh";
 import { RESOLVED_HOLD_MS, staleNote, retryDelayMs, stillHidden } from "./todayFeedState";
-import { focusedCardIndex, keyAction, todayKeyCommand } from "./todayKeys";
+import type * as TodayKeys from "./todayKeys";
 import {
   afterAction,
   dismissAction,
   isDeferredDone,
-  receiptFor,
-  splitDid,
   undoFor,
   type TodayAction,
   type TodayNeed,
 } from "./todayModel";
 import { rememberScroll, useTodayFeed } from "./useTodayFeed";
-import { useStickyTop } from "./stickySide";
 import { usePullToRefresh } from "./usePullToRefresh";
 
 
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
-// Below the fold (2026-09-26 perf pass): what I did and the
-// conversations are one chunk of their own, off Today's first load. The
-// fetch starts as this module runs, so by the time the feed paints they are
-// almost always here and render at once; if not, a skeleton of the same
-// shape stands in (lib/lazyComponent). __tests__/firstLoadBundle.test.ts pins
-// that TodayView does not import them statically.
+// Off Today's first load (2026-09-26 perf pass): the flow and the composer
+// are one chunk of their own. The fetch starts as this module runs, so by the
+// time the feed paints they are almost always here; if not, a skeleton of the
+// flow's shape stands in (lib/lazyComponent). __tests__/firstLoadBundle.test.ts
+// pins that TodayView does not import them statically.
 const belowFold = () => import("./belowFold");
-const DidSection = lazyComponent(() => belowFold().then((mod) => mod.DidSection), DidSkeleton);
-const ConversationsSection = lazyComponent(() => belowFold().then((mod) => mod.ConversationsSection), ConversationsSkeleton);
+const HomeFlow = lazyComponent(() => belowFold().then((mod) => mod.HomeFlow), FlowSkeleton);
+const HomeComposer = lazyComponent(() => belowFold().then((mod) => mod.HomeComposer), ComposerSpace);
 if (typeof window !== "undefined") {
-  for (const section of [DidSection, ConversationsSection]) {
-    section.preload().catch(() => {
-      /* retried when the section mounts */
+  for (const part of [HomeFlow, HomeComposer]) {
+    part.preload().catch(() => {
+      /* retried when it mounts */
     });
   }
 }
+
+// The toast an action leaves: its own small chunk, off the first load, fetched
+// while the page is idle so it is here by the first tap.
+// __tests__/firstLoadBundle.test.ts pins it.
+const receipts = () => import("./todayReceipt");
+if (typeof window !== "undefined") {
+  const warm = () => void receipts().catch(() => { /* fetched again at the first action */ });
+  if ("requestIdleCallback" in window) window.requestIdleCallback(warm, { timeout: 4000 });
+  else setTimeout(warm, 2000);
+}
+
+// Sundays only: its own chunk too, off /today's first load.
+const ThisWeekSection = dynamic(
+  () => import("./ThisWeekSection").then((m) => m.ThisWeekSection),
+  { ssr: false },
+);
+
+// The iPhone Duo (foldable) cover/open layouts: their own chunk, loaded
+// with import() only when useFoldState() is not "normal", so they never touch
+// /today's first-load budget. Every other device keeps the layout below,
+// unchanged. __tests__/firstLoadBundle.test.ts pins it stays out of first load.
+const TodayFold = dynamic(() => import("./fold/TodayFold").then((m) => m.TodayFold), { ssr: false });
 
 function isEditable(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null;
@@ -129,15 +146,15 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
   const router = useRouter();
   const { toast } = useToast();
   const reduced = usePrefersReducedMotion();
+  const wide = useMediaQuery("(min-width: 1024px)");
   const now = useMinuteClock();
+  const fold = useFoldState();
   const { state, phase, load, patch, reload, restoreScrollTop } = useTodayFeed();
   const feed = state.feed;
   const confirmedRef = useRef(state.confirmed);
   confirmedRef.current = state.confirmed;
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const asideRef = useRef<HTMLElement>(null);
-  const asideTop = useStickyTop(scrollRef as React.RefObject<HTMLElement>, asideRef as React.RefObject<HTMLElement>);
   const linkRefs = useRef<(HTMLAnchorElement | null)[]>([]);
   const shownRef = useRef<TodayNeed[]>([]);
 
@@ -162,7 +179,14 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
       }),
     [updateHidden],
   );
-  const resolving = useMemo<ReadonlySet<string>>(() => new Set(hidden.keys()), [hidden]);
+  // A question answered anywhere on this page is on its way out too.
+  const answers = useAnswers();
+  const resolving = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set(hidden.keys());
+    for (const n of feed?.needs ?? []) if (n.ask && shownQuestion(n.ask).answer) ids.add(n.id);
+    return ids;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- shownQuestion reads the answers
+  }, [hidden, feed, answers]);
   // Cards busy with a request that keeps them on screen (a held send, a check).
   const working = useRef(new Set<string>());
   // Done taps waiting out their Undo.
@@ -196,6 +220,16 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
       rememberScroll(el.scrollTop, true);
     };
   }, []);
+
+  // ---- a wake that ends folds into "What I did" -------------------
+  // The Now strip leaves when mind/now says the wake is over; the act it
+  // became is fetched at once rather than at the next minute's poll.
+  const wakingNow = Boolean(useEdwardPresence().mindNow?.waking);
+  const wasWaking = useRef(wakingNow);
+  useEffect(() => {
+    if (wasWaking.current && !wakingNow) void load();
+    wasWaking.current = wakingNow;
+  }, [wakingNow, load]);
 
   // ---- scroll to top + refresh when the dock asks -----------------------
   useEffect(() => {
@@ -247,11 +281,6 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
       } else hideAs(need.id, Infinity);
       try {
         const result = await runTodayAction(a);
-        const answered = need.choice && (a.id === "both" || need.choice.options.some((o) => o.action_id === a.id));
-        if (answered) {
-          const done = dismissAction(need);
-          if (done) void runTodayAction(done).catch(() => undefined);
-        }
         postSignal(buildTodayActionSignal(need, a, true));
         hideAs(need.id, Date.now());
         patch((f) => ({ ...f, needs: afterAction(f.needs, need.id) }));
@@ -336,6 +365,7 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
       // Done waits out an Undo before it is sent (design §1.7).
       if (isDeferredDone(need, a)) {
         hideAs(need.id, Infinity);
+        const { receiptFor } = await receipts();
         const receipt = receiptFor(need, a);
         const id = need.id;
         pending.current.set(id, { need, a, timer: setTimeout(() => flushRef.current(id), undoWindowMs + TOAST_EXIT_MS) });
@@ -360,6 +390,7 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
 
       const out = await commit(need, a);
       if (!out.ok) return;
+      const { receiptFor } = await receipts();
       const receipt = receiptFor(need, a, out.result);
       const undo = undoFor(need, a);
       const open = receipt.open;
@@ -385,12 +416,33 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
     [commit, hideAs, load, reload, router, toast, undoWindowMs],
   );
 
+  /** He answered on the card: it leaves (`resolving`) and says what he said. */
+  const onAnswered = useCallback(
+    async (need: TodayNeed, done: Answered) => {
+      const { answeredReceipt } = await receipts();
+      const { open, ...receipt } = answeredReceipt(need.ask!, done);
+      toast({ ...receipt, action: open ? { label: "Open", onClick: () => router.push(open) } : undefined });
+      setTimeout(() => void load(), 1500);
+    },
+    [load, router, toast],
+  );
+
   // ---- keyboard: j / k / e / x ------------------------------------------
   // The focused card is read from the DOM at each keypress (review
   // 2026-09-26): once focus leaves a card, e and x do nothing, and no key
   // ever answers a held send.
+  // The key map is its own small chunk (off the first load — a phone
+  // has no keyboard); keys pressed before it lands do nothing.
   useEffect(() => {
+    let keys: typeof TodayKeys | null = null;
+    let gone = false;
+    import("./todayKeys").then(
+      (k) => { if (!gone) keys = k; },
+      () => { /* no keyboard map this visit */ },
+    );
     const onKey = (e: KeyboardEvent) => {
+      if (!keys) return;
+      const { focusedCardIndex, keyAction, todayKeyCommand } = keys;
       const cards = linkRefs.current.map((l) =>
         l ? { link: l, contains: (n: unknown) => !!l.closest("article")?.contains(n as Node) } : null,
       );
@@ -413,7 +465,10 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
       void act(need, target);
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      gone = true;
+      window.removeEventListener("keydown", onKey);
+    };
   }, [act, reduced]);
 
   // ---- pull to refresh ----------------------------------------------------
@@ -422,12 +477,19 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
   // While the refresh runs the page keeps a gap at the top for the pip.
   const contentOffset = pullContentOffset(pull.offset, pull.refreshing);
 
-  const wakes = feed ? splitDid(feed.did).wakes : null;
   const cold = phase === "cold";
   const errorCold = phase === "error";
 
+  // The iPhone Duo's cover/open layouts take over once the feed is here; while
+  // it is still loading or errored, every device shows the layout below (so the
+  // skeletons and the cold-error card are unchanged). On every other device
+  // `fold` is "normal" and this is false, so the layout below is byte-for-byte
+  // what it was.
+  const useFold = fold !== "normal" && !!feed && !cold && !errorCold;
+
   return (
     <LazyMotion features={MOTION_FEATURES} strict>
+      <div className="flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollRef}
         data-today-scroll=""
@@ -458,16 +520,43 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
         </div>
 
         <div
-          className={cn("mx-auto w-full max-w-2xl px-4 pb-10 pt-4 md:pt-8 lg:max-w-6xl lg:px-8", !pull.dragging && "transition-transform duration-base ease-out")}
+          className={cn(
+            "mx-auto w-full",
+            // 2026-11-08: the column
+            // was max-w-2xl (672px) all the way to lg (1024px), so the whole
+            // 768-1023px band — the Duo held open in landscape, a narrow
+            // desktop window — ran as a 672px strip with dead gutters.
+            useFold ? "max-w-[760px] px-0 pb-8 pt-0" : "max-w-2xl px-4 pb-10 pt-4 md:px-6 md:pt-8 lg:max-w-4xl lg:px-8",
+            !pull.dragging && "transition-transform duration-base ease-out",
+          )}
           style={contentOffset ? { transform: `translateY(${contentOffset}px)` } : undefined}
         >
+          {useFold && feed ? (
+            <TodayFold
+              fold={fold}
+              presence={feed.presence}
+              did={feed.did}
+              workingOn={feed.working_on}
+              needs={feed.needs}
+              overflow={feed.overflow}
+              live={live}
+              gone={gone}
+              resolving={resolving}
+              busy={busy}
+              errors={errors}
+              onAction={act}
+              onAnswered={onAnswered}
+              now={now}
+              tz={tz}
+            />
+          ) : (
+          <>
           <h1 className="sr-only">Today</h1>
-          <div className="lg:grid lg:grid-cols-12 lg:gap-x-10">
-            <div className="space-y-7 lg:col-span-7">
+          <div className="space-y-5 lg:mx-auto lg:flex lg:min-h-[calc(100dvh-8.5rem)] lg:max-w-[34rem] lg:flex-col lg:justify-center lg:space-y-7">
               <Reveal i={0} reduced={reduced}>
                 <TodayHero
                   presence={feed?.presence ?? null}
-                  wakes={wakes?.count ?? null}
+                  centered={wide}
                   actions={feed?.did ?? []}
                   tz={tz}
                   gone={gone}
@@ -504,6 +593,7 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
                       busy={busy}
                       errors={errors}
                       onAction={act}
+                      onAnswered={onAnswered}
                       linkRefs={linkRefs}
                       onShownChange={(shown) => {
                         shownRef.current = shown;
@@ -513,33 +603,27 @@ export function TodayView({ undoWindowMs = DONE_UNDO_MS }: { undoWindowMs?: numb
                       tz={tz}
                     />
                   </Reveal>
+                  {/* Sundays: each of the owner's tasks, its last line. */}
+                  {feed.this_week ? (
+                    <Reveal i={2} reduced={reduced}>
+                      <ThisWeekSection week={feed.this_week} />
+                    </Reveal>
+                  ) : null}
                 </>
               ) : null}
-            </div>
-
-            <aside
-              ref={asideRef}
-              className="mt-7 space-y-7 lg:sticky lg:col-span-5 lg:mt-0 lg:self-start lg:[top:var(--aside-top)]"
-              style={{ ["--aside-top" as string]: `${asideTop}px` }}
-              aria-label="What Edward did"
-            >
-              {cold ? (
-                <>
-                  <ListSkeleton label="What I did" rows={4} />
-                </>
-              ) : feed ? (
-                <>
-                  <Reveal i={4} reduced={reduced}>
-                    <DidSection did={feed.did} now={now} tz={tz} />
-                  </Reveal>
-                  <Reveal i={5} reduced={reduced}>
-                    <ConversationsSection conversations={feed.conversations} thoughts={feed.thoughts_today} now={now} />
-                  </Reveal>
-                </>
-              ) : null}
-            </aside>
           </div>
+          {/* On lg the flow is the shell's column. */}
+          {wide ? null : (
+            <Reveal i={3} reduced={reduced} className="mt-6">
+              <HomeFlow />
+            </Reveal>
+          )}
+          </>
+          )}
         </div>
+      </div>
+      {/* The Duo's layouts carry their own "Talk to me" and "Open chat". */}
+      {useFold ? null : <HomeComposer />}
       </div>
     </LazyMotion>
   );

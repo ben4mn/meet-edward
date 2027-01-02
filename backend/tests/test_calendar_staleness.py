@@ -1,16 +1,4 @@
-"""A stale calendar is said to be stale (2026-09-26).
-
-Since 2026-09-25 ``display_service.get_calendar`` serves the last list
-apple-mcp gave — for up to half an hour, flagged ``stale`` with the time of
-that read in ``fetched_at`` — while Apple Calendar is not answering. Its
-``source`` stays ``apple-mcp``, and every reader treated that as current:
-the mind's pack, the pulse's trigger and the surplus queue's meeting prep
-all read a list that could be half an hour old as today's calendar.
-
-Now the pack and the pulse say "as of 2:05pm — Apple Calendar is not
-answering", and meeting prep waits for a fresh list (a meeting moved in the
-meantime would be prepared at the wrong time).
-"""
+"""A stale calendar is said to be stale."""
 
 from __future__ import annotations
 

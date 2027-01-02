@@ -9,7 +9,7 @@ Handles:
 
 import uuid
 from typing import List, Optional
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import select, text, func, update
@@ -92,7 +92,7 @@ async def get_document_by_id(document_id: str) -> Optional[Document]:
         # update expires the attributes it touches on the loaded row, and
         # reading them after commit() would lazy-refresh — implicit IO in an
         # async session ("greenlet_spawn has not been called"). Every
-        # read_document call failed that way on 2026-09-21.
+        # read_document call failed that way.
         doc = _model_to_document(row)
 
         # Update access tracking
@@ -124,6 +124,9 @@ async def update_document(
         if not doc:
             return None
 
+        from services import change_history
+
+        before = change_history.page_state(doc)
         re_embed = False
 
         if title is not None and title != doc.title:
@@ -141,6 +144,7 @@ async def update_document(
             embedding_text = f"{doc.title} {doc.content[:500]}"
             doc.embedding = get_embedding(embedding_text)
 
+        change_history.note(session, document_id, before, change_history.page_state(doc), action=change_history.PAGE)
         await session.commit()
         await session.refresh(doc)
 
@@ -297,7 +301,9 @@ async def list_documents(
 async def retrieve_relevant_documents(query: str, limit: int = 3) -> List[Document]:
     """
     Lightweight retrieval — returns documents with title+id only (for context injection).
-    Uses vector similarity only for speed.
+    Uses vector similarity only for speed. A page tagged ``archive`` is not
+    offered by itself; searching still finds it, and taking the
+    tag off brings it back.
     """
     query_embedding = get_embedding(query)
     embedding_str = "[" + ",".join(str(x) for x in query_embedding) + "]"
@@ -307,7 +313,7 @@ async def retrieve_relevant_documents(query: str, limit: int = 3) -> List[Docume
             SELECT id, title, tags,
                    1 - (embedding <=> CAST(:embedding AS vector)) as score
             FROM documents
-            WHERE embedding IS NOT NULL
+            WHERE embedding IS NOT NULL AND COALESCE(tags, '') NOT ILIKE '%archive%'
             ORDER BY embedding <=> CAST(:embedding AS vector)
             LIMIT :limit
         """)
@@ -341,19 +347,48 @@ async def get_document_by_title(title: str) -> Optional[Document]:
         return _model_to_document(row) if row is not None else None
 
 
+def _friends_turn() -> bool:
+    """Is this turn someone else's ask — a friend's live ping or a fired
+    event a friend asked for (``pings.hooks.current_scope``, set around the
+    whole turn), or a ``TurnPolicy.third_party`` one? A failure to tell
+    counts as yes: the profile is left out (fail-closed)."""
+    try:
+        from services.pings import hooks
+        from services.toolset.policy import current_policy
+
+        scope = hooks.current_scope() or {}
+        return bool(scope.get("third_party")) or bool(current_policy().third_party)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 async def get_state_documents() -> List[Document]:
     """Retrieve all documents tagged with 'state' (projects, people, goals).
 
     Returns full content for injection into system prompt.
     """
+    from sqlalchemy import case, or_
+
+    # The spine documents are found by title too, and come first, so the
+    # ten newest state documents never push them out (the
+    # profile ``Edward: about the owner`` the nightly may save without the tag).
+    # ``Edward: voice``: his own notes on how he sounds.
+    spine = ("edward: state", "edward: about owner", "edward: voice", "edward: playbook")
+    title = func.lower(DocumentModel.title)
     async with async_session() as session:
         result = await session.execute(
             select(DocumentModel)
-            .where(DocumentModel.tags.ilike("%state%"))
-            .order_by(DocumentModel.updated_at.desc())
+            .where(or_(DocumentModel.tags.ilike("%state%"), title.in_(spine)))
+            .order_by(case((title.in_(spine), 0), else_=1), DocumentModel.updated_at.desc())
             .limit(10)
         )
         rows = result.scalars().all()
+        if _friends_turn():
+            # A friend's ping never carries the owner's profile: it holds
+            # his address and his people. Nor any other page about his life
+            #: "Edward: state" had come to hold the address too, his
+            # job interviews and what is open with whom. His own voice stays.
+            rows = [r for r in rows if str(r.title or "").strip().lower() == "edward: voice"]
         return [
             Document(
                 id=row.id,

@@ -1,8 +1,7 @@
-// H3 wiring (2026-09-27 follow-ups): the hook that reloads a tab running an
-// old bundle, where it is mounted, the route it asks, the service worker
-// rule that keeps that answer off the cache, and the one build id baked
-// into both the client and the server. The decision itself is pinned in
-// buildReload.test.ts.
+// the hook that reloads a tab running an old bundle, where it is
+// mounted, the route it asks, the service worker rule that keeps that answer off
+// the cache, and the one build id baked into both the client and the server. The
+// decision itself is pinned in buildReload.test.ts.
 
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +14,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext, SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 
-import { BUILD_ID_PATH, LAST_ATTEMPT_KEY, reloadHeld, useBuildReload, type BuildReloadDeps } from "../lib/buildReload.ts";
+import { BUILD_ID_PATH, LAST_ATTEMPT_KEY, fetchServedBuildId, reloadHeld, useBuildReload, type BuildReloadDeps } from "../lib/buildReload.ts";
 import { AppBuildReload } from "../components/layout/AppBuildReload.tsx";
 import { InputBar } from "../components/chat/InputBar.tsx";
 import { useMicStream, type UseMicStreamReturn } from "../hooks/useMicStream.ts";
@@ -123,10 +122,9 @@ describe("useBuildReload on a display", () => {
     assert.equal(h.reloads, 1);
   });
 
-  // 2026-09-27 review: on display routes nothing but a tap held a reload,
-  // so a video someone was watching on /screen started over, and a message
-  // half-typed into the /screen compose bar was lost, half a minute after
-  // the last touch.
+  // On display routes nothing but a tap held a reload, so a video someone was
+  // watching on /screen started over, and a message half-typed into the /screen
+  // compose bar was lost, half a minute after the last touch.
   it("never while a video is playing or a half-typed message sits in a box", async () => {
     const { h, deps } = harness("new-build");
     function Screen() {
@@ -154,10 +152,10 @@ describe("useBuildReload on a display", () => {
     assert.equal(h.reloads, 1);
   });
 
-  // Live voice on /hub/ask: whoever is talking to Edward hands-free sends
-  // no tap for minutes, so half a minute in the kiosk read as idle and a
-  // deploy's reload ended the conversation mid-sentence (2026-09-27 review).
-  // The microphone holds while it is open or opening.
+  // Live voice on /hub/ask: whoever is talking to Edward hands-free sends no tap
+  // for minutes, so half a minute in the kiosk read as idle and a deploy's
+  // reload ended the conversation mid-sentence. The microphone holds while it is
+  // open or opening.
   it("never while the microphone is open", async () => {
     const before = Object.getOwnPropertyDescriptor(globalThis.navigator, "mediaDevices");
     // Under Node 25 `navigator` is Node's own. A grant still pending: the mic is opening.
@@ -186,6 +184,47 @@ describe("useBuildReload on a display", () => {
       if (before) Object.defineProperty(globalThis.navigator, "mediaDevices", before);
       else delete (globalThis.navigator as unknown as { mediaDevices?: unknown }).mediaDevices;
     }
+  });
+
+  // 2026-12-23: /screen sat behind another tab in Ellis's Chrome when a deploy
+  // landed. A hidden tab never asked, so it kept the old build until it was
+  // left in front, untouched, for a check. Behind another tab is the best
+  // moment to reload a display.
+  it("a display behind another tab reloads by itself; the app there waits to be looked at", async () => {
+    const before = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      function App({ deps }: { deps: BuildReloadDeps }) {
+        useBuildReload("app", undefined, deps);
+        return null;
+      }
+      for (const [Page, reloads] of [[Display, 1], [App, 0]] as const) {
+        const { h, deps } = harness("new-build");
+        render(<Page deps={{ ...deps, everyMs: 10 }} />);
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 60));
+        });
+        assert.equal(h.reloads > 0 ? 1 : 0, reloads, Page.name);
+        cleanup();
+        window.sessionStorage.clear();
+      }
+    } finally {
+      if (before) Object.defineProperty(document, "visibilityState", before);
+      else delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+    }
+  });
+
+  // One check at a time: an ask that never came back (the server going away
+  // under it, mid-deploy) would have been the last one.
+  it("an ask that hangs is given up, so the next check still runs", async () => {
+    let signal: AbortSignal | null | undefined;
+    globalThis.fetch = ((_: RequestInfo | URL, init?: RequestInit) => {
+      signal = init?.signal;
+      return new Promise<Response>((_res, rej) => signal?.addEventListener("abort", () => rej(new Error("aborted"))));
+    }) as typeof fetch;
+    const hung = new Promise((r) => setTimeout(() => r("hung"), 1_000));
+    assert.equal(await Promise.race([fetchServedBuildId(20), hung]), null);
+    assert.equal(signal?.aborted, true);
   });
 
   it("is off without a baked id (next dev without one, tests)", async () => {
@@ -281,8 +320,7 @@ describe("AppBuildReload", () => {
 
   // A memo is tap to start, tap to stop, up to five minutes of Ellis talking
   // with no tap, key or scroll: two minutes in, the app read as idle and a
-  // deploy's reload tore down the MediaRecorder and the memo with it
-  // (2026-09-27 review).
+  // deploy's reload tore down the MediaRecorder and the memo with it.
   it("holds while a voice memo is being recorded", async () => {
     globalThis.fetch = (async (input: RequestInfo | URL) => {
       const p = String(input).replace(/^https?:\/\/[^/]+/, "");
@@ -323,8 +361,7 @@ describe("AppBuildReload", () => {
   });
 
   // The composer was the only thing on the app that held a reload: a new
-  // document pasted into its sheet and read over for two minutes was gone
-  // (2026-09-27 review).
+  // document pasted into its sheet and read over for two minutes was gone.
   it("holds while any other box on the page has something written in it", async () => {
     globalThis.fetch = (async () => json({ conversations: [], has_more: false })) as typeof fetch;
     const { h, deps } = harness("new-build");
@@ -363,12 +400,12 @@ describe("AppBuildReload", () => {
   });
 });
 
-// A reload closes the chat's stream, and the server then cancels Edward's
-// turn part-way through its tools; it also closes live voice. The wiring
-// used to be pinned only by the words isTurnLive and isVoiceMode appearing
-// in AppBuildReload's source, so dropping turn and voice from what it hands
-// useBuildReload kept every test green (2026-09-27 review). These drive a
-// real turn and real voice mode through the ChatProvider.
+// A reload closes the chat's stream, and the server then cancels Edward's turn
+// part-way through its tools; it also closes live voice. The wiring used to be
+// pinned only by the words isTurnLive and isVoiceMode appearing in
+// AppBuildReload's source, so dropping turn and voice from what it hands
+// useBuildReload kept every test green. These drive a real turn and real voice
+// mode through the ChatProvider.
 describe("AppBuildReload waits out a live turn and live voice", () => {
   type Chat = ReturnType<typeof useChat>;
   let chat: Chat;
@@ -447,10 +484,10 @@ describe("AppBuildReload waits out a live turn and live voice", () => {
     await waitFor(() => assert.equal(h.reloads, 1));
   });
 
-  // The queue lives only in the ChatProvider, per thread, and the reload
-  // read only the thread on screen's: queue two follow-ups in one thread,
-  // press Stop (the queue waits for "Send now"), move to another thread,
-  // and a deploy's reload dropped them (2026-09-27 review).
+  // The queue lives only in the ChatProvider, per thread, and the reload read
+  // only the thread on screen's: queue two follow-ups in one thread, press Stop
+  // (the queue waits for "Send now"), move to another thread, and a deploy's
+  // reload dropped them.
   it("never while messages wait in the queue of a thread Ellis is not looking at", async () => {
     installServer({ voice: false });
     const { h, deps } = harness("new-build");
@@ -590,9 +627,9 @@ describe("next.config bakes one build id into client and server", () => {
   });
 });
 
-// Pre-deploy review (2026-09-27): a finished video show that stays up on
-// /screen replayed with sound after a deploy's reload. The real overlay's
-// <video autoPlay> holds the reload while it is there, playing or not.
+// Pre-deploy review: a finished video show that stays up on /screen replayed
+// with sound after a deploy's reload. The real overlay's <video autoPlay> holds
+// the reload while it is there, playing or not.
 describe("a video show holds the display's reload", () => {
   it("while it is up, finished or not; not once it is cleared", async (t) => {
     const { ScreenOverlay } = await import("../app/(display)/display/components/ScreenOverlay.tsx");

@@ -1,7 +1,6 @@
 """No real client address ships in the source tree.
 
-The private build's watchdog fixtures were copied from a live access log and
-carried the household's public IPv4 and a phone's IPv6. Fixtures use the
+Fixtures use the
 documentation ranges instead: 192.0.2.0/24, 198.51.100.0/24 and 203.0.113.0/24
 (RFC 5737) for IPv4, 2001:db8::/32 (RFC 3849) for IPv6, private and loopback
 space for a LAN, and a handful of famous public examples (example.com's block,
@@ -29,6 +28,9 @@ _MAX_BYTES = 2_000_000
 _V4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 _V6 = re.compile(r"(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{1,4}:){2,7}:?[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{1,4})*"
                  r"(?![0-9A-Za-z:])")
+
+# A browser version in a User-Agent parses as an address.
+_BROWSER_VERSION = re.compile(r"Chrome/[\d.]+")
 
 _OK_V4 = [ipaddress.ip_network(n) for n in (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
@@ -69,7 +71,7 @@ def _tracked_files() -> list[Path]:
 def routable_addresses(text: str) -> list[str]:
     """Every address in ``text`` outside the documentation, private and example space."""
     found = []
-    for m in _V4.findall(text):
+    for m in _V4.findall(_BROWSER_VERSION.sub("", text)):
         try:
             ip = ipaddress.ip_address(m)
         except ValueError:

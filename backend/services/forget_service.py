@@ -1,6 +1,6 @@
 """A verified forget: a plan the owner sees, a delete of exactly that, and counts.
 
-Why (2026-09-24): another assistant's "forget" searches memories and
+Why: another assistant's "forget" searches memories and
 files and removes matches "to the best of its ability", and deleting a
 chat does not remove what it learned. "Forget about Alex" deserves better
 than best effort: the owner should see what will go, it should be exactly that,
@@ -12,9 +12,8 @@ still matches.
      "Alex" hits "Alex's", never "Alexa" or "Alexandra"), memories linked
      to an entity with that name, and memories within ``SEMANTIC_MIN``
      cosine of it;
-   * the rows that copy or point at them: ``memory_enrichments``,
-     ``memory_connections``, ``memory_flags``, ``entity_mentions``,
-     ``graph_ingest_queue`` (and the matched entities themselves);
+   * the rows that copy or point at them: ``memory_enrichments`` and
+     ``entity_mentions`` (and the matched entities themselves);
    * documents whose title or content name it — listed apart, deleted only
      with ``include_documents`` — except the state document, which is
      edited, never deleted;
@@ -37,7 +36,6 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
 from services.owner import owner_name, owner_names
@@ -48,6 +46,8 @@ PLAN_TTL_S = 3600
 MAX_PREVIEW_MEMORIES = 30
 MAX_PREVIEW_CONVERSATIONS = 10
 STATE_DOC_TITLE = "Edward: state"
+# Never deleted by a forget either: his profile of the owner.
+PROTECTED_DOC_TITLES = (STATE_DOC_TITLE, f"Edward: about {owner_name()}", "Edward: voice")
 
 STOPWORDS = frozenset("""
 a an the my our his her their its your you me i we us he she they it this that these those
@@ -113,12 +113,9 @@ class ForgetPlan:
     documents: List[Dict[str, Any]] = field(default_factory=list)      # {id, title, why}
     protected_documents: List[Dict[str, Any]] = field(default_factory=list)
     enrichment_ids: List[str] = field(default_factory=list)
-    connection_ids: List[str] = field(default_factory=list)
-    flag_ids: List[str] = field(default_factory=list)
     mention_ids: List[str] = field(default_factory=list)
     entity_ids: List[str] = field(default_factory=list)
     entity_names: List[str] = field(default_factory=list)
-    queue_ids: List[str] = field(default_factory=list)
     conversations: List[Dict[str, Any]] = field(default_factory=list)  # {id, title}
 
     @property
@@ -137,11 +134,8 @@ def plan_dict(plan: ForgetPlan) -> Dict[str, Any]:
         "protected_documents": plan.protected_documents,
         "related": {
             "enrichments": len(plan.enrichment_ids),
-            "connections": len(plan.connection_ids),
-            "flags": len(plan.flag_ids),
             "entity_mentions": len(plan.mention_ids),
             "entities": len(plan.entity_ids),
-            "graph_queue": len(plan.queue_ids),
         },
         "conversations": {"count": len(plan.conversations),
                           "titles": [c["title"] for c in plan.conversations[:MAX_PREVIEW_CONVERSATIONS]]},
@@ -193,20 +187,17 @@ def format_result(result: Dict[str, Any]) -> str:
     parts = [_plural(int(d.get("memories", 0)), "memory")]
     if d.get("documents"):
         parts.append(_plural(int(d["documents"]), "document"))
-    related = sum(int(d.get(k, 0)) for k in ("enrichments", "connections", "flags", "entity_mentions",
-                                             "entities", "graph_queue"))
+    related = sum(int(d.get(k, 0)) for k in ("enrichments", "entity_mentions", "entities"))
     if related:
-        parts.append(f"{related} linked rows (enrichments, connections, flags, entity links, graph queue)")
+        parts.append(f"{related} linked rows (enrichments, entity links)")
     lines = [f"Forgot \"{result.get('subject')}\": deleted " + ", ".join(parts) + "."]
     lines.append(f"Checked again: {still.get('memories', 0)} memories and {still.get('documents', 0)} documents "
                  "still match.")
     if result.get("protected_documents"):
         lines.append("Your state document still mentions it — edit_document it.")
     if result.get("conversations_mentioning"):
-        lines.append(f"{result['conversations_mentioning']} conversation(s) still mention it; {owner_name()} "
-                     "can delete them from the sidebar. Message history (iMessage, the heartbeat log) is not touched.")
-    if result.get("graph_note"):
-        lines.append(result["graph_note"])
+        lines.append(f"{result['conversations_mentioning']} conversation(s) still mention it; {owner_name()} can delete "
+                     "them from the sidebar. Message history (iMessage, the heartbeat log) is not touched.")
     return "\n".join(lines)
 
 
@@ -236,11 +227,6 @@ def latest_plan_for(subject: str, conversation_id: Optional[str]) -> Optional[Fo
         return None
     candidates = [p for p in _plans.values() if p.terms == terms and p.conversation_id == conversation_id]
     return max(candidates, key=lambda p: p.created_at) if candidates else None
-
-
-def reset_plans() -> None:
-    """Tests."""
-    _plans.clear()
 
 
 # ------------------------------------------------------------------ I/O --
@@ -296,10 +282,7 @@ async def plan_forget(subject: str, *, conversation_id: Optional[str] = None,
         ConversationModel,
         DocumentModel,
         EntityMentionModel,
-        GraphIngestQueueModel,
-        MemoryConnectionModel,
         MemoryEnrichmentModel,
-        MemoryFlagModel,
         MemoryModel,
         async_session,
     )
@@ -354,15 +337,6 @@ async def plan_forget(subject: str, *, conversation_id: Optional[str] = None,
         )).all()
         plan.enrichment_ids = [eid for eid, mid, text in enrich
                                if mid in found or matches_subject(text, terms)]
-        if ids:
-            plan.connection_ids = list((await session.execute(
-                select(MemoryConnectionModel.id).where(or_(MemoryConnectionModel.memory_id_a.in_(ids),
-                                                           MemoryConnectionModel.memory_id_b.in_(ids)))
-            )).scalars().all())
-            plan.flag_ids = list((await session.execute(
-                select(MemoryFlagModel.id).where(or_(MemoryFlagModel.memory_id.in_(ids),
-                                                     MemoryFlagModel.related_memory_id.in_(ids)))
-            )).scalars().all())
         mention_q = select(EntityMentionModel.id)
         conds = []
         if ids:
@@ -371,12 +345,6 @@ async def plan_forget(subject: str, *, conversation_id: Optional[str] = None,
             conds.append(EntityMentionModel.entity_id.in_(plan.entity_ids))
         if conds:
             plan.mention_ids = list((await session.execute(mention_q.where(or_(*conds)))).scalars().all())
-        by_id = [GraphIngestQueueModel.memory_id.in_(ids)] if ids else []
-        queue = (await session.execute(
-            select(GraphIngestQueueModel.id, GraphIngestQueueModel.memory_id, GraphIngestQueueModel.content)
-            .where(or_(*by_id, _ilike_all(GraphIngestQueueModel.content, terms)))
-        )).all()
-        plan.queue_ids = [qid for qid, mid, text in queue if mid in found or matches_subject(text, terms)]
 
         docs = (await session.execute(
             select(DocumentModel.id, DocumentModel.title, DocumentModel.content)
@@ -386,7 +354,7 @@ async def plan_forget(subject: str, *, conversation_id: Optional[str] = None,
             if matches_subject(title, terms) or matches_subject(content, terms):
                 entry = {"id": did, "title": title,
                          "why": "title" if matches_subject(title, terms) else "content"}
-                if (title or "").strip().lower() == STATE_DOC_TITLE.lower():
+                if (title or "").strip().lower() in {t.lower() for t in PROTECTED_DOC_TITLES}:
                     plan.protected_documents.append(entry)
                 else:
                     plan.documents.append(entry)
@@ -407,21 +375,15 @@ async def plan_forget(subject: str, *, conversation_id: Optional[str] = None,
 
 def _clear_caches(memory_ids: Iterable[str]) -> None:
     """In-process copies of memory text: the tool's search cache, the
-    dream query cache, the hot-memory set."""
+    dream query cache."""
     try:
         from services.graph.tools import _clear_memory_search_cache
         _clear_memory_search_cache()
     except Exception:  # noqa: BLE001
         pass
     try:
-        from services.dream import context as dream_context
+        from services.recall_cache import context as dream_context
         getattr(dream_context, "_cache", {}).clear()
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from services.dream import hot_memories
-        for mid in memory_ids:
-            hot_memories._entries.pop(mid, None)
     except Exception:  # noqa: BLE001
         pass
 
@@ -436,16 +398,14 @@ async def apply_forget(
     """Delete a plan (by id, or a fresh one for ``subject``) and return
     the counts plus what still matches. Raises ``ValueError`` for an
     unknown or expired plan id or a too-broad subject."""
-    from sqlalchemy import delete
+    from sqlalchemy import delete, or_, select
 
     from services.database import (
         DocumentModel,
         EntityMentionModel,
         EntityModel,
-        GraphIngestQueueModel,
-        MemoryConnectionModel,
+        MemoryChangeModel,
         MemoryEnrichmentModel,
-        MemoryFlagModel,
         MemoryModel,
         async_session,
     )
@@ -468,14 +428,23 @@ async def apply_forget(
         deleted[key] = int(res.rowcount or 0)
 
     async with async_session() as session:
+        # What a row or a page said before goes too, wherever it was kept.
+        terms = subject_terms(plan.subject)
+        gone = {*plan.memory_ids, *doc_ids}
+        history = [cid for cid, mid, into, before, after in (await session.execute(
+            select(MemoryChangeModel.id, MemoryChangeModel.memory_id, MemoryChangeModel.into_id,
+                   MemoryChangeModel.before_json, MemoryChangeModel.after)
+            .where(or_(MemoryChangeModel.memory_id.in_(gone), MemoryChangeModel.into_id.in_(gone),
+                       _ilike_all(MemoryChangeModel.before_json, terms),
+                       _ilike_all(MemoryChangeModel.after, terms))))).all()
+            if mid in gone or into in gone or matches_subject(after, terms)
+            or any(matches_subject(str(v), terms) for v in json.loads(before).values())]
+        await _delete(session, MemoryChangeModel, MemoryChangeModel.id, history, "history")
         await _delete(session, MemoryModel, MemoryModel.id, plan.memory_ids, "memories")
         await _delete(session, DocumentModel, DocumentModel.id, doc_ids, "documents")
         await _delete(session, MemoryEnrichmentModel, MemoryEnrichmentModel.id, plan.enrichment_ids, "enrichments")
-        await _delete(session, MemoryConnectionModel, MemoryConnectionModel.id, plan.connection_ids, "connections")
-        await _delete(session, MemoryFlagModel, MemoryFlagModel.id, plan.flag_ids, "flags")
         await _delete(session, EntityMentionModel, EntityMentionModel.id, plan.mention_ids, "entity_mentions")
         await _delete(session, EntityModel, EntityModel.id, plan.entity_ids, "entities")
-        await _delete(session, GraphIngestQueueModel, GraphIngestQueueModel.id, plan.queue_ids, "graph_queue")
         await session.commit()
     _plans.pop(plan.id, None)
     _clear_caches(plan.memory_ids)
@@ -489,15 +458,6 @@ async def apply_forget(
         "protected_documents": [d["title"] for d in plan.protected_documents],
         "conversations_mentioning": len(after.conversations),
     }
-    try:
-        from services.graph_memory_service import is_enabled
-
-        if is_enabled():
-            result["graph_note"] = ("The knowledge graph (Graphiti) keeps what it already ingested; it has no "
-                                    "delete yet. Its pending queue rows were removed.")
-    except Exception:  # noqa: BLE001
-        pass
-
     # Counts only: the subject and the content are exactly what the owner asked
     # to be rid of, so they never reach a ledger.
     from services.event_ledger import record_event_now

@@ -14,7 +14,7 @@ import pathlib
 import pytest
 
 
-REPO_ROOT = pathlib.Path("/Users/me/edward")
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
 def _py_files_under(*subdirs: str) -> list[pathlib.Path]:
@@ -25,6 +25,13 @@ def _py_files_under(*subdirs: str) -> list[pathlib.Path]:
             continue
         out.extend(p for p in base.rglob("*.py") if "__pycache__" not in p.parts)
     return out
+
+
+def test_the_guard_reads_the_checkout_it_is_in():
+    """It read the live checkout by name: a branch was never checked, and a machine without that folder
+    passed on no files."""
+    assert pathlib.Path(__file__).resolve().is_relative_to(REPO_ROOT)
+    assert REPO_ROOT / "backend/services/llm_utils.py" in _py_files_under("backend/services")
 
 
 def test_no_langchain_anthropic_import_in_services_or_routers():

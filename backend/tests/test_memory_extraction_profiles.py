@@ -1,20 +1,4 @@
-"""Heartbeat threads extract durable facts only.
-
-Of the 53 memories stored on 2026-09-04, 23 came from heartbeat contact
-threads, and most were other people's chatter (of the shape "Parker says
-the tickets cost $40", "the store has lamps at $25", "Jordan says the
-pizza is 20 minutes out"). With retrieval capped at 5 per turn, that crowds
-out what matters. 62% of live rows had never been used.
-
-Two levers, both scoped to an ``extraction_profile="heartbeat"`` (the legacy
-triage responders that passed it were removed with the triage engine; the
-profile stays for any contact-thread caller):
-  * a prompt addendum saying what to keep (facts about Ellis; durable facts
-    about the contact) and what to skip (prices, ETAs, reactions, greetings,
-    what a screen showed at a moment), plus a new ``about_owner`` field;
-  * a code-side floor: under the heartbeat profile a ``context`` row that is
-    not about Ellis needs importance >= 0.6 to be stored.
-"""
+"""Heartbeat threads extract durable facts only."""
 
 from __future__ import annotations
 
@@ -136,7 +120,7 @@ def test_chat_with_memory_threads_the_profile_through():
 
 
 # ---------------------------------------------------------------------------
-# 2026-09-27: a one-off preference is temporary (memory audit, preferences)
+# A one-off preference is temporary
 # ---------------------------------------------------------------------------
 #
 # 68 of the 332 live preferences were one-offs — an order, a weekend, a
@@ -155,7 +139,7 @@ def _nature_line(prompt: str, nature: str) -> str:
     return next(l for l in prompt.splitlines() if l.lstrip().startswith(f'- "{nature}"'))
 
 
-@pytest.mark.parametrize("name", ["MEMORY_EXTRACTION_PROMPT", "BACKFILL_PROMPT", "DEDUP_CLASSIFY_PROMPT"])
+@pytest.mark.parametrize("name", ["MEMORY_EXTRACTION_PROMPT", "BACKFILL_PROMPT"])
 def test_every_prompt_that_defines_temporal_nature_has_a_temporary_preference(name):
     from services import memory_service
 
@@ -196,3 +180,11 @@ def test_the_mind_addendum_says_a_one_off_preference_is_temporary():
     for word in ("order", "trip", "weekend", "right now"):
         assert word in line.lower(), word
     assert '"about": "contact"' in line
+
+
+def test_a_permission_for_one_chat_is_not_kept_as_a_rule_for_every_chat():
+    """A permission given in one chat holds in that chat."""
+    from services.memory_service import MEMORY_EXTRACTION_PROMPT
+
+    line = next(l for l in MEMORY_EXTRACTION_PROMPT.splitlines() if "holds where it was given" in l)
+    assert "Name the chat" in line and "every chat" in line

@@ -1,15 +1,4 @@
-"""The EventKit helper, from Python (2026-10-11).
-
-``edward-eventkit`` is the one write path to Ellis's calendar and Reminders
-(``schedule``'s event_* / reminder_* actions, when Ellis asks). The wrapper
-hands it one JSON object on stdin — never argv, where ``ps`` would show an
-event's title and notes — reads one JSON line back, and turns its exit code
-into an honest exception: 4 is macOS's access (with the System Settings
-sentence Ellis needs), 3 a failure in the helper's own words, anything
-unreadable "unavailable". No test runs the real helper here: ``subprocess``
-is stubbed, and conftest points ``EDWARD_EVENTKIT`` at a file that does not
-exist.
-"""
+"""The EventKit helper, from Python."""
 
 from __future__ import annotations
 
@@ -82,7 +71,7 @@ class TestRun:
         assert "write-only" in str(exc.value)
 
     def test_never_asked_says_how_to_ask_from_the_minis_screen(self, helper):
-        # Measured 2026-10-11: Reminders is notDetermined for python3.12, so
+        # Measured Reminders is notDetermined for python3.12, so
         # it isn't in System Settings' list until macOS has asked once.
         helper.replies.append((4, {"ok": False, "code": "access", "entity": "reminder", "status": "notDetermined"}))
         with pytest.raises(ek.EventKitDenied) as exc:
@@ -107,7 +96,7 @@ class TestRun:
 
     def test_a_timeout_leaves_the_outcome_unknown(self, helper):
         """Killed at 20 s, the helper may already have saved: "I don't know",
-        never "it didn't happen" (review 2026-10-11)."""
+        never "it didn't happen"."""
         helper.replies.append((0, subprocess.TimeoutExpired(["x"], 20)))
         with pytest.raises(ek.EventKitOutcomeUnknown, match="longer than") as exc:
             ek._run("event_add", {"title": "x"})
@@ -193,7 +182,7 @@ def test_the_health_report_has_the_helper_and_reminders(monkeypatch, tmp_path):
 async def test_the_health_report_reads_the_calendar_off_the_event_loop(clean_db, monkeypatch):
     """calendar_section runs the helper's ``access`` (up to 5 s of
     subprocess.run) and reads two databases: never on the event loop that
-    serves every request (review 2026-10-11)."""
+    serves every request."""
     import threading
 
     from services import health_report_service as hr
@@ -216,10 +205,10 @@ def test_tests_never_reach_the_real_helper():
 
 
 def test_even_an_installed_helper_is_never_run_unless_a_test_stubs_it(tmp_path, monkeypatch):
-    """The env var is one guard; once build_eventkit.sh has run on the mini
+    """The env var is one guard; once build_eventkit.sh has run on the host Mac
     the default path exists, so a test that clears it and forgets a stub
     would write to Ellis's real calendar. Conftest refuses ``_run`` itself
-    unless the test patched it or ``subprocess.run`` (review 2026-10-11)."""
+    unless the test patched it or ``subprocess.run``."""
     binary = tmp_path / "edward-eventkit"
     marker = tmp_path / "ran"
     binary.write_text(f"#!/bin/sh\ntouch {marker}\necho '{{\"ok\": true}}'\n")

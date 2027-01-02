@@ -1,8 +1,4 @@
-"""Spoken bridges: what Edward says while the model is still thinking.
-
-Ellis asked for these to be fun and randomized (2026-09-05). They must never
-repeat back-to-back, and they only fire when the first token is late.
-"""
+"""Spoken bridges: what Edward says while the model is still thinking."""
 
 import random
 

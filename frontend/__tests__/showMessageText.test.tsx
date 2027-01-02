@@ -1,7 +1,7 @@
-// The heartbeat panel's "Show message text" privacy switch (2026-09-26).
-// It used to live inside the digest only, so the Full log and the event
-// detail printed other people's words no matter what it said. One store
-// on one localStorage key now drives every place that shows a message.
+// The heartbeat panel's "Show message text" privacy switch. It used to live
+// inside the digest only, so the Full log and the event detail printed other
+// people's words no matter what it said. One store on one localStorage key now
+// drives every place that shows a message.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

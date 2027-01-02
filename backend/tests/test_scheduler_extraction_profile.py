@@ -1,14 +1,4 @@
-"""A scheduled event's turn extracts with the ``scheduled_event`` profile.
-
-Why (memory audit 2026-09-27, §7.1): the scheduler ran event turns with the
-``chat`` extraction profile, so the trigger — text Edward wrote to himself
-when he scheduled the event — was read as Ellis speaking and stored as
-``heard/owner`` instructions ("must not message any external contact
-directly", 4,025 retrievals, came from a reminder turn). The profile itself
-lives in ``memory_service`` (batch A1); an unknown profile falls back to
-``chat`` there, so passing it is safe before that lands. ``skip_extraction``
-(the memory report) still wins.
-"""
+"""A scheduled event's turn extracts with the ``scheduled_event`` profile."""
 
 from __future__ import annotations
 

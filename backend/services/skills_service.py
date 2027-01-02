@@ -88,13 +88,8 @@ SKILL_DEFINITIONS = {
     },
     "ios_widget": {
         "name": "iOS Widget",
-        "description": "Control iOS home screen widget via Scriptable app",
+        "description": "Edward's iPhone widget (Scriptable, scriptable/edward-widget.js)",
         "get_status": lambda: _get_ios_widget_status(),
-    },
-    "orchestrator": {
-        "name": "Orchestrator",
-        "description": "Spawn parallel worker agents for complex multi-step tasks",
-        "get_status": lambda: {"status": "connected", "status_message": "Ready"},
     },
     "alexa_outbound": {
         "name": "Alexa Outbound (Home Assistant)",
@@ -114,31 +109,23 @@ SKILL_DEFINITIONS = {
 }
 
 
-# Rows whose toggle gates nothing under the v2 toolset (2026-10-11, verified
-# by grep and pinned by tests/test_skills_status_honest.py): no toolset tool
-# is behind them and no code asks ``is_skill_enabled`` about them outside the
-# legacy registry. Their status says so, so a toggle never pretends.
-# alexa_outbound reports its own status (Home Assistant's reachability); no
-# tool announces on an Echo in this build (scheduler_service falls back to
-# tell_owner). Code/JavaScript/SQL keep their own "Retired" line.
-UNGATED_ON_V2 = frozenset({
+# Rows whose toggle gates nothing (2026-10-11, verified by grep and pinned by
+# tests/test_skills_status_honest.py): no toolset tool is behind them and no
+# code asks ``is_skill_enabled`` about them. Their status says so, so a
+# toggle never pretends.
+# alexa_outbound is not here: the legacy triage still asks it before an Echo
+# announcement. Code/JavaScript/SQL keep their own "Retired" line.
+UNGATED = frozenset({
     "twilio_sms", "twilio_whatsapp", "whatsapp_mcp", "contacts_lookup", "html_hosting",
-    "orchestrator", "claude_session", "apple_services", "alexa_inbound",
+    "claude_session", "apple_services", "alexa_inbound",
 })
-UNGATED_SUFFIX = " — doesn't change Edward's tools (v2 toolset)"
+UNGATED_SUFFIX = " — doesn't change Edward's tools"
 # After an error the note is its own sentence, never glued to the error's advice.
-UNGATED_SENTENCE = ". This switch doesn't change Edward's tools (v2 toolset)."
+UNGATED_SENTENCE = ". This switch doesn't change Edward's tools."
 
 
 def _ungated_note(skill_id: str, message: Optional[str], status: Optional[str] = None) -> Optional[str]:
-    if skill_id not in UNGATED_ON_V2:
-        return message
-    try:
-        from services.toolset import is_v2
-
-        if not is_v2():
-            return message
-    except Exception:  # noqa: BLE001
+    if skill_id not in UNGATED:
         return message
     if status == "error" and message:
         return f"{message.rstrip().rstrip('.')}{UNGATED_SENTENCE}"
@@ -203,7 +190,7 @@ def _get_brave_search_status() -> dict:
     return get_status()
 
 
-# The sandboxes Edward had before his computer (2026-10-11): Python,
+# The sandboxes Edward had before his computer: Python,
 # JavaScript and SQL ran in throwaway sandboxes (the Python one with the
 # backend's whole environment — a live hole). They are deleted; his shell
 # (services/computer, the bash tool) runs python, node and sqlite3. The rows
@@ -299,9 +286,20 @@ def _get_alexa_inbound_status() -> dict:
 
 
 def _get_claude_session_status() -> dict:
-    """Get Claude Code remote session status."""
+    """Get Claude Code remote session status.
+
+    Whether the CLI is installed: on PATH, or where its installer puts it
+    (``~/.local/bin/claude``). The backend's PATH no longer carries
+    ``~/.local/bin`` (review 2026-10-12: Edward's sandboxed shell can write
+    it, and it came before /usr/bin), so that one path is checked by stat.
+    Nothing here, or anywhere in the backend, runs the CLI."""
+    import os
     import shutil
     claude_path = shutil.which("claude")
+    if not claude_path:
+        installed = os.path.expanduser("~/.local/bin/claude")
+        if os.path.isfile(installed) and os.access(installed, os.X_OK):
+            claude_path = installed
 
     if not claude_path:
         return {
@@ -446,9 +444,9 @@ async def get_all_skills() -> List[Skill]:
     return skills
 
 
-# --- Guardrails (2026-07-05 mass-disable incident) --------------------------
-# All 21 skills were disabled by a direct DB write and nobody noticed for two
-# days: iMessage replies silently stopped delivering. Any disable now raises
+# --- Guardrails ---------------------------------------------------------------
+# Skills disabled by a direct database write can go unnoticed for days while
+# replies silently stop. Any disable raises
 # a visible signal, and bursts / all-disabled states raise the alarm.
 
 MASS_DISABLE_BURST_THRESHOLD = 5
@@ -493,7 +491,7 @@ async def _a_skill_was_ever_switched_off() -> bool:
 
 async def _check_mass_disable_on_boot() -> None:
     """Alarm when the process boots into the all-skills-disabled state — the
-    exact state the 2026-07-05 incident left behind. Alongside the push, a
+    exact state a bad write leaves behind. Alongside the push, a
     system heartbeat event is stored so the warning surfaces in the next chat
     briefing even if push delivery is dead."""
     async with async_session() as session:
@@ -545,7 +543,7 @@ async def check_mass_disable_burst() -> bool:
     """Alert (once per cooldown) when many skills were disabled within a short
     window — the signature of a scripted mass-disable. Reads `skills_audit`,
     which a Postgres trigger populates for ANY writer, so this also catches
-    raw-SQL writes that bypass the app. Called from the triage cycle."""
+    raw-SQL writes that bypass the app. Called from the ``*/5`` proactive sweep."""
     global _last_mass_disable_alert
 
     now = datetime.utcnow()
@@ -702,7 +700,7 @@ async def init_skills():
     for skill_id in SKILL_DEFINITIONS.keys():
         await _get_or_create_skill_db(skill_id)
 
-    # Mass-disable detector (2026-07-05 incident)
+    # Mass-disable detector
     try:
         await _check_mass_disable_on_boot()
     except Exception as exc:

@@ -1,7 +1,7 @@
-"""The one door into pings for code outside services/pings (AREA 3, 2026-10-11).
+"""The one door into pings for code outside services/pings.
 
-The iMessage listener, the send transport, AREA 2's tool loop, ``main.py``,
-the health report and AREA 1's gate import only this module. It holds what
+The iMessage listener, the send transport, the tool loop, ``main.py``,
+the health report and the speak gate import only this module. It holds what
 they share: the current-ping context that the transport and the tool loop
 write into, and the row insert the listener runs inside its own
 transaction. It reaches the runner lazily, so a caller never breaks when the
@@ -17,8 +17,9 @@ import importlib
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ _WIDTHS = {"channel": 20, "kind": 20, "status": 20, "source_ref": 255, "chat_ide
 
 # The ping a turn is answering. The runner sets a fresh dict (``new_context``)
 # around the reply turn. asyncio.to_thread and create_task copy the context,
-# so the send transport (in its worker thread) and AREA 2's tool loop mutate
+# so the send transport (in its worker thread) and the tool loop mutate
 # the SAME dict, and the runner reads what happened without waiting for a
 # ledger write.
 CURRENT_PING: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar(
@@ -85,6 +86,32 @@ def current_ping() -> Optional[Dict[str, Any]]:
     return CURRENT_PING.get()
 
 
+# A fired event a friend asked for in a ping (its ``event_metadata.ping``
+# stamp with ``third_party``), or what somebody who is not the owner asks in a phone call
+# (``call_ask``; no chat when their number is withheld). Not a live
+# ping — the runner, ``look`` and the reach service read ``CURRENT_PING`` —
+# only the scope the ask runs in, and whose what it starts for later is.
+FRIEND_EVENT: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar(
+    "friend_event", default=None)
+
+
+@contextmanager
+def friend_event_scope(stamp: Optional[Dict[str, Any]]) -> Iterator[None]:
+    """Run the block in a friend's scope when ``stamp`` says a friend asked."""
+    ctx = dict(stamp) if isinstance(stamp, dict) and stamp.get("third_party") else None
+    token = FRIEND_EVENT.set(ctx)
+    try:
+        yield
+    finally:
+        FRIEND_EVENT.reset(token)
+
+
+def current_scope() -> Optional[Dict[str, Any]]:
+    """The ask a turn answers for ``pings.scope``: the live ping, else a
+    friend's fired event or what a caller who is not the owner asks."""
+    return current_ping() or FRIEND_EVENT.get()
+
+
 def same_chat(ctx: Optional[Dict[str, Any]], chat: Optional[str]) -> bool:
     if not ctx:
         return False
@@ -104,19 +131,22 @@ def note_send_start(chat: Optional[str]) -> Optional[Dict[str, Any]]:
 
 
 def note_send_end(ctx: Optional[Dict[str, Any]], *, ok: bool, purpose: str = "tool",
-                  rowid: Optional[int] = None, route: Optional[str] = None, error: Optional[str] = None) -> None:
+                  rowid: Optional[int] = None, route: Optional[str] = None, error: Optional[str] = None,
+                  left_at: Optional[datetime] = None) -> None:
     """The transport, synchronously, after the send and its read-back and
-    before it returns. Sync; never raises."""
+    before it returns. ``left_at`` (naive UTC): when Messages had taken it;
+    the read-back up to ``at`` can be 5 s more. Sync; never raises."""
     if ctx is None:
         return
     with _LOCK:
         ctx["inflight"] = max(0, int(ctx.get("inflight", 0)) - 1)
+        at = utcnow()
         ctx["sends"].append({"ok": bool(ok), "purpose": purpose, "rowid": rowid, "route": route,
-                             "error": error, "at": utcnow()})
+                             "error": error, "at": at, "left_at": left_at or at})
 
 
 def note_tool(name: str, args: Any, ok: bool) -> None:
-    """AREA 2's executor, after every tool call, beside turn_ledger's note. Sync."""
+    """The executor, after every tool call, beside turn_ledger's note. Sync."""
     ctx = CURRENT_PING.get()
     if ctx is None:
         return
@@ -127,7 +157,7 @@ def note_tool(name: str, args: Any, ok: bool) -> None:
 
 
 def note_stop(**fields: Any) -> None:
-    """AREA 2's loop, as the turn ends: ``outcome`` (answered | honest_ending |
+    """the loop, as the turn ends: ``outcome`` (answered | honest_ending |
     deadline | turn_budget — the turn's own dollar cap, never the day's),
     ``stop_reason``, ``incomplete_reason``, ``error_class``, ``retryable``.
     Sync."""
@@ -201,7 +231,7 @@ async def create_ping(session, *, source_ref: str, channel: str, kind: str, from
 
 async def addressed_recently(chat_id: str, hours: float = 24) -> bool:
     """Did this chat ping Edward (any kind, any status but ``held``) within
-    ``hours``? AREA 2's recipient rule (b) and AREA 1's gate rule 10 read it.
+    ``hours``? the recipient rule (b) and the speak gate rule 10 read it.
     The rows are written whatever EDWARD_PINGS says. False on any error."""
     key = chat_key(chat_id)
     if not key:
@@ -223,7 +253,7 @@ async def addressed_recently(chat_id: str, hours: float = 24) -> bool:
 
 
 async def open_chats() -> Set[str]:
-    """Chat keys with a ping open or running. AREA 1 opens no speak turn there. Empty on error."""
+    """Chat keys with a ping open or running. No speak turn opens there. Empty on error."""
     try:
         from sqlalchemy import text as sql
 

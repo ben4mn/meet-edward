@@ -1,17 +1,4 @@
-"""The Today feed: what rises to "needs you", what folds into the digest.
-
-Today replaces the inbox. The inbox was a query result — every conversation
-Edward had flagged, plus every pending event — and on 2026-09-05 it said
-"26 things need you" when two were Ellis's. The composer here is where the
-judgment lives, as pure rules over plain dicts so they can be pinned:
-
-  * Only things with an action rise. Edward's recurring housekeeping crons
-    ("every 2h — sweep notified pushes") never do.
-  * Free-fed (window) pet items never alert; only timed doses do — the same
-    alert-fatigue rule as the household hub.
-  * Snoozed open loops stay quiet until their snooze passes.
-  * Recurring events that fired today collapse to one digest row each.
-"""
+"""The Today feed: what rises to "needs you", what folds into the digest."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -123,7 +110,7 @@ def test_escalated_heartbeat_ranks_above_open_loops_and_links_to_the_thread():
     inputs = TodayInputs(
         heartbeat=[
             {"id": "h1", "contact_name": "Ian Cho", "summary": "can we move to 2?",
-             "triage_status": "escalated", "created_at": _iso(NOW - timedelta(minutes=30)),
+             "triage_status": "escalated", "missed": "", "created_at": _iso(NOW - timedelta(minutes=30)),
              "conversation_id": "hb-conv"},
             {"id": "h2", "contact_name": "Promo", "summary": "SALE", "triage_status": "dismissed",
              "created_at": _iso(NOW - timedelta(minutes=5)), "conversation_id": None},
@@ -136,21 +123,6 @@ def test_escalated_heartbeat_ranks_above_open_loops_and_links_to_the_thread():
     assert [n["kind"] for n in out["needs"]] == ["heartbeat", "open_loop"]
     assert out["needs"][0]["href"] == "/chat?c=hb-conv"
     assert "Ian Cho" in out["needs"][0]["title"]
-
-
-def test_finished_worker_is_a_need_with_a_review_link():
-    inputs = TodayInputs(
-        workers=[{"id": "w1", "task_description": "Find Jordan's address", "status": "completed",
-                  "result_summary": "Found it", "worker_conversation_id": "wc1",
-                  "completed_at": _iso(NOW - timedelta(hours=2))},
-                 {"id": "w2", "task_description": "Running", "status": "running",
-                  "result_summary": None, "worker_conversation_id": "wc2", "completed_at": None}],
-    )
-    out = compose_today(inputs, now=NOW)
-    by_id = {n["id"]: n for n in out["needs"]}
-    assert set(by_id) == {"worker:w1"}
-    assert by_id["worker:w1"]["href"] == "/chat?c=wc1"
-    assert by_id["worker:w1"]["tone"] == "edward"
 
 
 def test_digest_collapses_recurring_fires_and_summarises_triage():
@@ -166,7 +138,7 @@ def test_digest_collapses_recurring_fires_and_summarises_triage():
     )
     out = compose_today(inputs, now=NOW)
     titles = [d["title"] for d in out["did"]]
-    # Plain words (review 2026-09-26): "Triaged 50 messages, noted 3,
+    # Plain words: "Triaged 50 messages, noted 3,
     # escalated 0" was the heartbeat's jargon.
     assert titles[0] == "Read 50 messages"
     triage = out["did"][0]
@@ -194,7 +166,7 @@ def test_conversations_are_owners_only_and_thoughts_are_counted():
 
 # --- the wishlist ------------------------------------------------------------
 #
-# Self-evolution is gone (2026-09-12). A wish is Edward asking Ellis for a
+# Self-evolution is gone. A wish is Edward asking Ellis for a
 # feature: it shows in the digest so Ellis sees it, never as a decision.
 
 def test_a_wish_is_digest_only_and_links_to_the_wishlist():
@@ -207,9 +179,9 @@ def test_a_wish_is_digest_only_and_links_to_the_wishlist():
     rows = [d for d in out["did"] if d["kind"] == "wish"]
     assert len(rows) == 1
     assert rows[0]["id"] == "wish:w1"
-    assert rows[0]["title"] == "Wished for: Read PDF attachments"
+    assert rows[0]["title"] == "On my list: Read PDF attachments"
     assert rows[0]["detail"].startswith("Ellis sent a vet invoice")
-    assert rows[0]["href"] == "/settings/wishlist"
+    assert rows[0]["href"] == "/settings/wishlist?id=w1"
     assert rows[0]["at"] == _iso(NOW - timedelta(hours=1))
 
 
@@ -233,19 +205,19 @@ def test_a_note_that_needs_owner_is_a_need_and_a_plain_note_is_digest():
     assert "note:n2" in did_ids and "note:n1" not in did_ids
 
 
-def test_escalated_messages_from_one_thread_collapse_into_one_need():
-    """2026-09-21: a busy group chat put "Nico Fern needs a reply" on
+def test_messages_from_one_thread_collapse_into_one_need():
+    """A busy group chat put "Nico Fern needs a reply" on
     Today five times (31 escalations from Quinn, 28 from Sasha in a day).
     One thread is one need — the newest message carries it, the count shows."""
     inputs = TodayInputs(heartbeat=[
-        {"id": "h1", "contact_name": "Nico Fern", "summary": "you coming?", "triage_status": "escalated",
+        {"id": "h1", "contact_name": "Nico Fern", "summary": "you coming?", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=50)), "conversation_id": "group-conv", "chat_identifier": "chat805"},
-        {"id": "h2", "contact_name": "Quinn", "summary": "bring the cards", "triage_status": "escalated",
+        {"id": "h2", "contact_name": "Theo", "summary": "bring the cards", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=20)), "conversation_id": "group-conv", "chat_identifier": "chat805"},
-        {"id": "h3", "contact_name": "Nico Fern", "summary": "??", "triage_status": "escalated",
+        {"id": "h3", "contact_name": "Nico Fern", "summary": "??", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=5)), "conversation_id": "group-conv", "chat_identifier": "chat805"},
-        {"id": "h4", "contact_name": "Rowan", "summary": "ETA?", "triage_status": "escalated",
-         "created_at": _iso(NOW - timedelta(minutes=10)), "conversation_id": "rowan-conv", "chat_identifier": "+15550120"},
+        {"id": "h4", "contact_name": "Rowan", "summary": "ETA?", "triage_status": "escalated", "missed": "",
+         "created_at": _iso(NOW - timedelta(minutes=10)), "conversation_id": "rowan-conv", "chat_identifier": "+1201"},
     ])
     out = compose_today(inputs, now=NOW)
     hb = [n for n in out["needs"] if n["kind"] == "heartbeat"]
@@ -259,12 +231,30 @@ def test_escalated_messages_from_one_thread_collapse_into_one_need():
     assert "messages" not in rowan["detail"] and rowan["detail"] == "ETA?"
 
 
+def test_a_text_is_a_card_only_when_owner_missed_it():
+    """Every text nobody had read yet said "<name> needs a reply" for a minute or two."""
+    def text(eid, **kw):
+        return {"id": eid, "source": "imessage", "contact_name": "Theo", "summary": "Ellis can I use your app?",
+                "triage_status": "escalated", "created_at": _iso(NOW - timedelta(minutes=3)), "chat_identifier": eid, **kw}
+
+    out = compose_today(TodayInputs(heartbeat=[
+        text("new"),
+        text("mom", contact_name="Mom", missed="asked if you can bring the salad", triage_status="dismissed",
+             created_at=_iso(NOW - timedelta(hours=30))),
+        text("grp", chat_name="Poker", missed="asked if your app works offline", notified_at=NOW,
+             notification_batch_id="notice:1"),
+    ]), now=NOW)
+    assert {n["id"]: (n["title"], n["detail"]) for n in out["needs"]} == {
+        "heartbeat:mom": ("You may have missed Mom", "Asked if you can bring the salad"),
+        "heartbeat:grp": ("You may have missed Theo", "Poker: Asked if your app works offline")}
+
+
 def test_escalations_without_a_thread_collapse_by_chat_identifier_then_stand_alone():
     inputs = TodayInputs(heartbeat=[
-        {"id": "h1", "sender": "+15550119", "summary": "a", "triage_status": "escalated",
-         "created_at": _iso(NOW - timedelta(minutes=9)), "conversation_id": None, "chat_identifier": "+15550119"},
-        {"id": "h2", "sender": "+15550119", "summary": "b", "triage_status": "escalated",
-         "created_at": _iso(NOW - timedelta(minutes=8)), "conversation_id": None, "chat_identifier": "+15550119"},
+        {"id": "h1", "sender": "+1919", "summary": "a", "triage_status": "escalated", "missed": "",
+         "created_at": _iso(NOW - timedelta(minutes=9)), "conversation_id": None, "chat_identifier": "+1919"},
+        {"id": "h2", "sender": "+1919", "summary": "b", "triage_status": "escalated", "missed": "",
+         "created_at": _iso(NOW - timedelta(minutes=8)), "conversation_id": None, "chat_identifier": "+1919"},
         {"id": "h3", "sender": "someone", "summary": "c", "triage_status": "mention",
          "created_at": _iso(NOW - timedelta(minutes=7)), "conversation_id": None},
     ])
@@ -274,7 +264,7 @@ def test_escalations_without_a_thread_collapse_by_chat_identifier_then_stand_alo
 
 
 def test_a_note_without_a_link_still_ships_an_href_and_a_tone():
-    """2026-09-21/22: the mind's `leave_note` writes notes without a URL; the
+    """The mind's `leave_note` writes notes without a URL; the
     note need shipped no `href`, the Today page handed `undefined` to Next's
     <Link>, and every open of the PWA died on "Application error: a
     client-side exception has occurred" (TypeError: Cannot destructure
@@ -296,7 +286,7 @@ def test_every_need_carries_the_fields_the_page_renders():
     """The page trusts these; a missing one is a white screen, not a blank card."""
     at = _iso(NOW - timedelta(minutes=10))
     inputs = TodayInputs(
-        heartbeat=[{"id": "h1", "contact_name": "Jordan", "summary": "?", "triage_status": "escalated",
+        heartbeat=[{"id": "h1", "contact_name": "Ian", "summary": "?", "triage_status": "escalated", "missed": "",
                     "created_at": at, "conversation_id": "hb-conv"}],
         open_loops=[{"id": "l1", "description": "x", "priority": 0.95, "status": "open", "snooze_until": None}],
         events=[{"id": "e1", "description": "Call the vet", "next_fire_at": _iso(NOW + timedelta(hours=3)),
@@ -313,7 +303,7 @@ def test_every_need_carries_the_fields_the_page_renders():
         assert isinstance(need.get("actions"), list), need["id"]
 
 
-# --- needs you, without the flood (UX pass 2026-09-25) -------------------------
+# --- needs you, without the flood -------------------------
 #
 # The audit found 15 unexpired needs_you notes in a day, seven identical
 # "Which is right?" cards within 41 s (the surplus contradictions job), and
@@ -351,6 +341,23 @@ def test_note_needs_are_capped_and_the_rest_is_an_overflow_count():
     assert out["overflow"]["note"] == 3
 
 
+def test_a_question_comes_before_the_reminders_and_is_never_in_the_overflow():
+    """One tap answers it and Edward goes on; five cards show before "Show N more"."""
+    ask = {"question": "Which flight?", "choices": [{"label": "Delta"}, {"label": "United"}], "pick": 1}
+    inputs = TodayInputs(
+        open_loops=[{"id": f"l{i}", "description": f"loop {i}", "priority": 0.9, "status": "open",
+                     "snooze_until": None} for i in range(3)],
+        notes=[_note(f"n{i}", f"Note {i}", minutes_ago=i) for i in range(4)]
+        + [{**_note("q", "Springfield on Friday", minutes_ago=90), "ask": ask}],
+        pursuits=[{"id": "p1", "title": "The fence", "status": "active",
+                   "waiting_on_owner": {"question": "Fence One or Fence Two?", "choices": []}}],
+    )
+    out = compose_today(inputs, now=NOW)
+    assert [n["id"] for n in out["needs"]] == [
+        "pursuit_wait:p1", "note:q", "open_loop:l0", "open_loop:l1", "open_loop:l2", "note:n0", "note:n1", "note:n2"]
+    assert out["overflow"]["note"] == 1
+
+
 def test_every_note_need_can_be_cleared_with_done():
     inputs = TodayInputs(notes=[
         _note("q1", "Which is right?", minutes_ago=1),
@@ -368,69 +375,22 @@ def test_every_note_need_can_be_cleared_with_done():
     assert group_done["body"] == {"also": ["q2"]}  # the whole card goes
 
 
-def test_a_contradiction_note_opens_the_flag_in_the_dreaming_panel():
-    """The flag lives in the Dreaming panel; /settings/memories ignored it."""
-    inputs = TodayInputs(notes=[_note("q1", "Which is right?", href="/settings/memories?flag=f-7")])
-    out = compose_today(inputs, now=NOW)
-    need = next(n for n in out["needs"] if n["kind"] == "note")
-    assert need["href"] == "/settings/dreaming?flag=f-7"
-    assert next(a for a in need["actions"] if a["id"] == "open")["url"] == "/settings/dreaming?flag=f-7"
-
-
-def test_a_contradiction_can_be_answered_on_today():
-    inputs = TodayInputs(
-        notes=[_note("q1", "Which is right?", "Is your dentist Dr. Hale or Dr. Park?",
-                     href="/settings/dreaming?flag=f-7")],
-        flags={"f-7": {"resolved": False, "memory_a": "Ellis's dentist is Dr. Hale",
-                       "memory_b": "Ellis's dentist is Dr. Park"}},
-    )
-    need = next(n for n in compose_today(inputs, now=NOW)["needs"] if n["kind"] == "note")
-    choice = need["choice"]
-    assert choice["flag_id"] == "f-7"
-    assert choice["question"] == "Is your dentist Dr. Hale or Dr. Park?"
-    assert [(o["id"], o["text"]) for o in choice["options"]] == [
-        ("a", "Ellis's dentist is Dr. Hale"), ("b", "Ellis's dentist is Dr. Park")]
-    by_id = {a["id"]: a for a in need["actions"]}
-    for opt in choice["options"]:
-        act = by_id[opt["action_id"]]
-        assert act["method"] == "POST"
-        assert act["url"] == "/api/consolidation/flags/f-7/resolve"
-        assert act["body"] == {"keep": opt["id"]}
-    assert "done" in by_id  # "not now" is still one tap
-
-
-def test_an_answered_contradiction_leaves_today_and_the_next_one_takes_the_card():
-    inputs = TodayInputs(
-        notes=[_note("q1", "Which is right?", "first?", href="/settings/dreaming?flag=f-1", minutes_ago=1),
-               _note("q2", "Which is right?", "second?", href="/settings/dreaming?flag=f-2", minutes_ago=2)],
-        flags={"f-2": {"resolved": False, "memory_a": "A", "memory_b": "B"}},  # f-1 answered (gone)
-    )
+def test_a_leftover_contradiction_note_leaves_today():
+    """The flags left with the consolidation loop: a note that still links to one is a question nobody
+    can answer, so it is dropped."""
+    inputs = TodayInputs(notes=[
+        _note("q1", "Which is right?", href="/settings/dreaming?flag=f-7", minutes_ago=1),
+        _note("q2", "Which is right?", href="/settings/memories?flag=f-8&ask=rewrite", minutes_ago=2),
+        _note("p1", "Your passport expires soon", minutes_ago=3),
+    ])
     notes = [n for n in compose_today(inputs, now=NOW)["needs"] if n["kind"] == "note"]
-    assert len(notes) == 1
-    assert notes[0]["id"] == "note:q2" and notes[0]["count"] == 1
-    assert notes[0]["choice"]["flag_id"] == "f-2"
-
-
-def test_a_rewrite_question_links_but_offers_no_inline_choice():
-    inputs = TodayInputs(
-        notes=[_note("q1", "Which is right?", 'I have a memory that says "x". Should it say "y" instead?',
-                     href="/settings/dreaming?flag=f-3&ask=rewrite")],
-        flags={"f-3": {"resolved": False, "memory_a": "x", "memory_b": "z"}},
-    )
-    need = next(n for n in compose_today(inputs, now=NOW)["needs"] if n["kind"] == "note")
-    assert "choice" not in need
-    assert need["href"].startswith("/settings/dreaming?flag=f-3")
-
-
-def test_when_flags_cannot_be_read_contradiction_notes_stay_without_a_choice():
-    inputs = TodayInputs(notes=[_note("q1", "Which is right?", href="/settings/dreaming?flag=f-9")], flags=None)
-    need = next(n for n in compose_today(inputs, now=NOW)["needs"] if n["kind"] == "note")
-    assert "choice" not in need
+    assert [n["id"] for n in notes] == ["note:p1"]
+    assert all("choice" not in n for n in notes)
 
 
 def test_a_heartbeat_need_can_be_cleared_with_done():
     inputs = TodayInputs(heartbeat=[
-        {"id": "h1", "contact_name": "Jordan", "summary": "?", "triage_status": "escalated",
+        {"id": "h1", "contact_name": "Ian", "summary": "?", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=5)), "conversation_id": "hb", "chat_identifier": "+1"},
     ])
     [need] = compose_today(inputs, now=NOW)["needs"]
@@ -441,7 +401,7 @@ def test_a_heartbeat_need_can_be_cleared_with_done():
 
 def test_heartbeat_needs_are_capped_at_five_threads_with_an_overflow():
     inputs = TodayInputs(heartbeat=[
-        {"id": f"h{i}", "contact_name": f"P{i}", "summary": "hi", "triage_status": "escalated",
+        {"id": f"h{i}", "contact_name": f"P{i}", "summary": "hi", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=i + 1)), "conversation_id": f"c{i}", "chat_identifier": f"x{i}"}
         for i in range(8)
     ])
@@ -464,7 +424,7 @@ def test_a_starting_soon_calendar_event_is_an_event_need_not_a_reply():
     assert "reply" not in need["title"].lower() and "reply" not in need["detail"].lower()
     assert need["tone"] == "info"
     assert need["at"] == _iso(start)
-    # Lower-case am/pm like the rest of Today (review 2026-09-26).
+    # Lower-case am/pm like the rest of Today.
     assert need["detail"] == "Starts at 9:06 pm"  # local start time (8:41 pm + 25 min in Springfield)
     assert need["href"].startswith("/")
     assert any(a["id"] == "done" and a["url"] == "/api/today/heartbeat/cal1/done" for a in need["actions"])
@@ -539,6 +499,22 @@ def test_the_minds_wakes_fold_into_one_row():
     assert row["at"] == _iso(NOW - timedelta(minutes=10))
     assert row["detail"] == "Nothing new since the last look."
     assert row["count"] == 5
+
+
+def test_the_wakes_row_also_counts_today_alone():
+    """The day's wakes are counted from midnight."""
+    midnight = datetime(2026, 12, 21, 6, 0, tzinfo=timezone.utc)  # Ellis's
+    wakes = [{"id": i, "at": _iso(midnight + timedelta(hours=h)), "source": "self", "outcome": outcome, "note": "."}
+             for i, (h, outcome) in enumerate([(-8, "acted"), (-2, "acted"), (0.2, "acted"), (8, "left_alone"),
+                                               (8.5, "skipped"), (14, "acted")])]
+    counts = {}
+    for hour in (0.1, 0.5, 9, 15):
+        now = midnight + timedelta(hours=hour)
+        so_far = [w for w in wakes if w["at"] <= _iso(now)]
+        [row] = [d for d in compose_today(TodayInputs(wakes=so_far), now=now, tz_name="America/Chicago")["did"]
+                 if d["kind"] == "wakes"]
+        counts[hour] = (row["count"], row["count_today"], row["acted_today"])
+    assert counts == {0.1: (2, 0, 0), 0.5: (3, 1, 1), 9: (4, 2, 1), 15: (4, 3, 2)}
 
 
 def test_the_triage_row_says_how_many_were_for_owner():
@@ -656,8 +632,8 @@ def test_presence_says_what_edward_is_listening_to_and_when_his_mind_last_woke()
         ],
     )
     p = compose_today(inputs, now=NOW)["presence"]
-    # An old status that still carries a calendar track: the track is gone
-    # (2026-10-11), so it is never listed as something Edward listens to.
+    # An old status that still carries a calendar track: the track is gone,
+    # so it is never listed as something Edward listens to.
     assert p["listening"] == ["imessage"]
     assert p["last_look_at"] == "2026-09-06T01:39:00Z"
     m = p["mind"]
@@ -673,6 +649,8 @@ def test_presence_is_honest_when_the_heartbeat_is_down_or_unknown():
     down = compose_today(TodayInputs(status={**_STATUS, "running": False}), now=NOW)["presence"]
     assert down["listening"] == []
     unknown = compose_today(TodayInputs(), now=NOW)["presence"]
+    assert unknown["spent_today_usd"] is None
+    assert compose_today(TodayInputs(spent_today=1.837), now=NOW)["presence"]["spent_today_usd"] == 1.84
     assert unknown["listening"] is None
     assert unknown["mind"]["last_wake_at"] is None and unknown["mind"]["next_wake_at"] is None
 
@@ -708,7 +686,7 @@ def test_a_calendar_event_the_mind_path_escalated_is_still_an_event_need():
          "summary": f"Dentist — {start.isoformat()} to {end.isoformat()}",
          "triage_status": "escalated", "created_at": _iso(NOW - timedelta(minutes=3)),
          "conversation_id": None, "chat_identifier": None},
-        {"id": "msg", "source": "imessage", "contact_name": "Jordan", "summary": "?", "triage_status": "escalated",
+        {"id": "msg", "source": "imessage", "contact_name": "Ian", "summary": "?", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=4)), "conversation_id": "hb", "chat_identifier": "+1"},
     ])
     needs = compose_today(inputs, now=NOW)["needs"]
@@ -716,7 +694,7 @@ def test_a_calendar_event_the_mind_path_escalated_is_still_an_event_need():
     assert set(by_kind) == {"calendar", "heartbeat"}
     assert by_kind["calendar"]["title"] == "Dentist in 2h"
     assert by_kind["calendar"]["id"] == "calendar:cal2"
-    assert by_kind["heartbeat"]["title"] == "Jordan needs a reply"
+    assert by_kind["heartbeat"]["title"] == "You may have missed Ian"
 
 
 def test_calendar_summaries_parse_in_both_listener_forms():
@@ -733,7 +711,7 @@ def test_an_escalated_email_says_it_is_an_email_not_a_reply():
     """The mind path escalates email too (the listener's row: no contact,
     no thread, summary "From <sender>: <subject>"). "frontdesk@… needs a
     reply" read like a text; an email card says who emailed and about what,
-    with its own icon kind (2026-09-26)."""
+    with its own icon kind."""
     inputs = TodayInputs(heartbeat=[
         {"id": "em1", "source": "email", "sender": "frontdesk@vet.example", "contact_name": None,
          "chat_name": None, "summary": "From frontdesk@vet.example: Biscuit's bloodwork results",
@@ -743,7 +721,7 @@ def test_an_escalated_email_says_it_is_an_email_not_a_reply():
          "chat_name": None, "summary": "From Dana Whitfield <dana@example.com>: (no subject)",
          "triage_status": "escalated", "created_at": _iso(NOW - timedelta(minutes=20)),
          "conversation_id": None, "chat_identifier": None},
-        {"id": "msg", "source": "imessage", "contact_name": "Jordan", "summary": "?", "triage_status": "escalated",
+        {"id": "msg", "source": "imessage", "contact_name": "Ian", "summary": "?", "triage_status": "escalated", "missed": "",
          "created_at": _iso(NOW - timedelta(minutes=4)), "conversation_id": "hb", "chat_identifier": "+1"},
     ])
     needs = {n["id"]: n for n in compose_today(inputs, now=NOW)["needs"]}
@@ -759,7 +737,7 @@ def test_an_escalated_email_says_it_is_an_email_not_a_reply():
     assert gmail["title"] == "Dana Whitfield emailed you", "a display name wins; no subject, no colon"
 
     assert needs["heartbeat:msg"]["kind"] == "heartbeat"
-    assert needs["heartbeat:msg"]["title"] == "Jordan needs a reply"
+    assert needs["heartbeat:msg"]["title"] == "You may have missed Ian"
 
 
 def test_a_long_email_subject_is_clipped_on_the_card():
@@ -772,3 +750,32 @@ def test_a_long_email_subject_is_clipped_on_the_card():
     [need] = compose_today(inputs, now=NOW)["needs"]
     assert need["title"].startswith("parker@example.com emailed you: Re: the quarterly planning")
     assert len(need["title"]) <= 140 and need["title"].endswith("…")
+
+
+# A reminder Edward set for himself is not waiting on Ellis.
+
+def _reminder(**kw):
+    e = {"id": "e9", "description": "Domain expires Dec 23. Renew or let go.",
+         "next_fire_at": _iso(NOW + timedelta(hours=11)), "recurrence_pattern": None,
+         "status": "pending", "created_by": "edward"}
+    e.update(kw)
+    return e
+
+
+def test_an_upcoming_reminder_card_carries_a_done_that_keeps_the_reminder():
+    out = compose_today(TodayInputs(events=[_reminder()]), now=NOW)
+    [need] = out["needs"]
+    done = [a for a in need["actions"] if a["id"] == "done"]
+    assert done, need["actions"]
+    assert done[0]["method"] == "POST"
+    assert done[0]["url"] == "/api/today/event/e9/done"
+    assert done[0]["primary"] is True
+
+
+def test_a_reminder_owner_marked_done_leaves_today_and_the_count():
+    from services.today_service import needs_count
+
+    stamped = _reminder(today_done_at=_iso(NOW - timedelta(minutes=2)))
+    out = compose_today(TodayInputs(events=[stamped]), now=NOW)
+    assert out["needs"] == []
+    assert needs_count(out) == 0

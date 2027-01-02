@@ -1,26 +1,7 @@
-"""Memory becomes his — mind rebuild Phase 1 (docs/mind-rebuild-plan-2026-09-18.md).
-
-One store holds what Edward heard, read, thought, decided and did. Two
-columns make those distinguishable at retrieval:
-
-  * ``origin``: heard (Ellis said it), read (a message, email, page or screen
-    Edward read), thought (something Edward concluded or decided), did (an
-    action Edward took, with its outcome)
-  * ``about``: owner, contact, self, world
-
-``memory_type`` gains ``intention`` — a thing Edward has decided to do or
-watch, with ``valid_until`` as its horizon.
-
-``origin`` is orthogonal to ``tier``: a thought is an observation until it
-is reinforced, then a belief, then knowledge. The ladder is untouched.
-
-The extraction-only ``about_owner`` flag (never stored) is replaced by the
-``about`` column; the old key is still accepted from the extractor.
-"""
+"""Memory becomes his."""
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -164,8 +145,8 @@ async def test_update_memory_accepts_intention_type_and_about(clean_db):
 
 
 @pytest.mark.integration
-async def test_a_reinforced_thought_climbs_the_tier_ladder(clean_db):
-    """The same thought reached three times is a belief — by the existing ladder."""
+async def test_a_reinforced_thought_is_counted(clean_db):
+    """The same thought reached three times is one row, reinforced twice."""
     from services.memory_service import Memory, get_memory_by_id, store_memories_with_conflict_detection
 
     def thought():
@@ -173,34 +154,12 @@ async def test_a_reinforced_thought_climbs_the_tier_ladder(clean_db):
                       importance=0.6, origin="thought", about="self")
 
     first = (await store_memories_with_conflict_detection([thought()]))[0]
-    assert first.tier == "observation"
     await store_memories_with_conflict_detection([thought()])
     third = (await store_memories_with_conflict_detection([thought()]))[0]
     assert third.id == first.id
     row = await get_memory_by_id(first.id)
     assert row.reinforcement_count == 2
-    assert row.tier == "belief"
     assert row.origin == "thought" and row.about == "self"
-
-
-@pytest.mark.integration
-async def test_thoughts_are_queued_for_the_graph(clean_db, monkeypatch):
-    """A thought enters the memory graph the same way a fact about Ellis does."""
-    from sqlalchemy import select
-
-    from services.database import GraphIngestQueueModel, async_session
-    from services.memory_service import Memory, store_memory
-
-    monkeypatch.setenv("GRAPHITI_ENABLED", "true")
-    stored = await store_memory(
-        Memory(id=None, content="I am watching Acme for Ellis", memory_type="intention", importance=0.6,
-               origin="thought", about="self")
-    )
-    for _ in range(10):  # the dual-write is a fire-and-forget task
-        await asyncio.sleep(0.01)
-    async with async_session() as s:
-        rows = (await s.execute(select(GraphIngestQueueModel).where(GraphIngestQueueModel.memory_id == stored.id))).scalars().all()
-    assert len(rows) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +229,7 @@ def test_prompt_describes_origin_and_about_for_every_profile():
         build_extraction_prompt,
     )
 
-    # scheduled_event: memory audit §7.1 (2026-09-27), the trigger is Edward's own words.
+    # scheduled_event: the trigger is Edward's own words.
     assert VALID_EXTRACTION_PROFILES == ("chat", "heartbeat", "mind", "scheduled_event")
     for profile in VALID_EXTRACTION_PROFILES:
         p = build_extraction_prompt("USER: hi", "None", profile=profile)
@@ -338,7 +297,7 @@ async def test_extraction_keeps_assistant_decision_as_thought(monkeypatch):
         extraction_profile="mind",
     )
     by_origin = {m.origin: m for m in stored}
-    # A wake's pack is not Ellis speaking (H1, 2026-09-27): what the extractor
+    # A wake's pack is not Ellis speaking: what the extractor
     # called "heard" there is something Edward read.
     assert "heard" not in by_origin
     assert by_origin["read"].about == "owner"

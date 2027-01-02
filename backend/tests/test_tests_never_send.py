@@ -1,4 +1,4 @@
-"""No test may send a real message (critique #1, 2026-10-11).
+"""No test may send a real message.
 
 The toolset removed the taint approval hold from the send path, so the
 suite itself refuses the programs that reach Ellis's Messages: ``osascript``
@@ -47,8 +47,7 @@ async def test_send_message_with_nothing_patched_sends_nothing(monkeypatch):
 
 
 class TestDryRun:
-    """The judgement check runs the real model on real scenarios (critique
-    #1): ``EDWARD_DRY_RUN_OUTWARD=1`` (the eval sets it) or a policy's
+    """The judgement check runs the real model on real scenarios: ``EDWARD_DRY_RUN_OUTWARD=1`` (the eval sets it) or a policy's
     ``dry_run_outward`` makes the executor record every outward,
     surface-changing or committing call — and anything in Ellis's Chrome or
     the shell — without running it, whoever built the tool."""

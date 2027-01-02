@@ -1,8 +1,7 @@
 // Which chat messages are Edward's signal packs, and the one line a folded
 // pack shows. Pure; pinned in __tests__/packMessage.test.ts.
 //
-// Why (2026-09-25, owner feedback: "his thinking is confusing to read and
-// all over the place"): every wake of the mind is an ordinary turn in `edward-mind` whose
+// Why (2026-09-25: his thinking was hard to read): every wake of the mind is an ordinary turn in `edward-mind` whose
 // "user" message is the raw pack — 10–20K chars starting `[WAKE: <reason>]`
 // (mind_service.render_pack) or `[EXPRESSION PULSE]` (the surfaces pulse's
 // trigger). As chat bubbles they buried his answers. The chat folds any long

@@ -1,11 +1,4 @@
-"""html_hosting must not report 'connected' for a key it never tried.
-
-Regression origin (2026-08-25): get_status() returned
-{"status": "connected", "status_message": "API key configured"} whenever the
-env var was non-empty. A revoked or typo'd key would still show green in the
-settings UI, so there was no way to tell a credential problem from anything
-else. (The key turned out to be valid; the UI simply could not have told us.)
-"""
+"""html_hosting must not report 'connected' for a key it never tried."""
 
 import pytest
 

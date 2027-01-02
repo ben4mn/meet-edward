@@ -1,17 +1,4 @@
-"""
-Regression test for the session briefing tz-mismatch.
-
-The Postgres schema stores `conversations.updated_at` (and every other
-DateTime in this project) as `TIMESTAMP WITHOUT TIME ZONE`. Adding a
-`tzinfo=UTC` attribute to the value before feeding it back into another
-WHERE clause breaks asyncpg with:
-
-  invalid input for query argument $1: ... (can't subtract
-  offset-naive and offset-aware datetimes)
-
-`get_last_conversation_end()` must therefore return a tz-NAIVE datetime
-so the downstream `gather_briefing_data(since=...)` comparisons work.
-"""
+"""The session briefing prints times in the owner's zone."""
 
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch

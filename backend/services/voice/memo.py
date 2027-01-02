@@ -66,12 +66,3 @@ def compose_memo_message(typed_text: str, transcript: str) -> str:
     if typed:
         return f"{typed}\n\n{said}"
     return said
-
-
-def memo_title(transcript: str) -> str:
-    said = (transcript or "").strip()
-    if not said:
-        return "Voice memo"
-    if len(said) <= 50:
-        return said
-    return said[:50].rstrip() + "..."

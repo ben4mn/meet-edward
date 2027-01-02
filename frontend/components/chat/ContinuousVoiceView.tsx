@@ -45,6 +45,9 @@ interface ContinuousVoiceViewProps {
   /** Who is speaking: "app" (the default) is the owner; the household hub
    *  passes "hub", whose turns the backend runs as `hub_voice`, not as the owner. */
   surface?: VoiceSurface;
+  /** What voice said when it failed (the mic, the link, the turn). The hub
+   *  reports it to the backend: nobody can read the Pi's screen from the Mac. */
+  onError?: (message: string) => void;
 }
 
 const MODE_STORAGE_KEY = "edward-voice-mode";
@@ -222,6 +225,7 @@ export function ContinuousVoiceView({
   onConversationCreated,
   onPhase,
   surface = "app",
+  onError,
 }: ContinuousVoiceViewProps) {
   const { state, connect, disconnect, interrupt, pttPress, pttRelease, getMicLevel, getOutputLevel, unlock } =
     useVoiceSession(surface);
@@ -269,6 +273,10 @@ export function ContinuousVoiceView({
     onPhase?.(phase);
   }, [phase, onPhase]);
   useEffect(() => () => onPhase?.(null), [onPhase]);
+
+  useEffect(() => {
+    if (state.phase === "error") onError?.(state.lostConnection ? "The voice link dropped." : state.errorMessage || "Voice error");
+  }, [state.phase, state.lostConnection, state.errorMessage, onError]);
 
   // Beats: the one that matters from each change of state.
   const prevRef = useRef<VoiceViewState>(state);

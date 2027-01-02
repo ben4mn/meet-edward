@@ -1,13 +1,4 @@
-"""A session that is in use keeps living.
-
-The cookie and the JWT inside it lasted exactly 30 days from login and
-nothing ever renewed them, so every device hit a cliff: on 2026-09-20 at
-22:3x the /screen tab in Ellis's Chrome went from 200s to 85,000 401s in a
-day (its pollers never re-authenticate), and the phone PWA was due the
-same fate. The middleware now re-issues the cookie whenever a valid token
-has less than half its life left — a device used weekly never expires,
-one left in a drawer still does.
-"""
+"""A session that is in use keeps living."""
 
 from __future__ import annotations
 

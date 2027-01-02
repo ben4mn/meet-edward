@@ -1,10 +1,4 @@
-"""``TurnPolicy`` (tools-spec §5.2): what a turn may do, enforced by the
-executor instead of by hiding tools.
-
-The toolset is the same 14 tools on every surface; a wake that may not
-reach people gets an honest refusal, never a missing tool. A policy that
-nobody set is fail-closed for every turn Ellis is not part of.
-"""
+"""``TurnPolicy``: what a turn may do, enforced by the executor instead of by hiding tools."""
 
 from __future__ import annotations
 
@@ -21,8 +15,12 @@ class TestDefaults:
         p = P.default_policy(source)
         assert (p.owner_asked, p.may_reach_people, p.may_push) == (True, True, True)
 
-    @pytest.mark.parametrize("source", ["mind", "pulse", "heartbeat", "worker", "background", "ping", None, "",
-                                        "something-new"])
+    @pytest.mark.parametrize("source", ["mind", "pulse", "heartbeat", "worker", "hub_voice"])
+    def test_edwards_own_turns_and_the_house_may_reach(self, source):
+        p = P.default_policy(source)
+        assert (p.owner_asked, p.may_reach_people, p.may_push) == (False, True, True)
+
+    @pytest.mark.parametrize("source", ["background", "ping", None, "", "something-new"])
     def test_everything_else_is_fail_closed(self, source):
         p = P.default_policy(source)
         assert (p.owner_asked, p.may_reach_people, p.may_push) == (False, False, False)
@@ -49,16 +47,16 @@ class TestDefaults:
         assert p.reply_to == ("chat1", "chat2")
 
     def test_a_ping_reply_turn_posts_its_final_text(self):
-        """AREA 3's runner posts the final text of a must-answer ping, so the
-        reply check never forces an extra round there (critique #23)."""
+        """the runner posts the final text of a must-answer ping, so the
+        reply check never forces an extra round there."""
         assert P.TurnPolicy(source="ping", reply_to=("c",)).final_text_answers()
         assert P.TurnPolicy(source="ping_owner", reply_to=("c",)).final_text_answers()
         assert not P.TurnPolicy(source="mind", reply_to=("c",)).final_text_answers()
         assert not P.TurnPolicy(source="ping", reply_to=("c",), final_text_is_reply=False).final_text_answers()
 
-    def test_third_party_grants_the_full_toolset(self):
-        """Ellis, 2026-10-11 06:30: friends' pings run with the full toolset.
-        The field exists so AREA 3's runner runs them; it narrows nothing."""
+    def test_third_party_alone_refuses_nothing(self):
+        """The field marks a friend's ping; what one may use is narrowed at the
+        tool boundary (``services/pings/scope.py``)."""
         p = P.TurnPolicy(source="ping", third_party=True)
         assert p.third_party is True
         assert P.scope_refusal(p, "bash", {"command": "ls"}) is None
@@ -66,9 +64,12 @@ class TestDefaults:
 
 
 class TestTheTurnDollarCap:
-    def test_defaults_by_whose_turn(self, monkeypatch):
+    @pytest.fixture(autouse=True)
+    def _unset(self, monkeypatch):
         monkeypatch.delenv("EDWARD_TURN_MAX_USD", raising=False)
         monkeypatch.delenv("EDWARD_AUTONOMOUS_TURN_MAX_USD", raising=False)
+
+    def test_defaults_by_whose_turn(self):
         assert P.TurnPolicy(source="chat", owner_asked=True).turn_cap_usd() == 3.0
         assert P.TurnPolicy(source="mind").turn_cap_usd() == 1.0
 
@@ -78,6 +79,11 @@ class TestTheTurnDollarCap:
         assert P.TurnPolicy(source="chat", owner_asked=True).turn_cap_usd() == 5.0
         assert P.TurnPolicy(source="mind").turn_cap_usd() == 0.5
         assert P.TurnPolicy(source="mind", max_turn_usd=2.0).turn_cap_usd() == 2.0
+
+    @pytest.mark.parametrize("off", ["", "0"])
+    def test_empty_or_zero_is_no_cap(self, monkeypatch, off):
+        monkeypatch.setenv("EDWARD_TURN_MAX_USD", off)
+        assert P.TurnPolicy(source="chat", owner_asked=True).turn_cap_usd() is None
 
     def test_a_bad_env_value_falls_back(self, monkeypatch):
         monkeypatch.setenv("EDWARD_TURN_MAX_USD", "lots")
@@ -96,10 +102,10 @@ class TestTheCurrentPolicy:
     def test_outside_a_scope_it_follows_the_turn_ledger(self):
         from services import turn_ledger
 
-        rec = turn_ledger.begin_turn(conversation_id="c", source="mind", model="m", provider="p", message="x")
+        rec = turn_ledger.begin_turn(conversation_id="c", source="mind", model="m", message="x")
         try:
             assert P.current_policy().source == "mind"
-            assert P.current_policy().may_reach_people is False
+            assert P.current_policy().may_reach_people is True
         finally:
             turn_ledger.end_turn(rec, "completed")
 
@@ -107,67 +113,23 @@ class TestTheCurrentPolicy:
         assert P.current_policy().may_reach_people is False
 
 
-class TestLegacyCallers:
-    """A caller that still passes ``allowed_tools`` / ``required_tools`` (AREA
-    1 and 3 before they merge) keeps working under v2."""
+class TestACallerWithoutAPolicy:
+    def test_it_gets_its_sources_default(self):
+        assert P.policy_for("chat") == P.default_policy("chat")
+        assert P.policy_for("ping").may_reach_people is False
 
-    def test_a_mind_wake_with_send_tools_may_reach_people(self):
-        p = P.legacy_policy("mind", allowed_tools=["send_imessage", "send_push_notification", "remember"])
-        assert (p.owner_asked, p.may_reach_people, p.may_push) == (False, True, True)
-
-    def test_a_pulse_with_no_send_tools_may_not(self):
-        p = P.legacy_policy("pulse", allowed_tools=["compose_screen", "update_widget"])
-        assert (p.may_reach_people, p.may_push) == (False, False)
-
-    def test_required_send_turns_on_the_reply_check(self):
-        p = P.legacy_policy("mind", allowed_tools=["send_imessage"], required_tools=["send_imessage"])
-        assert p.wants_reply() and p.any_reply
-
-    def test_a_heartbeat_mention_reply_may_answer(self):
-        p = P.legacy_policy("heartbeat", required_tools=["send_imessage"])
-        assert p.may_reach_people and p.any_reply and not p.owner_asked
-        assert P.legacy_policy("heartbeat").may_reach_people is False
-
-    def test_no_legacy_arguments_is_the_default(self):
-        assert P.legacy_policy("chat") == P.default_policy("chat")
-
-    def test_a_free_time_list_without_schedule_tools_may_not_schedule(self):
-        """A free-time run's event would fire later with a fired event's
-        reach (mind_service, 2026-09-26; the surplus lists went with AREA 1,
-        free time kept as one run a day). Its list carries neither
-        schedule_event nor wake_me."""
-        from services import mind_service
-
-        free = P.legacy_policy("mind", allowed_tools=list(mind_service.LEGACY_FREE_TOOLS))
-        assert (free.may_schedule, free.may_wake_later) == (False, False)
-        pulse = P.legacy_policy("pulse", allowed_tools=["compose_screen", "update_widget"])
-        assert (pulse.may_schedule, pulse.may_wake_later) == (False, False)
-
-    def test_the_nightly_keeps_its_self_wake(self):
-        """The silent nightly (AREA 1; it replaced reflect_lite): no
-        ``schedule_event``, but ``wake_me`` stays."""
-        from services import mind_service
-
-        p = P.legacy_policy("mind", allowed_tools=list(mind_service.LEGACY_QUIET_TOOLS))
-        assert (p.may_schedule, p.may_wake_later) == (False, True)
-
-    def test_a_wake_with_schedule_event_may_schedule(self):
-        from services import mind_service
-
-        p = P.legacy_policy("mind", allowed_tools=list(mind_service.LEGACY_WAKE_TOOLS))
-        assert (p.may_schedule, p.may_wake_later) == (True, True)
-        assert (P.default_policy("chat").may_schedule, P.default_policy("mind").may_schedule) == (True, True)
+    def test_asked_to_answer_it_may_reply_and_the_reply_check_is_on(self):
+        p = P.policy_for("heartbeat", must_answer=True)
+        assert p.may_reach_people and p.any_reply and p.wants_reply() and not p.owner_asked
 
 
 class TestChromeRails:
-    """tools-spec §3.6 and critique #17. Typing outside a search box, and
-    clicking Send/Post/Delete in Ellis's logged-in sessions, act as Ellis: only
-    when he asked in this turn. Payments are his in every turn."""
+    """What each source may do."""
 
     OWNER = P.TurnPolicy(source="chat", owner_asked=True, may_reach_people=True, may_push=True)
-    WAKE = P.TurnPolicy(source="mind")
+    WAKE = P.TurnPolicy(source="ping", may_reach_people=True)
 
-    def test_typing_into_a_search_site_is_fine_from_a_wake(self):
+    def test_typing_into_a_search_site_is_fine_for_someone_else(self):
         assert P.chrome_action_allowed("type", {"text": "lofi piano"}, self.WAKE,
                                        current_url="https://www.youtube.com/") is None
 
@@ -216,15 +178,21 @@ class TestChromeRails:
     def test_a_card_number_is_refused_in_every_turn(self):
         out = P.chrome_action_allowed("type", {"text": "4111 1111 1111 1111"}, self.OWNER,
                                       current_url="https://shop.example.com/")
-        assert out is not None and "payment" in out.lower()
+        assert out == P.CARD_REFUSAL
         # Not a Luhn number: a phone number is typed fine.
         assert P.chrome_action_allowed("type", {"text": "201 555 0100"}, self.OWNER,
                                        current_url="https://shop.example.com/") is None
 
     @pytest.mark.parametrize("label", ["Send", "Post", "Reply all", "Delete", "Unsubscribe", "Sign out", "Accept"])
-    def test_acting_clicks_need_owner(self, label):
+    def test_acting_clicks_need_owner(self, label, monkeypatch):
+        monkeypatch.setenv("EDWARD_CHROME_OWN_WAKES", "search_only")
+        mind = P.TurnPolicy(source="mind")
+        assert P.chrome_action_allowed("click", {"ref": 2}, mind, element_text=label) is not None
         assert P.chrome_action_allowed("click", {"ref": 2}, self.WAKE, element_text=label) is not None
         assert P.chrome_action_allowed("click", {"ref": 2}, self.OWNER, element_text=label) is None
+        ping = P.TurnPolicy(source="ping", third_party=True, may_reach_people=True)
+        monkeypatch.delenv("EDWARD_CHROME_OWN_WAKES")
+        assert P.chrome_action_allowed("click", {"ref": 2}, ping, element_text=label) is not None
 
     def test_reading_and_opening_are_always_fine(self):
         for action in ("tabs", "open", "read", "find", "scroll", "back", "wait", "done", "use"):

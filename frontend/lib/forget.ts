@@ -1,4 +1,4 @@
-// The verified forget in the Memory room (plan Phase 5, 2026-09-24). Pure.
+// The verified forget in the Memory room. Pure.
 //
 // POST /api/memories/forget previews (what matches, and why), then deletes
 // exactly the previewed plan and re-checks. This module only says those
@@ -6,11 +6,8 @@
 
 export interface ForgetRelated {
   enrichments: number;
-  connections: number;
-  flags: number;
   entity_mentions: number;
   entities: number;
-  graph_queue: number;
 }
 
 export interface ForgetPlan {
@@ -31,7 +28,6 @@ export interface ForgetResult {
   still_matching: { memories: number; documents: number };
   protected_documents: string[];
   conversations_mentioning: number;
-  graph_note?: string;
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -44,7 +40,7 @@ function joinAnd(parts: string[]): string {
 }
 
 export function linkedRowCount(r: ForgetRelated): number {
-  return r.enrichments + r.connections + r.flags + r.entity_mentions + r.entities + r.graph_queue;
+  return r.enrichments + r.entity_mentions + r.entities;
 }
 
 export function hasAnythingToForget(plan: ForgetPlan, includeDocuments: boolean): boolean {

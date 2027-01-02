@@ -1,11 +1,4 @@
-"""Continuity between wakes (2026-09-25).
-
-The mind's thread window is 24K characters; one pack is 12–20K, so a wake
-could not hold even the previous one, and consecutive wakes only knew each
-other through ``did`` memories. Every pack now carries a short "Your last
-few wakes" section: the previous five rows of the mind's ledger — reason,
-outcome, when, and his closing line (at most 200 characters).
-"""
+"""Continuity between wakes."""
 
 from __future__ import annotations
 
@@ -42,6 +35,17 @@ def test_the_pack_lists_the_last_few_wakes_newest_first():
     assert "HTTP 503" in section and "self: skipped" in section
     assert "x" * 200 in section and "x" * 201 not in section, "a closing line is at most 200 characters"
     assert "the sixth is not shown" not in text
+
+
+def test_a_wake_shows_the_tools_it_used_beside_its_label():
+    """Plain shell and browsing change nothing the label counts, so a wake that only did those reads as
+    ``left_alone``: the tools say it worked."""
+    import services.mind_service as ms
+
+    looked = dict(_row(5, "free", "left_alone", "Read the ferry times."), tools=["bash", "web_search", "bash"])
+    text = ms.render_pack(_pack(recent_wakes=[looked, _row(9, "self", "left_alone", "Quiet.")]))
+    assert "free: left_alone [bash, web_search] — Read the ferry times." in text
+    assert "self: left_alone — Quiet." in text
 
 
 def test_no_earlier_wakes_says_so():

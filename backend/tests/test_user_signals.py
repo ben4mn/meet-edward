@@ -1,9 +1,4 @@
-"""``POST /api/signals`` — Ellis's implicit verdicts from the UI.
-
-A Today need acted on or failing, and later whatever else the pages
-notice, lands as a small row a health check can count. Kinds are an
-allowlist so the table cannot become a dumping ground.
-"""
+"""``POST /api/signals`` — what Ellis did in the UI."""
 
 from __future__ import annotations
 

@@ -12,12 +12,11 @@ Each run:
 2. **Verifies** the dump: `pg_restore -l` must read it and list the `memories` table data. A dump that fails is deleted and older backups are kept. Nothing rotates on a failure.
 3. Stamps the verified dump in `~/.edward-health/backup.ok` (`EDWARD_HEALTH_STATE`). The health check's daily deep run reads the stamp to report a stale backup.
 4. Garbage-collects superseded LangGraph checkpoints (`gc_checkpoints.py --apply --vacuum`). This happens only after the dump verified, so tonight's backup can undo it, and a failure here is only a warning.
-5. Copies the Kuzu knowledge-graph file, best-effort. The copy may be slightly stale while the worker holds the file open, and the graph can be rebuilt from Postgres.
-6. Rotates: it keeps the newest **14** dumps (`EDWARD_BACKUP_KEEP`) and **3** graph copies (`EDWARD_BACKUP_KEEP_KUZU`). Graph copies can run to gigabytes, which is why fewer are kept.
+5. Rotates: it keeps the newest **14** dumps (`EDWARD_BACKUP_KEEP`).
 
 The log goes to `/tmp/edward-backup.log`, and to `backup.log` in the backup folder.
 
-Everything it writes is readable by your macOS user alone: the script runs under `umask 077`, sets the backup folder to 700 and `backup.log`, every dump and every graph copy to 600, and tightens older ones on the next run. A dump is your whole database (memories, conversations, tokens), and under the default umask it would be readable by every account on the Mac. On a drive without Unix permissions (exFAT) the chmod may fail; that is a warning, and the backup still runs.
+Everything it writes is readable by your macOS user alone: the script runs under `umask 077`, sets the backup folder to 700 and `backup.log` and every dump to 600, and tightens older ones on the next run. A dump is your whole database (memories, conversations, tokens), and under the default umask it would be readable by every account on the Mac. On a drive without Unix permissions (exFAT) the chmod may fail; that is a warning, and the backup still runs.
 
 ## Settings
 
@@ -28,7 +27,7 @@ The scripts read the environment first, then the checkout's `.env` (launchd does
 | `EDWARD_BACKUP_DIR` | `~/edward-backups` | Where the dumps go. Keep it outside the git checkout: dumps are private and never committed. |
 | `EDWARD_BACKUP_USER` | `$PGUSER`, else your macOS user | The role `pg_dump` connects as. With Homebrew's Postgres your macOS user is the superuser, which can also read the `edward_db_*` schemas it owns (`pg_dump -U edward` cannot lock them). |
 | `EDWARD_DB_NAME` | `edward` | The database |
-| `EDWARD_BACKUP_KEEP` / `EDWARD_BACKUP_KEEP_KUZU` | `14` / `3` | How many to keep |
+| `EDWARD_BACKUP_KEEP` | `14` | How many to keep |
 | `EDWARD_FDA_PYTHON` | The real path of the python3.12 behind `backend/.venv` | The interpreter the agent runs the backup under (see below) |
 
 ## A removable drive
@@ -68,7 +67,7 @@ To actually **replace** the live database:
 bash backend/scripts/restore_memories.sh <dump-file> --force-live
 ```
 
-It asks you to type `REPLACE`, snapshots the current live database to `pre-restore-snapshot-<time>.dump` in the backup folder, and waits while you stop what holds the database open (`launchctl bootout gui/$UID/<prefix>.backend`, and the graph worker if you run it). Then it restores. Its closing line suggests `launchctl kickstart`, but an agent you booted out is no longer loaded, so start it again with `bash scripts/install-launchagents.sh` (it loads any of its agents that is not loaded) or, without agents, `./restart.sh backend`.
+It asks you to type `REPLACE`, snapshots the current live database to `pre-restore-snapshot-<time>.dump` in the backup folder, and waits while you stop what holds the database open (`launchctl bootout gui/$UID/<prefix>.backend`). Then it restores. Its closing line suggests `launchctl kickstart`, but an agent you booted out is no longer loaded, so start it again with `bash scripts/install-launchagents.sh` (it loads any of its agents that is not loaded) or, without agents, `./restart.sh backend`.
 
 ## Checking a backup by hand
 
@@ -81,5 +80,4 @@ For full proof, restore it into the verification database (the dry run above) an
 ## Caveats
 
 - **These backups are local.** They protect against logical damage and a failing database, not against losing the machine (or the drive). For an offsite copy, periodically copy the backup folder to storage you trust. The dumps hold your memories, so never push them to git.
-- **Postgres is the source of truth.** The graph copy is a convenience, and the graph can be rebuilt from Postgres.
-- **Size.** Dumps grow with the install: from megabytes on a new one to hundreds of megabytes on a long-lived one, and with the graph on, 14 dumps plus 3 graph copies can reach tens of GB. If the internal disk can't spare that, point `EDWARD_BACKUP_DIR` at a bigger disk.
+- **Size.** Dumps grow with the install: from megabytes on a new one to hundreds of megabytes on a long-lived one. If the internal disk can't spare that, point `EDWARD_BACKUP_DIR` at a bigger disk.

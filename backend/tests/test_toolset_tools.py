@@ -1,5 +1,4 @@
-"""``messages``, ``tell_owner``, ``screen`` and ``plan`` (tools-spec §3.8,
-§3.10, §3.13, §3.14): each wraps today's implementation behind one action
+"""``messages``, ``tell_owner``, ``screen`` and ``plan``: each wraps today's implementation behind one action
 schema, fails under the uniform contract, and obeys the turn's policy.
 """
 
@@ -141,12 +140,11 @@ class TestTellOwner:
 
 class TestTellOwnerDescription:
     def test_it_names_no_push_cap_owner_did_not_ask_for(self, monkeypatch):
-        """Ellis's 2026-10-11 answer #2: push with no limit (being ignored is
+        """Push with no limit (being ignored is
         judgment input, never a hard block). A cap in the manual only made
-        the model leave a note where a push was needed (review 2026-10-11)."""
+        the model leave a note where a push was needed."""
         import re
 
-        monkeypatch.delenv("EDWARD_PUSH_BUDGET", raising=False)
         text = TB.tell_owner.description
         assert not re.search(r"\b(one|two|three|four|five|\d+)\s+(a|per)\s+day\b", text, re.IGNORECASE), text
         assert "caps pushes" not in text
@@ -171,6 +169,12 @@ class TestScreen:
         assert say.calls == [{"line": "hello", "aloud": True}]
         assert show.calls[0]["kind"] == "text" and show.calls[0]["seconds"] == 60
         assert clear.calls == [{"screen": "mini"}] and reset.calls == [{}] and up.calls == [{}]
+
+    async def test_heads_up_is_the_alert_overlay(self, monkeypatch):
+        """``show`` takes the alert's other name as well."""
+        show = _patch(monkeypatch, "show_on_screen", "Showing alert on the household screen.")
+        await SC.screen_impl(action="show", kind="heads_up", body="Ian is here", screen="mini")
+        assert show.calls[0]["kind"] == "alert"
 
     async def test_a_held_screen_is_a_failure(self, monkeypatch):
         _patch(monkeypatch, "compose_screen", "Not changed: Ellis asked for what is on your screen, and it holds until 9 pm.")
@@ -200,6 +204,17 @@ class TestScreen:
         monkeypatch.setattr(tool_registry, "_cache_timestamp", 0)
         out = await SC.screen_impl(action="widget", sections=[{"type": "text", "content": "hi"}], title="Edward")
         assert out.startswith("Widget updated")
+
+    async def test_the_scriptable_actions_are_gone(self):
+        """Ellis's widget is the native app, which never runs a script — a ``widget_code`` card was
+        invisible, a silent failure."""
+        assert "widget_code" not in SC.SCREEN_ACTIONS and "widget_clear" not in SC.SCREEN_ACTIONS
+        assert "code" not in SC.screen.args
+        for act in ("widget_code", "widget_clear"):
+            with pytest.raises(ToolFailure) as err:
+                await SC.screen_impl(action=act)
+            said = str(err.value)
+            assert act in said and "widget_picture" in said and "state" in said
 
     async def test_a_dry_run_changes_nothing(self, monkeypatch):
         say = _patch(monkeypatch, "say_on_screen", "Said")

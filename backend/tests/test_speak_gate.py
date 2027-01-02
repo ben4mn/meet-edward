@@ -1,8 +1,8 @@
 """``speak_gate.decide`` — the pure gate between noticing and speaking.
 
-Why (proactivity-spec §2.5, 2026-10-11): the noticer is cheap and says what
+Why: the noticer is cheap and says what
 it saw; whether that reaches Ellis is decided here, in code, from facts — has
-Ellis already replied there, is he talking there right now, has the read state
+Ellis already replied there, are they talking there right now, has the read state
 had time to settle, is it too early, too late, already said, over budget,
 inside quiet hours. F1–F24 are the production cases (names and numbers
 invented) the evidence condemned or praised. First match wins; every case
@@ -41,8 +41,8 @@ def noticing(**kw):
 
 def ctx(now=None, **kw):
     base = dict(now=now or at(15, 0), stood_down=frozenset(), busy_chats=frozenset(), owner_last_line={},
-                live_chats=frozenset(), open_ping_chats=frozenset(), history=(), pushes_today=0, speaks_today=0,
-                speaks_by_chat_1h={}, push_scope="gate", quota="ok")
+                live_chats=frozenset(), open_ping_chats=frozenset(), history=(),
+                speaks_by_chat_1h={}, quota="ok")
     base.update(kw)
     return g.GateContext(**base)
 
@@ -58,14 +58,14 @@ def surfaced(category="work", channel="push", outcome=None, at_=None, dedupe_key
 def test_f1_a_money_ask_in_a_live_one_to_one_is_silent():
     n = noticing(kind="unanswered", category="money", sources=(src("hb:1", at(14, 30), chat="m"),), chat="m",
                  suggested="note")
-    d = g.decide(n, ctx(now=at(15, 0), live_chats=frozenset({"m"})))
+    d = g.decide(n, ctx(now=at(15, 0), live_chats=frozenset({"m"}), gate_mode="strict"))
     assert d.channel == "silent" and "talking there" in d.reason
 
 
 def test_f2_a_vendor_relay_with_no_deadline_is_silent():
     n = noticing(kind="household", category="household", sources=(src("hb:2", at(11, 0), chat="vendor"),),
                  chat="vendor", suggested="ambient", closes_at=None)
-    d = g.decide(n, ctx(now=at(11, 30)))
+    d = g.decide(n, ctx(now=at(11, 30), gate_mode="strict"))
     assert d.channel == "silent" and "relay" in d.reason
 
 
@@ -78,7 +78,7 @@ def flight_checkin(**kw):
 
 
 def test_f3_a_flight_check_in_against_en_route_pushes_without_settling():
-    d = g.decide(flight_checkin(), ctx(now=at(21, 47), push_scope="floor"))
+    d = g.decide(flight_checkin(), ctx(now=at(21, 47)))
     assert d.channel == "push" and d.floor_push is True
 
 
@@ -92,7 +92,7 @@ def test_f4_a_credential_in_owners_own_line_is_a_note():
 def test_f5_the_same_key_said_two_hours_ago_with_nothing_new_is_silent():
     n = noticing(sources=(src("hb:1", at(12, 0)),), suggested="note", dedupe_key="k1")
     history = (surfaced(dedupe_key="k1", channel="note", at_=at(13, 0), refs=("hb:1",)),)
-    d = g.decide(n, ctx(now=at(15, 0), history=history))
+    d = g.decide(n, ctx(now=at(15, 0), history=history, gate_mode="strict"))
     assert d.channel == "silent" and "said already" in d.reason
 
 
@@ -102,39 +102,28 @@ def test_f5b_the_same_key_with_a_new_source_speaks_again():
     assert g.decide(n, ctx(now=at(15, 0), history=history)).channel == "note"
 
 
-def test_f6_family_after_two_ignored_pushes_is_capped_at_note():
+def test_f6_family_after_two_ignored_pushes_is_advice_not_a_cap():
     history = (surfaced(category="family", outcome="acted", channel="note", at_=at(9, 0, day=1)),
                surfaced(category="family", outcome="ignored", channel="push", at_=at(9, 0, day=2)),
                surfaced(category="family", outcome="ignored", channel="push", at_=at(10, 0, day=2)))
     n = noticing(kind="unanswered", category="family", sources=(src("hb:1", at(8, 0)),), suggested="push")
     d = g.decide(n, ctx(now=at(15, 0), history=history))
-    assert d.channel == "note"
-
-
-def test_f7_the_third_counted_push_is_a_note_when_a_budget_is_set():
-    d = g.decide(flight_checkin(), ctx(now=at(21, 47), pushes_today=2, push_budget=2))
-    assert d.channel == "note" and "budget" in d.reason
+    assert d.channel == "push" and "family" in d.advice
 
 
 def test_f7_no_budget_means_no_push_limit():
-    # Ellis's answers #2 (2026-10-11): "push, with no limit".
-    d = g.decide(flight_checkin(), ctx(now=at(21, 47), pushes_today=50))
+    # No daily push cap.
+    d = g.decide(flight_checkin(), ctx(now=at(21, 47)))
     assert d.channel == "push"
 
 
-def test_f7b_a_household_item_past_the_budget_also_goes_ambient():
-    n = noticing(kind="household", category="household", sources=(src("hb:1", at(14, 0), chat="v"),), chat="v",
-                 closes_at=at(16, 0), suggested="push")
-    d = g.decide(n, ctx(now=at(15, 0), pushes_today=2, push_budget=2))
-    assert d.channel == "note" and "ambient" in d.also
-
-
-def test_f8_a_push_at_2330_for_tomorrow_afternoon_holds_until_seven():
+def test_f8_a_push_at_2330_for_tomorrow_afternoon_goes_with_the_hour_as_a_fact():
+    """The night is his to judge, not a hold."""
     history = (surfaced(category="money", outcome="acted", channel="note", at_=at(9, 0, day=2)),)
     n = noticing(kind="deadline", category="money", sources=(src("hb:1", at(20, 0)),), suggested="push",
                  closes_at=at(17, 0, day=4))
-    d = g.decide(n, ctx(now=at(23, 30), history=history, push_scope="gate"))
-    assert d.channel == "hold" and d.hold_until == at(7, 0, day=4)
+    d = g.decide(n, ctx(now=at(23, 30), history=history))
+    assert d.channel == "push" and "night" in d.advice
 
 
 def test_f9_a_stood_down_chat_is_silent():
@@ -144,7 +133,7 @@ def test_f9_a_stood_down_chat_is_silent():
 
 def test_f10_owner_replied_there_four_minutes_after_the_source():
     n = noticing(kind="unanswered", sources=(src("hb:1", at(14, 0), chat="t"),), chat="t")
-    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(14, 4)}))
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(14, 4)}, gate_mode="strict"))
     assert d.channel == "silent" and "Ellis replied there at 2:04 pm" in d.reason
 
 
@@ -163,7 +152,6 @@ def test_f11_follow_through_in_a_chat_that_asked_replies_there():
 def test_f11b_follow_through_where_nobody_asked_is_at_most_a_push():
     d = g.decide(follow_through(), ctx(now=at(17, 30)))
     assert d.channel == "push"
-    assert g.decide(follow_through(), ctx(now=at(17, 30), push_scope="floor")).channel == "note"
 
 
 def test_the_ladder_is_advice_not_a_block():
@@ -179,13 +167,6 @@ def test_the_ladder_is_advice_not_a_block():
     assert "family" in d.advice and "note" in d.advice
 
 
-def test_owners_own_words_still_bind():
-    n = noticing(kind="deadline", category="family", sources=(src("hb:1", at(13, 0)),), suggested="push",
-                 closes_at=at(17, 0))
-    d = g.decide(n, ctx(now=at(15, 0), ceilings_from_owner={"family": "note"}))
-    assert d.channel == "note"
-
-
 def parker(age_h, **kw):
     now = at(15, 0)
     sent = now - timedelta(hours=age_h)
@@ -195,37 +176,25 @@ def parker(age_h, **kw):
     return noticing(**base), now
 
 
-def test_f12_parker_read_and_unanswered_for_five_hours_is_a_note():
+def test_f12_parker_read_and_unanswered_for_five_hours_is_what_the_noticer_suggested():
     n, now = parker(5)
     d = g.decide(n, ctx(now=now))
     assert d.channel == "note"
-
-
-def test_f13_parker_at_one_hour_holds_until_four():
     n, now = parker(1)
-    d = g.decide(n, ctx(now=now))
-    assert d.channel == "hold" and d.hold_until == now - timedelta(hours=1) + timedelta(hours=4)
+    assert g.decide(n, ctx(now=now)).channel == "note"   # No four-hour wait
 
 
 def test_f14_parker_but_owner_replied_three_hours_ago_is_silent():
     n, now = parker(5)
-    d = g.decide(n, ctx(now=now, owner_last_line={"parker": now - timedelta(hours=3)}))
+    d = g.decide(n, ctx(now=now, owner_last_line={"parker": now - timedelta(hours=3)}, gate_mode="strict"))
     assert d.channel == "silent"
 
 
 def test_f15_travel_closing_before_dawn_pushes_at_night():
     n = noticing(kind="deadline", category="travel", sources=(src("hb:1", at(1, 0, day=4)),), suggested="push",
                  closes_at=at(5, 0, day=4))
-    d = g.decide(n, ctx(now=at(2, 40, day=4), push_scope="floor"))
-    assert d.channel == "push" and d.floor_push
-
-
-def test_f16_precision_first_keeps_a_work_push_a_note():
-    history = (surfaced(category="work", outcome="acted", channel="note", at_=at(9, 0, day=2)),)
-    n = noticing(kind="deadline", category="work", sources=(src("hb:1", at(13, 0)),), suggested="push",
-                 closes_at=at(17, 0))
-    d = g.decide(n, ctx(now=at(15, 0), push_scope="floor", history=history))
-    assert d.channel == "note" and "floor" in d.reason
+    d = g.decide(n, ctx(now=at(2, 40, day=4)))
+    assert d.channel == "push" and d.floor_push and "night" in d.advice
 
 
 def test_f17_a_conflict_with_one_source_is_dropped():
@@ -251,21 +220,14 @@ def test_f19_a_fresh_household_delivery_settles_fifteen_minutes():
     assert d.channel == "hold" and d.hold_until == arrived + timedelta(minutes=15)
 
 
-def test_f20_speak_budget_used_is_journal():
+def test_f20c_speaks_per_chat_per_hour_cap():
     n, now = parker(5)
-    d = g.decide(n, ctx(now=now, speaks_today=8))
-    assert d.channel == "journal" and "speak budget" in d.reason
-
-
-def test_f20b_a_floor_item_past_the_speak_budget_is_the_templated_fallback():
-    d = g.decide(flight_checkin(), ctx(now=at(21, 47), speaks_today=8))
-    assert d.channel == "push" and d.is_fallback
-
-
-def test_f20c_one_speak_per_chat_per_hour():
-    n, now = parker(5)
-    d = g.decide(n, ctx(now=now, speaks_by_chat_1h={"parker": 1}))
+    # At the cap, the next one in the same chat journals.
+    d = g.decide(n, ctx(now=now, speaks_by_chat_1h={"parker": g.SPEAKS_PER_CHAT_PER_HOUR}))
     assert d.channel == "journal"
+    # Below the cap, it is free to speak.
+    d2 = g.decide(n, ctx(now=now, speaks_by_chat_1h={"parker": g.SPEAKS_PER_CHAT_PER_HOUR - 1}))
+    assert d2.channel != "journal"
 
 
 def test_f21_quota_exhausted_is_journal():
@@ -277,12 +239,6 @@ def test_f21_quota_exhausted_is_journal():
 def test_f21b_quota_exhausted_floor_item_is_the_fallback_push():
     d = g.decide(flight_checkin(), ctx(now=at(21, 47), quota="exhausted"))
     assert d.channel == "push" and d.is_fallback
-
-
-def test_f21c_paced_lets_only_floor_items_through():
-    n, now = parker(5)
-    assert g.decide(n, ctx(now=now, quota="paced")).channel == "journal"
-    assert g.decide(flight_checkin(), ctx(now=at(21, 47), quota="paced")).channel == "push"
 
 
 def test_f22_a_ping_open_in_the_chat_holds_ten_minutes():
@@ -337,20 +293,16 @@ def test_floor_push_is_travel_or_household_closing_within_three_hours():
     assert not g.is_floor_push(noticing(category="household", closes_at=None), now)
 
 
-def test_r11_a_floor_item_closing_after_dawn_is_held_or_noted():
-    # Closing at 08:00: after 07:00 + 30 min → hold until 07:00.
+def test_r11_at_night_the_hour_is_a_fact_not_a_hold():
     n = noticing(kind="deadline", category="travel", sources=(src("hb:1", at(1, 0, day=4)),), suggested="push",
                  closes_at=at(8, 0, day=4))
     d = g.decide(n, ctx(now=at(6, 0, day=4)))
-    assert d.channel == "hold" and d.hold_until == at(7, 0, day=4)
-    # Closing at 07:15: after 07:00 but within the half hour → a note.
-    n2 = replace(n, closes_at=at(7, 15, day=4))
-    assert g.decide(n2, ctx(now=at(6, 0, day=4))).channel == "note"
+    assert d.channel == "push" and "6:00 am" in d.advice and "asleep" in d.advice
 
 
 def test_r4_owner_wrote_within_ten_minutes_before_the_source():
     n = noticing(kind="unanswered", sources=(src("hb:1", at(10, 0), chat="t"),), chat="t")
-    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(9, 55)}))
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(9, 55)}, gate_mode="strict"))
     assert d.channel == "silent"
 
 
@@ -360,18 +312,18 @@ def test_r4_does_not_silence_follow_through():
     assert d.channel == "thread"
 
 
-def test_r6_a_deadline_with_no_close_is_capped_at_note():
+def test_r6_a_deadline_with_no_close_is_not_capped():
     history = (surfaced(category="money", outcome="acted", channel="note", at_=at(9, 0, day=2)),)
     n = noticing(kind="deadline", category="money", sources=(src("hb:1", at(13, 0)),), suggested="push",
                  closes_at=None)
-    assert g.decide(n, ctx(now=at(15, 0), history=history)).channel == "note"
+    assert g.decide(n, ctx(now=at(15, 0), history=history)).channel == "push"
 
 
 def test_r8_the_same_chat_and_kind_with_overlapping_refs_is_said_already():
     n = noticing(kind="unanswered", sources=(src("hb:5", at(9, 0), chat="t"),), chat="t", dedupe_key="new-key")
     history = (surfaced(dedupe_key="old-key", chat="t", kind="unanswered", channel="note", at_=at(14, 0),
                         refs=("hb:5", "hb:4")),)
-    d = g.decide(n, ctx(now=at(15, 0), history=history))
+    d = g.decide(n, ctx(now=at(15, 0), history=history, gate_mode="strict"))
     assert d.channel == "silent" and "said already" in d.reason
 
 
@@ -414,11 +366,6 @@ def test_ladder_two_dismissed_notes_demote_to_journal():
     assert g.channel_ceiling("work", h, at(15, 0, day=3)) == "journal"
 
 
-def test_ladder_a_rejection_lowers_one_level():
-    h = (surfaced(category="travel", outcome="rejected", channel="push", at_=at(9, 0, day=1)),)
-    assert g.channel_ceiling("travel", h, at(15, 0, day=2)) == "note"
-
-
 def test_ladder_acted_raises_one_level_and_resets():
     h = (surfaced(category="work", outcome="acted", channel="note", at_=at(9, 0, day=1)),)
     assert g.channel_ceiling("work", h, at(15, 0, day=2)) == "push"
@@ -443,32 +390,13 @@ def test_ladder_security_is_pinned():
     assert g.channel_ceiling("security", h, at(15, 0, day=2)) == "note"
 
 
-def test_ceilings_from_owner_override_the_fold():
-    n = noticing(kind="unanswered", category="social", sources=(src("hb:1", at(8, 0)),), suggested="push")
-    d = g.decide(n, ctx(now=at(15, 0), ceilings_from_owner={"social": "journal"}))
-    assert d.channel == "journal"
-
-
-@pytest.mark.parametrize("line,expected", [
-    ("@Edward push me about travel", {"travel": "push"}),
-    ("@edward text me about anything money", {"money": "push"}),
-    ("@Edward stop pushing me about soccer stuff — family is fine", {}),
-    ("@Edward don't push me about work", {"work": "note"}),
-    ("@Edward leave family alone", {"family": "journal"}),
-    ("@Edward stop telling me about social stuff", {"social": "journal"}),
-    ("what time is dinner", {}),
-])
-def test_ceilings_from_owner_grammar(line, expected):
-    assert g.ceilings_from_owner([line]) == expected
-
-
-# ---- F25: night pushes are travel's only (Ellis's answer #2, 2026-10-11) ----
+# ---- F25: night pushes are travel's only ----
 #
 # "Keep quiet hours (22:00–07:00) except for items that cannot wait (care
 # alerts, travel closing within 3 h)". The floor is travel *and* household
 # closing within 3 h, and R11 (and the templated fallback of R0 and R13) let
 # any floor item push at night — so a courier's gate-code text at 23:10
-# buzzed Ellis's phone (review 2026-10-11). At night a household item is a
+# buzzed Ellis's phone. At night a household item is a
 # note, with the household screen when it isn't sensitive.
 
 def gate_code(**kw):
@@ -479,15 +407,13 @@ def gate_code(**kw):
     return noticing(**base)
 
 
-def test_f25_a_household_floor_item_at_night_is_a_note_not_a_push():
-    d = g.decide(gate_code(), ctx(now=at(23, 10), push_scope="gate"))
-    assert d.channel == "note" and "quiet hours" in d.reason
-    assert "ambient" in d.also
-    assert g.decide(gate_code(sensitive=True), ctx(now=at(23, 10), push_scope="gate")).also == ()
+def test_f25_a_household_floor_item_at_night_may_push_with_the_hour_as_a_fact():
+    d = g.decide(gate_code(), ctx(now=at(23, 10)))
+    assert d.channel == "push" and "night" in d.advice
 
 
 def test_f25b_at_night_a_household_floor_item_never_takes_the_fallback_push():
-    for c in (ctx(now=at(23, 10), quota="exhausted"), ctx(now=at(23, 10), speaks_today=8)):
+    for c in (ctx(now=at(23, 10), quota="exhausted"),):
         d = g.decide(gate_code(), c)
         assert d.channel != "push" and not d.is_fallback, d
 
@@ -501,5 +427,111 @@ def test_f25c_travel_closing_tonight_still_pushes_at_night():
 
 def test_f25d_by_day_the_household_floor_still_pushes():
     d = g.decide(gate_code(sources=(src("hb:1", at(14, 30), chat="courier"),), closes_at=at(16, 0)),
-                 ctx(now=at(15, 0), push_scope="floor"))
+                 ctx(now=at(15, 0)))
     assert d.channel == "push" and d.floor_push
+
+
+# ------------------------------------------- judgment over code --
+# R8 33, the relay rule 3. Under ``EDWARD_SPEAK_GATE=advice`` (the default)
+# those rules hand the speaker a plain fact instead and he decides; ``strict``
+
+def test_the_gate_mode_reads_the_env_per_call(monkeypatch):
+    monkeypatch.delenv("EDWARD_SPEAK_GATE", raising=False)
+    assert g.speak_gate_mode() == "advice"
+    monkeypatch.setenv("EDWARD_SPEAK_GATE", "strict")
+    assert g.speak_gate_mode() == "strict"
+    assert g.GateContext(now=at(15, 0)).gate_mode == "strict"
+    monkeypatch.setenv("EDWARD_SPEAK_GATE", "nonsense")
+    assert g.speak_gate_mode() == "advice"
+
+
+def test_advice_r4_owner_replied_is_a_fact_not_silence():
+    n = noticing(kind="unanswered", sources=(src("hb:1", at(9, 0), chat="t"),), chat="t")
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(14, 56)}, gate_mode="advice"))
+    assert d.channel == "note", d
+    assert d.rule == "R4"
+    assert "Ellis replied in this chat 4 min ago, at 2:56 pm" in d.advice
+
+
+def test_advice_r4_owner_wrote_just_before_the_line():
+    n = noticing(kind="unanswered", sources=(src("hb:1", at(10, 0), chat="t"),), chat="t")
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(9, 55)}, gate_mode="advice"))
+    assert d.channel == "note" and d.rule == "R4"
+    assert "Ellis wrote in this chat 5 h ago, at 9:55 am, just before their latest line" in d.advice
+
+
+def test_advice_r4_for_a_close_chat_ask_still_reaches_the_speaker():
+    n = noticing(kind="unanswered", category="social", sources=(src("hb:1", at(14, 0), chat="c"),), chat="c",
+                 suggested="note")
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"c": at(14, 5)}, stand_in_chats=frozenset({"c"}),
+                        stand_in_mode="on", gate_mode="advice"))
+    assert d.channel == "stand_in" and d.rule == "R4" and "Ellis replied in this chat 55 min ago" in d.advice
+
+
+def test_advice_r6_a_live_chat_is_a_fact_not_silence():
+    n = noticing(kind="unanswered", category="money", sources=(src("hb:1", at(10, 30), chat="m"),), chat="m",
+                 suggested="note")
+    d = g.decide(n, ctx(now=at(15, 0), live_chats=frozenset({"m"}), gate_mode="advice"))
+    assert d.channel == "note" and d.rule == "R6"
+    assert "Ellis is in a live conversation there now" in d.advice
+
+
+def test_advice_a_relay_with_no_deadline_reaches_the_speaker():
+    n = noticing(kind="household", category="household", sources=(src("hb:2", at(11, 0), chat="vendor"),),
+                 chat="vendor", suggested="ambient", closes_at=None)
+    d = g.decide(n, ctx(now=at(11, 30), gate_mode="advice"))
+    assert d.channel == "ambient" and d.rule == "relay"
+    assert "it has no deadline, so saying it would only relay a message Ellis can read themselves" in d.advice
+
+
+def test_advice_r8_said_already_is_a_fact_not_silence():
+    n = noticing(sources=(src("hb:1", at(12, 0)),), suggested="note", dedupe_key="k1")
+    history = (surfaced(dedupe_key="k1", channel="note", at_=at(13, 10), refs=("hb:1",)),)
+    d = g.decide(n, ctx(now=at(15, 0), history=history, gate_mode="advice"))
+    assert d.channel == "note" and d.rule == "R8"
+    assert "you already told them this at 1:10 pm (a note)" in d.advice
+
+
+def test_advice_collects_every_fact_and_the_ladder_too():
+    history = (surfaced(category="family", outcome="acted", channel="note", at_=at(9, 0, day=1)),
+               surfaced(category="family", outcome="ignored", channel="push", at_=at(9, 0, day=2)),
+               surfaced(category="family", outcome="ignored", channel="push", at_=at(10, 0, day=2)),
+               surfaced(category="family", dedupe_key="k1", channel="note", at_=at(13, 10), refs=("hb:1",),
+                        chat="chat-a"))
+    n = noticing(kind="deadline", category="family", sources=(src("hb:1", at(13, 0)),), suggested="push",
+                 closes_at=at(17, 0))
+    d = g.decide(n, ctx(now=at(15, 0), history=history, owner_last_line={"chat-a": at(14, 0)}, gate_mode="advice"))
+    assert d.channel == "push"
+    assert d.rule == "R4+R8"
+    assert "Ellis replied in this chat" in d.advice and "you already told them" in d.advice
+    assert "lately put it at note" in d.advice
+
+
+@pytest.mark.parametrize("case", ["stand_down", "too_late"])
+def test_advice_keeps_the_hard_rules(case):
+    """What stays code under advice: a stand-down and too late — even when a converted rule fired first."""
+    base = ctx(now=at(15, 0), owner_last_line={"chat-a": at(14, 58)}, gate_mode="advice")
+    n = noticing(kind="deadline", category="travel", sources=(src("hb:1", at(14, 0)),), suggested="push",
+                 closes_at=at(16, 0))
+    if case == "stand_down":
+        d = g.decide(n, replace(base, stood_down=frozenset({"chat-a"})))
+        assert d.channel == "silent" and "stand-down" in d.reason
+    elif case == "too_late":
+        d = g.decide(replace(n, closes_at=at(14, 30)), base)
+        assert d.channel == "silent" and "too late" in d.reason
+
+
+def test_strict_is_todays_gate():
+    n = noticing(kind="unanswered", sources=(src("hb:1", at(9, 0), chat="t"),), chat="t")
+    d = g.decide(n, ctx(now=at(15, 0), owner_last_line={"t": at(14, 56)}, gate_mode="strict"))
+    assert d.channel == "silent" and d.rule == "" and d.advice == ""
+
+
+def test_the_facts_date_what_was_not_today():
+    """Older times carry their day."""
+    now = at(0, 10, day=5)
+    assert g.advice_owner_replied(now, at(9, 55, day=2), after=True).endswith("ago, at Fri Oct 2, 9:55 am")
+    d = g.decide(noticing(sources=(src("hb:1", at(20, 0, day=4)),), closes_at=at(3, 0, day=5)), ctx(
+        now=now, history=(surfaced(at_=at(23, 50, day=4), dedupe_key="k1", chat="chat-a", channel="note",
+                                   refs=("hb:1",)),)))
+    assert "you already told them this at Sun Oct 4, 11:50 pm (a note)" in d.advice

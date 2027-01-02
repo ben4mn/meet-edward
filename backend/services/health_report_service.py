@@ -242,7 +242,6 @@ def summarize_log_text(text: str) -> Dict[str, Any]:
         "tracebacks": tracebacks,
         "top": [{"where": w, "error": e, "count": n} for (w, e), n in top.most_common(TOP_N)],
         "http_429": text.count("HTTP 429"),
-        "codex_limit": text.count("CODEX_LIMIT"),
         "gate_deferrals": text.count("LLMRateLimitDeferred"),
     }
 
@@ -257,26 +256,6 @@ def summarize_wakes(events: List[Dict[str, Any]]) -> Dict[str, Any]:
         "wakes": len(rows),
         "by_source": {k: dict(v) for k, v in by_source.items()},
         "by_outcome": dict(Counter(r.get("outcome") or "?" for r in rows)),
-    }
-
-
-def _error_class_text(text: Optional[str]) -> str:
-    return (text or "unknown").split("\n", 1)[0].split(":", 1)[0].strip()[:80] or "unknown"
-
-
-def summarize_workers(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    durations = []
-    for r in rows:
-        a, b = r.get("started_at"), r.get("completed_at")
-        if isinstance(a, datetime) and isinstance(b, datetime):
-            durations.append((b - a).total_seconds())
-    errors = Counter(_error_class_text(r.get("error")) for r in rows if r.get("status") == "failed")
-    return {
-        "tasks": len(rows),
-        "by_status": dict(Counter(r.get("status") or "?" for r in rows)),
-        "by_type": dict(Counter(r.get("task_type") or "?" for r in rows)),
-        "duration_s": _stats(durations),
-        "errors": [{"error_class": c, "count": n} for c, n in errors.most_common(5)],
     }
 
 
@@ -300,11 +279,10 @@ def summarize_memory_report(events: List[Dict[str, Any]]) -> Optional[Dict[str, 
 
 
 def summarize_mind(events: List[Dict[str, Any]], *, days: int, wake_tokens: Optional[List[Optional[float]]] = None,
-                   verdicts: Optional[List[Dict[str, Any]]] = None, open_intentions: int = 0,
-                   now: Optional[datetime] = None) -> Dict[str, Any]:
+                   open_intentions: int = 0, now: Optional[datetime] = None) -> Dict[str, Any]:
     """What a health check asks of the mind (Phase 12): wakes per day by
-    reason, tokens per wake, actions by tool, the left-alone share, the
-    owner's verdicts, open intentions."""
+    reason, tokens per wake, actions by tool, the left-alone share, open
+    intentions."""
     now = now or datetime.utcnow()
     rows = [e for e in events if e.get("kind") == "mind"]
     per_day: Dict[str, Counter] = defaultdict(Counter)
@@ -325,8 +303,6 @@ def summarize_mind(events: List[Dict[str, Any]], *, days: int, wake_tokens: Opti
         "left_alone_share": round(outcomes.get("left_alone", 0) / len(rows), 2) if rows else None,
         "actions_by_tool": dict(tools.most_common(15)),
         "tokens_per_wake": _stats(list(wake_tokens or [])),
-        "verdicts": dict(Counter(_loads(v.get("detail_json")).get("verdict") or "?" for v in (verdicts or [])
-                                 if v.get("kind") == "mind_verdict")),
         "open_intentions": int(open_intentions),
     }
 
@@ -341,7 +317,6 @@ def compose_report(
     signals: List[Dict[str, Any]],
     storage: Dict[str, Any],
     events: Optional[List[Dict[str, Any]]] = None,
-    workers: Optional[List[Dict[str, Any]]] = None,
     log_text: Optional[str] = None,
     now: Optional[datetime] = None,
     wake_tokens: Optional[List[Optional[float]]] = None,
@@ -364,9 +339,8 @@ def compose_report(
         "signals": summarize_signals(signals),
         "events": summarize_events(events or []),
         "wakes": summarize_wakes(events or []),
-        "mind": summarize_mind(events or [], days=days, wake_tokens=wake_tokens, verdicts=signals,
+        "mind": summarize_mind(events or [], days=days, wake_tokens=wake_tokens,
                                open_intentions=open_intentions, now=now),
-        "workers": summarize_workers(workers or []),
         "memory_report": summarize_memory_report(events or []),
         "log": summarize_log_text(log_text or ""),
         "storage": storage,
@@ -375,15 +349,53 @@ def compose_report(
 
 # ------------------------------------------------------------------ I/O --
 
-async def build_report(days: int = 7) -> Dict[str, Any]:
-    from sqlalchemy import select, text
+# Every section of the report runs under its own short timeout (2026-12-21):
+# ``/api/health/report`` is what the watchdog and the deploy canary read (the
+# canary's curl gives it 60 s), and two full test suites died when one
+# section's await never came back. A section that runs out (or raises) is
+# reported ``unavailable`` with why; the rest of the report still answers.
+SECTION_TIMEOUT_DEFAULT_S = 15.0
+# At most this many sections talk to the database at once: the live pool
+# (10 + 5) is shared with the owner's turns.
+SECTION_CONCURRENCY = 4
+
+
+def section_timeout_s() -> float:
+    """``EDWARD_HEALTH_SECTION_TIMEOUT_S`` (read per call), else 15 s."""
+    raw = os.environ.get("EDWARD_HEALTH_SECTION_TIMEOUT_S")
+    try:
+        value = float(raw) if raw not in (None, "") else SECTION_TIMEOUT_DEFAULT_S
+    except ValueError:
+        return SECTION_TIMEOUT_DEFAULT_S
+    return value if value > 0 else SECTION_TIMEOUT_DEFAULT_S
+
+
+async def _bounded(name: str, make, fallback, unavailable: List[str], gate, timeout: float):
+    """``await make()`` within ``timeout`` (the wait for a slot not counted);
+    on a timeout or an error, ``fallback(why)`` and ``name`` noted."""
+    import asyncio
+
+    async with gate:
+        try:
+            return await asyncio.wait_for(make(), timeout)
+        except asyncio.TimeoutError:
+            why = f"timed out after {timeout:g} s"
+        except Exception as exc:  # noqa: BLE001 — one section must not sink the report
+            why = f"{type(exc).__name__}: {exc}"[:200]
+    logger.warning("health report: section %s unavailable (%s)", name, why)
+    unavailable.append(name)
+    return fallback(why)
+
+
+async def ledger_rows(since: datetime) -> Dict[str, List[Dict[str, Any]]]:
+    """The window's ledger rows: turns, observation hits, open observations,
+    ledger events, worker tasks."""
+    from sqlalchemy import select
     from services.database import (
         async_session, TurnLogModel, SelfObservationHitModel, SelfObservationModel,
-        LedgerEventModel, OrchestratorTaskModel,
+        LedgerEventModel,
     )
-    from services import user_signals_service as us
 
-    since = datetime.utcnow() - timedelta(days=days)
     async with async_session() as session:
         turn_rows = (
             await session.execute(select(TurnLogModel).where(TurnLogModel.started_at >= since))
@@ -421,39 +433,51 @@ async def build_report(days: int = 7) -> Dict[str, Any]:
             await session.execute(select(LedgerEventModel).where(LedgerEventModel.created_at >= since))
         ).scalars().all()
         events = [_row_dict(r) for r in event_rows]
-        task_rows = (
-            await session.execute(
-                select(OrchestratorTaskModel.status, OrchestratorTaskModel.task_type, OrchestratorTaskModel.started_at,
-                       OrchestratorTaskModel.completed_at, OrchestratorTaskModel.error)
-                .where(OrchestratorTaskModel.created_at >= since)
-            )
-        ).all()
-        workers = [
-            {"status": s, "task_type": t, "started_at": a, "completed_at": b, "error": e}
-            for s, t, a, b, e in task_rows
-        ]
+    return {"turns": turns, "hits": hits, "observations": observations, "events": events}
 
-        storage: Dict[str, Any] = {}
+
+STORAGE_TABLES = ("turn_log", "self_observation_hits", "user_signals", "ledger_events", "self_observations",
+                  "llm_calls")
+
+
+# ``pg_database_size`` stats every file of the database. On the test cluster
+# clean_db's TRUNCATEs left 380K zero-length relation files (unlinked only at
+# the next checkpoint) and it took 19 s idle, past the 120 s test timeout
+# under load (2026-12-21). Its own statement timeout; the table sizes stay.
+DATABASE_SIZE_SQL = "SELECT pg_database_size(current_database())"
+DATABASE_SIZE_TIMEOUT_MS = 5000
+
+
+async def storage_section() -> Dict[str, Any]:
+    """The ledgers' own footprint and the database's."""
+    from sqlalchemy import text
+    from services.database import async_session
+
+    storage: Dict[str, Any] = {}
+    async with async_session() as session:
         try:
-            for table in ("turn_log", "self_observation_hits", "user_signals", "ledger_events", "self_observations",
-                          "codex_calls", "llm_meter_samples", "llm_calls"):
+            for table in STORAGE_TABLES:
                 size = (await session.execute(text(f"SELECT pg_total_relation_size('{table}')"))).scalar_one()
                 storage[table] = int(size)
-            storage["database"] = int((await session.execute(text("SELECT pg_database_size(current_database())"))).scalar_one())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             storage["error"] = str(exc)[:120]
-    try:
-        import shutil
+            return storage
+        try:
+            async with session.begin_nested():
+                await session.execute(text(f"SET LOCAL statement_timeout = {int(DATABASE_SIZE_TIMEOUT_MS)}"))
+                storage["database"] = int((await session.execute(text(DATABASE_SIZE_SQL))).scalar_one())
+        except Exception as exc:  # noqa: BLE001
+            storage["database_error"] = str(getattr(exc, "orig", None) or exc).splitlines()[0][:120]
+        await session.rollback()
+    return storage
 
-        storage["disk_free_gb"] = shutil.disk_usage("/").free // (1024 ** 3)
-    except Exception:
-        pass
 
-    signals = await us.recent_signals(days)
+async def _mind_rows(since: datetime) -> Dict[str, Any]:
     wake_tokens: List[Optional[float]] = []
     open_intentions = 0
     try:
-        from services.database import UsageEventModel
+        from sqlalchemy import select
+        from services.database import UsageEventModel, async_session
         from services.mind_service import MIND_CONVERSATION_ID, open_intentions as _open_intentions
 
         async with async_session() as session:
@@ -464,6 +488,10 @@ async def build_report(days: int = 7) -> Dict[str, Any]:
         open_intentions = len(await _open_intentions())
     except Exception as exc:  # noqa: BLE001
         print(f"[health] mind section incomplete: {exc}")
+    return {"wake_tokens": wake_tokens, "open_intentions": open_intentions}
+
+
+async def _config_section() -> Dict[str, Any]:
     config: Dict[str, Any] = {}
     try:
         from services.scheduler_service import current_timezone_config
@@ -471,54 +499,115 @@ async def build_report(days: int = 7) -> Dict[str, Any]:
         config.update(await current_timezone_config())
     except Exception as exc:  # noqa: BLE001
         config["error"] = str(exc)[:120]
-    report = compose_report(
-        days=days, turns=turns, tool_rows=turns, hits=hits, observations=observations,
-        signals=signals, storage=storage, events=events,
-        workers=workers, log_text=_read_log_tail(), wake_tokens=wake_tokens, open_intentions=open_intentions,
-        config=config,
-    )
+    return config
+
+
+async def _trust_section(days: int) -> Dict[str, Any]:
     # Trust at the boundary (plan Phase 6, 2026-09-24): tainted turns, what
     # the gate would have held, egress it blocked, approvals. Read this after
     # a shadow week before turning EDWARD_TAINT_APPROVALS on.
     try:
         from services import taint_service
-        report["trust"] = await taint_service.build_taint_report(days)
+        return await taint_service.build_taint_report(days)
     except Exception as exc:  # noqa: BLE001 — one section must not sink the report
-        report["trust"] = {"error": str(exc)[:120]}
-    # The owner's calendar (2026-10-11): which source served it last — sqlite
-    # (Calendar's own database), mcp (apple-mcp) or unavailable — plus the
-    # EventKit helper's access (a subprocess, up to 5 s) and Reminders: off
-    # the event loop.
-    import asyncio
+        return {"error": str(exc)[:120]}
 
-    report["calendar"] = await asyncio.to_thread(calendar_section)
-    # Proactivity (2026-10-11): the trust line and a verdict — a dead
-    # noticer must not look like a quiet day.
-    report["proactivity"] = await proactivity_section(days)
+
+async def _pings_section(days: int) -> Dict[str, Any]:
     # Pings (2026-10-11): did every @Edward, self-chat message and
     # reply to Edward get an answer in its chat, and how fast. Only the
     # error's class and first line: a database error's DETAIL carries a row.
     try:
         from services.pings import hooks as pings_hooks
 
-        report["pings"] = await pings_hooks.report(days)
+        return await pings_hooks.report(days)
     except Exception as exc:  # noqa: BLE001
         from services.pings.hooks import brief_error
 
-        report["pings"] = {"error": brief_error(exc)}
-    # Mail (2026-10-11): Mail.app running, Mail's index fresh, each listener's
-    # last clean poll, Gmail signed in — a dead mail flow must not look like
-    # a quiet inbox.
-    report["email"] = await email_section()
+        return {"error": brief_error(exc)}
+
+
+async def _spend_section() -> Dict[str, Any]:
     # Pay per token (2026-10-10): today's Claude spend against the daily cap,
     # with a warning past 80 % of it (services/llm_spend.py).
     try:
         from services import llm_spend
 
         block = await llm_spend.claude_block()
-        report["spend"] = {"claude": llm_spend.headline(block) if "error" not in block else block}
+        return {"claude": llm_spend.headline(block) if "error" not in block else block}
     except Exception as exc:  # noqa: BLE001
-        report["spend"] = {"claude": {"error": str(exc)[:120]}}
+        return {"claude": {"error": str(exc)[:120]}}
+
+
+async def build_report(days: int = 7) -> Dict[str, Any]:
+    import asyncio
+
+    from services import user_signals_service as us
+
+    since = datetime.utcnow() - timedelta(days=days)
+    timeout = section_timeout_s()
+    gate = asyncio.Semaphore(SECTION_CONCURRENCY)
+    unavailable: List[str] = []
+    mode = (os.environ.get("EDWARD_PROACTIVITY") or "off").strip().lower() or "off"
+
+    def run(name, make, fallback):
+        return _bounded(name, make, fallback, unavailable, gate, timeout)
+
+    def _err(why):
+        return {"error": why}
+
+    # Looked up at call time (not bound here), so a stub lands.
+    (ledgers, storage, signals, mind, config, log_text, trust, calendar, proactivity, pings, email,
+     spend) = await asyncio.gather(
+        run("ledgers", lambda: ledger_rows(since), lambda why: {"error": why}),
+        run("storage", storage_section, _err),
+        run("signals", lambda: us.recent_signals(days), lambda why: []),
+        run("mind", lambda: _mind_rows(since), lambda why: {"wake_tokens": [], "open_intentions": 0}),
+        run("config", _config_section, _err),
+        run("log", lambda: asyncio.to_thread(_read_log_tail), lambda why: ""),
+        run("trust", lambda: _trust_section(days), _err),
+        # The owner's calendar (2026-10-11): which source served it last — sqlite
+        # (Calendar's own database), mcp (apple-mcp) or unavailable — plus
+        # the EventKit helper's access (a subprocess, up to 5 s) and
+        # Reminders: off the event loop.
+        run("calendar", lambda: asyncio.to_thread(calendar_section), _err),
+        # Proactivity (2026-10-11): the trust line and a verdict — a dead
+        # noticer must not look like a quiet day.
+        run("proactivity", lambda: proactivity_section(days),
+            lambda why: {"mode": mode, "verdict": "unknown", "error": why}),
+        run("pings", lambda: _pings_section(days), _err),
+        # Mail (2026-10-11): Mail.app running, Mail's index fresh, each
+        # listener's last clean poll, Gmail signed in — a dead mail flow must
+        # not look like a quiet inbox.
+        run("email", lambda: email_section(), lambda why: {"verdict": "unknown", "error": why}),
+        run("spend", _spend_section, lambda why: {"claude": {"error": why}}),
+    )
+    try:
+        import shutil
+
+        storage["disk_free_gb"] = shutil.disk_usage("/").free // (1024 ** 3)
+    except Exception:
+        pass
+    rows = ledgers if "error" not in ledgers else {}
+    report = compose_report(
+        days=days, turns=rows.get("turns", []), tool_rows=rows.get("turns", []), hits=rows.get("hits", []),
+        observations=rows.get("observations", []), signals=signals, storage=storage,
+        events=rows.get("events", []), log_text=log_text,
+        wake_tokens=mind["wake_tokens"], open_intentions=mind["open_intentions"], config=config,
+    )
+    if "error" in ledgers:
+        # A dead ledger must not look like a quiet week.
+        report["ledgers"] = ledgers
+    report["trust"] = trust
+    report["calendar"] = calendar
+    report["proactivity"] = proactivity
+    report["pings"] = pings
+    report["email"] = email
+    report["spend"] = spend
+    from services.agents import ready
+
+    report["self_update"] = ready.cached()
+    report["unavailable"] = sorted(unavailable)
     return report
 
 
@@ -551,18 +640,28 @@ def calendar_section() -> Dict[str, Any]:
 async def proactivity_section(days: int) -> Dict[str, Any]:
     """``noticing_service.proactivity_report(days)``: the mode, the trust
     line (pings answered vs noticed / spoken / pushed / ignored), the
-    per-day counts, the stalls and a verdict. Until that module is merged,
+    per-day counts, the stalls and a verdict — plus ``growth``
+    (``outcomes.growth``: this week against last). Until that module is merged,
     or when it fails, the section says why with ``verdict: "unknown"`` —
     it never sinks the report, and never pretends to be ``ok``."""
     mode = (os.environ.get("EDWARD_PROACTIVITY") or "off").strip().lower() or "off"
     try:
         from services import noticing_service
     except ImportError:
-        return {"mode": mode, "verdict": "unknown", "error": "noticing_service is not merged"}
+        out: Dict[str, Any] = {"mode": mode, "verdict": "unknown", "error": "noticing_service is not merged"}
+    else:
+        try:
+            out = dict(await noticing_service.proactivity_report(days))
+        except Exception as exc:  # noqa: BLE001 — one section must not sink the report
+            out = {"mode": mode, "verdict": "unknown", "error": f"{type(exc).__name__}: {exc}"[:200]}
+    # Growth, not compliance (2026-10-25): this week against last, no alarm.
     try:
-        return await noticing_service.proactivity_report(days)
-    except Exception as exc:  # noqa: BLE001 — one section must not sink the report
-        return {"mode": mode, "verdict": "unknown", "error": f"{type(exc).__name__}: {exc}"[:200]}
+        from services import outcomes
+
+        out["growth"] = await outcomes.growth()
+    except Exception as exc:  # noqa: BLE001
+        out["growth"] = {"error": f"{type(exc).__name__}: {exc}"[:200]}
+    return out
 
 
 LOG_PATH = os.environ.get("EDWARD_BACKEND_LOG", "/tmp/edward-backend.log")

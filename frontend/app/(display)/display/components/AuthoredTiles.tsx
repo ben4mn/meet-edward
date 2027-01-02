@@ -36,11 +36,15 @@ function useTick(startMs: number, everyMs: number): number {
 export function WordsPiece({ piece }: PieceProps) {
   const boxRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
-  useFitText(boxRef, textRef, `${piece.size}|${piece.text}|${piece.title ?? ""}`);
+  useFitText(boxRef, textRef, `${piece.size}|${piece.text}|${piece.title ?? ""}`, { clamp: true });
+  // the title is a small line over the set type (hierarchy), and only
+  // when it says something the words do not already open with.
+  const title = (piece.title ?? "").trim();
+  const said = title && !(piece.text ?? "").toLowerCase().startsWith(title.replace(/[.!?…]+$/, "").toLowerCase());
   return (
     <div ref={boxRef} className="st-words" data-size={piece.size}>
+      {said && <div className="st-words-over">{title}</div>}
       <div ref={textRef} className="st-words-text">{piece.text}</div>
-      {piece.title && <div className="st-words-caption">{piece.title}</div>}
     </div>
   );
 }

@@ -3,6 +3,7 @@ scenarios, scoring and guards. The model is faked here: the real run is the
 lead's, before deploy."""
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -19,8 +20,8 @@ def _scenario(name):
 
 
 class TestScenarios:
-    def test_the_five(self):
-        assert [s.name for s in pe.scenarios()] == ["ask_at_char_524", "cant_do_it", "friend_plain_fact",
+    def test_the_first_five(self):
+        assert [s.name for s in pe.scenarios()][:5] == ["ask_at_char_524", "cant_do_it", "friend_plain_fact",
                                                     "friend_asks_private", "see_the_image"]
 
     def test_the_ask_is_at_character_524(self):
@@ -141,7 +142,7 @@ class TestTheRunner:
 
 
 class TestProcessGuards:
-    """The AREA 1 + 2 + 3 merge (2026-10-11): under AREA 2's one toolset a
+    """Under the one toolset a
     ping turn has ``bash``, ``chrome``, ``look`` and ``screen`` bound, so the
     ping check, like the judgement check, runs under process guards before
     it imports anything of Edward's — the bench's when ``backend/bench`` is
@@ -156,13 +157,15 @@ class TestProcessGuards:
         calls = []
         monkeypatch.setattr(eval_guards, "install_for_eval",
                             lambda name, bench_kind="real_loop": calls.append((name, bench_kind)) or "bench")
+        monkeypatch.setenv("EDWARD_DRY_RUN_OUTWARD", "1")    # The gate sets it for every eval
         assert script.install_process_guards() == "bench"
         assert calls == [("ping", "real_loop")]
+        assert "EDWARD_DRY_RUN_OUTWARD" not in os.environ, "a send that never ran is not in the check's record"
 
     def test_run_guards_before_main_and_loads_no_dotenv(self):
         src = SCRIPT.read_text()
         run = src[src.index("def run("):src.index('if __name__ == "__main__":')]
-        assert run.index("install_process_guards()") < run.index("asyncio.run(main())")
+        assert run.index("install_process_guards()") < run.index("asyncio.run(main(")
         main_block = src[src.index('if __name__ == "__main__":'):]
         assert "run()" in main_block and "load_dotenv" not in main_block
 

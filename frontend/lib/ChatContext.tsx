@@ -14,6 +14,8 @@ import React, {
 } from "react";
 import {
   streamChatEvents,
+  followChatEvents,
+  stopChatTurn,
   getConversation,
   getConversations,
   getLatestConversationTimestamp,
@@ -23,6 +25,8 @@ import {
   Conversation,
   ackConversationOpened,
   ChatRefusedError,
+  reactToMessage,
+  type MessageReaction,
 } from "@/lib/api";
 import {
   advanceCursor,
@@ -42,10 +46,10 @@ import {
   type Turn,
 } from "@/lib/turnModel";
 import { ConversationCache, mapHistoryMessages, referencedBlobUrls, withLiveTurn, type LiveTurn } from "@/lib/chatHistory";
+import { applyReactionEvent, hasReaction, setReaction } from "@/lib/reactions";
 import type { VoicePhase } from "@/lib/voice/voiceMachine";
 
 export type { Turn, TurnPhase, TurnTools, TurnToolEvent } from "@/lib/turnModel";
-import { normalizeSidebarFilter } from "@/components/chat/sidebarGroups";
 import { useAuth } from "@/lib/AuthContext";
 import { usePathname, useRouter } from "next/navigation";
 import { shouldEndVoiceOnRoute } from "@/lib/voiceRoute";
@@ -63,6 +67,7 @@ import {
   type ComposerQueues,
   type QueuedMessage,
 } from "@/lib/composerQueue";
+import { ANSWERED_EVENT, keepAnswer, shownQuestion, type AnsweredDetail, type Question } from "@/lib/questions";
 import { loadStash, saveStash } from "@/lib/tabStash";
 
 const NO_KEYS: ReadonlySet<string> = new Set();
@@ -153,7 +158,7 @@ export interface ProgressStep {
  * it live; lib/chatHistory.ts rebuilds it from the history `trace`).
  *
  * - `memory`    — the memory search (count = memories found).
- * - `reasoning` — one paragraph run of Codex reasoning summary text.
+ * - `reasoning` — one paragraph run of reasoning summary text.
  * - `tool`      — refers by id to `message.toolActivities[]` (or, for a
  *                 Claude Code session, `message.ccSessions[]`).
  * - `code`      — refers by id to `message.codeBlocks[]`.
@@ -189,7 +194,9 @@ export interface Message {
   progressSteps?: ProgressStep[];
   isThinking?: boolean;
   thinkingContent?: string;
-  reasoningContent?: string;  // N4: streamed Codex reasoning summary
+  reasoningContent?: string;  // N4: streamed reasoning summary
+  /** A reloaded turn's own duration from its stored trace (2026-11-10), for "Thought for 14s". */
+  turnDurationMs?: number;
   // Partial tool-call JSON for an in-flight function call. Keyed by
   // call_id so multiple concurrent calls don't collide. Cleared when
   // the corresponding tool_start arrives.
@@ -207,6 +214,12 @@ export interface Message {
   triggerType?: string;
   /** The turn in arrival order (see TraceItem). Live turns and hydrated history only. */
   trace?: TraceItem[];
+  /** His questions to answer under it: only a saved message has any. */
+  asks?: Question[];
+  /** The id the server saved it under: what a reaction names it by. `id` stays the screen's own. */
+  serverId?: string;
+  /** Emoji on it, oldest first: the owner's on Edward's answers, Edward's on the owner's messages. */
+  reactions?: MessageReaction[];
 }
 
 interface ChatContextType {
@@ -225,7 +238,6 @@ interface ChatContextType {
    *  panel is often not in it; its header reads `thought` from here. */
   activeConversation: Conversation | null;
   sidebarCollapsed: boolean;
-  sourceFilter: string;
   // The turn (lib/turnModel.ts) — the one source of truth for "what is Edward doing".
   /** The assistant message the running turn streams into; null when nothing streams.
    *  A bubble is live iff `message.id === streamingMessageId` (lib/workRail.ts isLiveMessage). */
@@ -235,19 +247,14 @@ interface ChatContextType {
   /** The latest turn — live, or how the last one ended (done / stopped / error). */
   turn: Turn | null;
   // Search & pagination
-  searchQuery: string;
-  setSearchQuery: (query: string) => void;
-  searchResults: Conversation[] | null;
-  hasMore: boolean;
-  isLoadingMore: boolean;
-  loadMoreConversations: () => Promise<void>;
-  clearSearch: () => void;
   // Core actions
   sendMessage: (content: string, files?: File[]) => Promise<void>;
   /** Rises on each send the owner made themselves (the composer, Retry) — never a
    *  queue drain. The transcript lands at the bottom when it changes. */
   userSendSeq: number;
   stopGeneration: () => void;
+  /** Put the owner's emoji on a message, or take it off. False when it did not save (and is off the screen again). */
+  react: (message: Message, emoji: string) => Promise<boolean>;
   // Queue while running: messages typed while Edward works, sent in order
   // when the turn on screen ends (lib/composerQueue.ts).
   queuedMessages: readonly QueuedMessage[];
@@ -263,7 +270,6 @@ interface ChatContextType {
   deleteConversation: (id: string) => Promise<void>;
   refreshConversations: () => Promise<void>;
   toggleSidebar: () => void;
-  setSourceFilter: (filter: string) => void;
   // Voice-related
   voiceEnabled: boolean;
   isVoiceMode: boolean;
@@ -293,20 +299,11 @@ export type ChatListContextType = Pick<
   | "conversations"
   | "activeConversation"
   | "sidebarCollapsed"
-  | "sourceFilter"
-  | "searchQuery"
-  | "setSearchQuery"
-  | "searchResults"
-  | "hasMore"
-  | "isLoadingMore"
-  | "loadMoreConversations"
-  | "clearSearch"
   | "startNewChat"
   | "loadConversation"
   | "deleteConversation"
   | "refreshConversations"
   | "toggleSidebar"
-  | "setSourceFilter"
 >;
 
 const ChatListContext = createContext<ChatListContextType | undefined>(undefined);
@@ -328,6 +325,8 @@ interface ActiveStream {
   cursor: StreamCursor;
   /** The server sent an `error` event (the turn failed server-side). */
   serverError: boolean;
+  /** A turn the server runs by itself (an answer on a card): Stop asks it to. */
+  followed: boolean;
 }
 
 interface StreamView {
@@ -352,7 +351,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [activeConversation, setActiveConversationState] = useState<Conversation | null>(null);
   const activeConversationRef = useRef<Conversation | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState("all");
 
   // The screen: which conversation the transcript shows. Every navigation
   // (load, new chat) is a new epoch; a stream draws only on its own epoch.
@@ -385,18 +383,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     try {
       const storedCollapsed = window.localStorage.getItem("edward-sidebar-collapsed");
       if (storedCollapsed === "true") setSidebarCollapsed(true);
-      const storedFilter = window.localStorage.getItem("edward-source-filter");
-      if (storedFilter) setSourceFilter(storedFilter);
     } catch { /* localStorage unavailable */ }
   }, []);
 
   // Search & pagination state
-  const [searchQuery, setSearchQueryRaw] = useState("");
-  const [searchResults, setSearchResults] = useState<Conversation[] | null>(null);
-  const [hasMore, setHasMore] = useState(false);
-  const [isLoadingMore, setIsLoadingMore] = useState(false);
-  const [conversationOffset, setConversationOffset] = useState(0);
-  const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The turn in flight (see ActiveStream) and what React shows of it.
   const streamRef = useRef<ActiveStream | null>(null);
@@ -405,10 +395,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [canStopState, setCanStop] = useState(false);
   const lastKnownTimestampRef = useRef<string | null>(null);
   const streamInterruptedRef = useRef<{ conversationId: string } | null>(null);
-  // A cut stream is being recovered: the queue holds until the reload has
-  // landed or recovery bailed. State, not the ref above — the ref is
-  // cleared before recovery's first await and changing it never re-ran the
-  // drain (2026-09-26 review).
+  // A cut stream is being recovered: the queue holds until the reload has landed
+  // or recovery bailed. State, not the ref above — the ref is cleared before
+  // recovery's first await and changing it never re-ran the drain.
   const [recovering, setRecovering] = useState(false);
   // The last turn that finished in each conversation, so a cached thread's
   // refresh that was fetched before it ended cannot erase it.
@@ -417,14 +406,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [userSendSeq, setUserSendSeq] = useState(0);
   // Previews of photos and memos the owner sent (object URLs). Released once no
   // message on screen, in the cache or in the running turn shows them — the
-  // server's copy of a thread points at /api/files instead (2026-09-26
-  // review: they were never revoked, and the PWA stays open for days).
+  // server's copy of a thread points at /api/files instead (they were never
+  // revoked, and the PWA stays open for days).
   const sentUrlsRef = useRef(new Set<string>());
   const { isAuthenticated, isLoading: authLoading } = useAuth();
 
-  // Queue while running (2026-09-24): per conversation, in memory, and
-  // mirrored into the tab's stash so a page load — Next's own, after a
-  // deploy — does not drop it (pre-deploy review, 2026-09-27).
+  // Queue while running: per conversation, in memory, and mirrored into the
+  // tab's stash so a page load — Next's own, after a deploy — does not drop it
+  // (pre-deploy review, 2026-09-27).
   const [queues, setQueues] = useState<ComposerQueues>({});
   const queuesRef = useRef(queues);
   queuesRef.current = queues;
@@ -486,13 +475,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     } catch { /* localStorage unavailable */ }
   }, [sidebarCollapsed]);
 
-  // Persist sourceFilter state
-  useEffect(() => {
-    try {
-      window.localStorage.setItem("edward-source-filter", sourceFilter);
-    } catch { /* localStorage unavailable */ }
-  }, [sourceFilter]);
-
   // Define callbacks before effects that use them
   const refreshVoiceStatus = useCallback(async () => {
     try {
@@ -505,8 +487,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Voice status: once on open (deferred so the UI renders first) and again
-  // whenever the app comes back to the foreground — the skill is toggled
-  // rarely, and a 30 s poll ran in every hidden tab (2026-09-26 review).
+  // whenever the app comes back to the foreground — the skill is toggled rarely,
+  // and a 30 s poll ran in every hidden tab.
   useEffect(() => {
     if (isAuthenticated && !authLoading) {
       const timeout = setTimeout(refreshVoiceStatus, 500);
@@ -521,24 +503,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
   }, [isAuthenticated, authLoading, refreshVoiceStatus]);
 
-  // The sidebar shows one group at a time; fetch that group server-side so
-  // "Yours" isn't an all-thoughts page filtered down to nothing.
-  const sidebarGroup = normalizeSidebarFilter(sourceFilter);
-  const sidebarGroupRef = useRef(sidebarGroup);
-  sidebarGroupRef.current = sidebarGroup;
-  // Edward's group pages per source on the server, so "load more" is a
-  // page index, not a row offset.
-  const edwardsPageRef = useRef(0);
-  const EDWARDS_PAGE = 15;
-
   const refreshConversations = useCallback(async () => {
     try {
-      const group = sidebarGroupRef.current;
-      // Edward's group is thought-heavy; a bigger first page lets the
-      // threads / workers / scheduled sections show up without "load more".
-      const data = await getConversations(group === "edwards" ? EDWARDS_PAGE : 30, 0, group === "edwards", undefined, group);
-      if (sidebarGroupRef.current !== group) return; // filter changed mid-flight
-      edwardsPageRef.current = 1;
+      // The owner's own; everything else is in the flow (lib/useFlow.ts).
+      const data = await getConversations(30, 0, false, undefined, "yours");
       // Deduplicate by id as a safety net against race conditions / double-mount
       const seen = new Set<string>();
       const unique = data.conversations.filter((c) => {
@@ -547,8 +515,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         return true;
       });
       setConversations(unique);
-      setHasMore(data.has_more ?? false);
-      setConversationOffset(unique.length);
       // Track latest timestamp for polling
       if (unique.length > 0) {
         lastKnownTimestampRef.current = unique[0].updated_at;
@@ -557,14 +523,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       console.error("Error fetching conversations:", error);
     }
   }, []);
-
-  // Refetch the list when the sidebar group changes
-  useEffect(() => {
-    if (isAuthenticated && !authLoading) {
-      refreshConversations();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sidebarGroup]);
 
   // Auto-refresh sidebar when external events create conversations
   useEffect(() => {
@@ -601,57 +559,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, authLoading, refreshConversations]);
-
-  // Debounced search
-  const setSearchQuery = useCallback((query: string) => {
-    setSearchQueryRaw(query);
-    if (searchTimerRef.current) {
-      clearTimeout(searchTimerRef.current);
-    }
-    if (!query.trim()) {
-      setSearchResults(null);
-      return;
-    }
-    searchTimerRef.current = setTimeout(async () => {
-      try {
-        const group = sidebarGroupRef.current;
-        const data = await getConversations(20, 0, group === "edwards", query.trim(), group);
-        setSearchResults(data.conversations);
-      } catch (error) {
-        console.error("Search failed:", error);
-      }
-    }, 300);
-  }, []);
-
-  const clearSearch = useCallback(() => {
-    setSearchQueryRaw("");
-    setSearchResults(null);
-    if (searchTimerRef.current) {
-      clearTimeout(searchTimerRef.current);
-    }
-  }, []);
-
-  const loadMoreConversations = useCallback(async () => {
-    if (isLoadingMore || !hasMore) return;
-    setIsLoadingMore(true);
-    try {
-      const group = sidebarGroupRef.current;
-      const data =
-        group === "edwards"
-          ? await getConversations(EDWARDS_PAGE, edwardsPageRef.current * EDWARDS_PAGE, true, undefined, group)
-          : await getConversations(50, conversationOffset, false, undefined, group);
-      if (group === "edwards") edwardsPageRef.current += 1;
-      const seen = new Set(conversations.map((c) => c.id));
-      const newConvs = data.conversations.filter((c) => !seen.has(c.id));
-      setConversations((prev) => [...prev, ...newConvs]);
-      setHasMore(data.has_more ?? false);
-      setConversationOffset((prev) => prev + newConvs.length);
-    } catch (error) {
-      console.error("Error loading more conversations:", error);
-    } finally {
-      setIsLoadingMore(false);
-    }
-  }, [isLoadingMore, hasMore, conversationOffset, conversations]);
 
   // A brand-new chat gets its id from the first stream event. Put it in the
   // URL (replace, not push) so back/forward return to this conversation and
@@ -842,7 +749,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const handleNotificationNav = (url: string) => {
       const path = resolveNotificationNav(url, window.location.origin);
       if (!path) return;
-      if (path.startsWith("/chat?")) setSourceFilter("all"); // the linked conversation must be visible in the sidebar
       router.push(path);
     };
 
@@ -872,17 +778,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [router]);
 
   // Called when the Undo window ends (lib/pendingDeletes.ts), which has just
-  // stopped hiding the row: take it out of the list *and* the search
-  // results in the same tick, before the network call, so it never flashes
-  // back. A failure puts the server's list back and rejects, so the caller
-  // can say so (2026-09-26 review: it used to reappear in search results
-  // for good, flash back for the round trip, and fail silently).
-  const searchQueryRef = useRef(searchQuery);
-  searchQueryRef.current = searchQuery;
+  // stopped hiding the row: take it out of the list in the same tick, before the
+  // network call, so it never flashes back. A failure puts the server's list
+  // back and rejects, so the caller can say so.
   const deleteConversation = useCallback(
     async (id: string) => {
       setConversations((prev) => prev.filter((c) => c.id !== id));
-      setSearchResults((r) => (r ? r.filter((c) => c.id !== id) : r));
       try {
         await deleteConversationApi(id);
         cacheRef.current.delete(id);
@@ -895,11 +796,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         console.error("Error deleting conversation:", error);
         void refreshConversations();
-        if (searchQueryRef.current.trim()) setSearchQuery(searchQueryRef.current);
         throw error;
       }
     },
-    [startNewChat, refreshConversations, setSearchQuery]
+    [startNewChat, refreshConversations]
   );
 
   const enqueueFor = useCallback((key: string, content: string, files?: File[]) => {
@@ -912,9 +812,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setQueues((q) => enqueue(q, key, item).queues);
   }, []);
 
+  /** What the server says the owner answered on the cards of a chat. */
+  const keepAnswersOf = useCallback(async (id: string) => {
+    try {
+      for (const m of mapHistoryMessages(id, await getConversation(id))) {
+        for (const q of m.asks ?? []) if (q.answer) keepAnswer(q, q.answer);
+      }
+    } catch {
+      /* the thread's next read has them */
+    }
+  }, []);
+
   const sendInternal = useCallback(
-    async (content: string, files: File[] | undefined, origin: "owner" | "queue") => {
+    async (content: string, files: File[] | undefined, origin: "owner" | "queue" | "card") => {
       if (!content.trim() && (!files || files.length === 0)) return;
+      const followed = origin === "card";
       // A turn is already streaming (perhaps for another thread), or this
       // thread's history is still loading: the message waits in this
       // thread's queue and goes when that is over (the drain effect).
@@ -969,23 +881,34 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         baseUserCount: messagesRef.current.filter((m) => m.role === "user" && m.id !== LOAD_FAILED_ID).length,
         cursor: newCursor(),
         serverError: false,
+        followed,
       };
       streamRef.current = s;
       streamInterruptedRef.current = null;
       const onScreen = () => s.epoch === screenEpochRef.current;
 
-      setMessages((prev) => [...prev, userMessage, assistantMessage]);
-      // The owner's own send lands them at the bottom; a queue drain keeps
-      // their place (they may be reading the answer it waited for).
-      if (origin === "owner") setUserSendSeq((n) => n + 1);
+      // The server may have saved an answer's words already: said once.
+      setMessages((prev) => (followed ? withLiveTurn(prev, { user: userMessage, assistant: assistantMessage }) : [...prev, userMessage, assistantMessage]));
+      // The owner's own send lands him at the bottom; a queue drain keeps his
+      // place (he may be reading the answer it waited for).
+      if (origin !== "queue") setUserSendSeq((n) => n + 1);
       setStreamView({ assistantId, conversationId: startedIn ?? null, epoch: s.epoch });
       setTurn(startTurn(assistantId, startedIn, stamp));
       setCanStop(true);
 
       let outcome: StreamOutcome = "cut";
       let refusal: string | undefined;
+      let asked = !followed && messagesRef.current.some((m) => m.asks?.some((q) => !shownQuestion(q).answer));
+      const events =
+        followed && startedIn
+          ? followChatEvents(startedIn, s.controller.signal)
+          : streamChatEvents(content, startedIn, s.controller.signal, files);
       try {
-        for await (const event of streamChatEvents(content, startedIn, s.controller.signal, files)) {
+        for await (const event of events) {
+          // He typed where a card waits, and that may be its answer: the
+          // server has read it by now.
+          if (asked && startedIn) void keepAnswersOf(startedIn);
+          asked = false;
           // A new chat learns its id from the first event. The screen follows
           // only if it still shows this chat.
           if (event.conversation_id && !s.conversationId) {
@@ -1009,6 +932,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             continue;
           }
 
+          if (event.type === "message_ids") {
+            s.user = { ...s.user, serverId: event.user_message_id };
+            s.assistant = { ...s.assistant, serverId: event.assistant_message_id };
+            const { user, assistant } = s;
+            if (onScreen()) setMessages((prev) => replaceMessage(replaceMessage(prev, user.id, user), assistantId, assistant));
+            continue;
+          }
+          if (event.type === "reaction") {
+            // His, on the question he is answering or an earlier one.
+            s.user = applyReactionEvent([s.user], event)[0];
+            if (onScreen()) setMessages((prev) => applyReactionEvent(prev, event));
+            else if (s.conversationId) cacheRef.current.patch(s.conversationId, (e) => ({ ...e, messages: applyReactionEvent(e.messages, event) }));
+            continue;
+          }
+
           const now = Date.now();
           const step = advanceCursor(s.cursor, event, assistantId, now);
           s.cursor = step.cursor;
@@ -1024,7 +962,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (s.controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
           outcome = "stopped"; // Stop: keep the partial answer, marked interrupted
-        } else if (document.visibilityState === "hidden") {
+        } else if (followed || document.visibilityState === "hidden") {
           outcome = "cut"; // the phone locked mid-turn; the server may still be answering
         } else {
           console.error("Error sending message:", error);
@@ -1068,16 +1006,43 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         setRecovering(true);
         void recoverInterrupted();
       }
+      // Only the saved thread has the cards of his questions: one that stands
+      // here may be settled by what the owner just typed, and one Edward asked
+      // in this turn is not on screen yet.
+      const cards =
+        messagesRef.current.some((m) => m.asks?.some((q) => !shownQuestion(q).answer)) ||
+        final.toolActivities?.some((t) => t.tool_name === "tell_owner" || t.tool_name === "pursue");
+      if (outcome === "done" && s.conversationId && onScreen() && cards) void loadConversation(s.conversationId);
       // The new/updated conversation for the sidebar, wherever the screen is.
       void refreshConversations();
     },
-    [enqueueFor, setScreenConversationId, recoverInterrupted, refreshConversations]
+    [enqueueFor, keepAnswersOf, setScreenConversationId, recoverInterrupted, loadConversation, refreshConversations]
   );
 
   const sendMessage = useCallback(
     (content: string, files?: File[]) => sendInternal(content, files, "owner"),
     [sendInternal],
   );
+
+  const react = useCallback(async (message: Message, emoji: string) => {
+    const id = conversationIdRef.current;
+    const serverId = message.serverId;
+    if (!id || !serverId) return false;
+    const on = !hasReaction(message, "owner", emoji);
+    const show = (put: boolean) => {
+      const edit = (list: Message[]) => setReaction(list, serverId, { emoji, by: "owner" }, put);
+      if (conversationIdRef.current === id) setMessages(edit);
+      cacheRef.current.patch(id, (e) => ({ ...e, messages: edit(e.messages) }));
+    };
+    show(on);
+    try {
+      await reactToMessage(id, serverId, emoji, on);
+      return true;
+    } catch {
+      show(!on);
+      return false;
+    }
+  }, []);
 
   const queueMessage = useCallback(
     (content: string, files?: File[]) => {
@@ -1094,16 +1059,49 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  // The owner answered a card (lib/answerQuestion.ts): his answer is a turn in the
+  // chat it came from. That chat shows his words and follows it live, once it
+  // is on screen and what streams here is over (the server runs one at a
+  // time too). A chat that could not take them (a wake's entry still being
+  // written) has given them one of their own: that opens.
+  const [answered, setAnswered] = useState<AnsweredDetail | null>(null);
+  const [joining, setJoining] = useState(false);
+  useEffect(() => {
+    const onAnswered = (e: Event) => {
+      const detail = (e as CustomEvent<AnsweredDetail>).detail;
+      setAnswered(detail);
+      if (detail.newThread && window.location.pathname === "/chat") router.push(`/chat?c=${encodeURIComponent(detail.thread)}`);
+    };
+    window.addEventListener(ANSWERED_EVENT, onAnswered);
+    return () => window.removeEventListener(ANSWERED_EVENT, onAnswered);
+  }, [router]);
+
   // When the turn ends — done or error — the next queued message for the
   // conversation on screen goes, one at a time. Held while any turn streams
   // (one at a time), while history loads, while live voice owns the thread,
   // while a cut stream is being recovered (the server may still be
   // answering), and after the owner's Stop until they say "Send now".
   const streamBusy = streamView !== null;
+  const answeredHere = answered !== null && answered.thread === conversationId;
+  useEffect(() => {
+    if (!answered || !answeredHere || joining || streamBusy || isLoadingConversation || recovering) return;
+    setJoining(true);
+    void isChatProcessing(answered.thread).then((running) => {
+      setJoining(false);
+      // He moved on, or sent something: asked again when that is over.
+      if (conversationIdRef.current !== answered.thread || streamRef.current || isLoadingConversationRef.current) return;
+      setAnswered((a) => (a === answered ? null : a));
+      if (running) return sendInternal(answered.words, undefined, "card");
+      // Over already: the thread has it.
+      cacheRef.current.delete(answered.thread);
+      return loadConversation(answered.thread);
+    });
+  }, [answered, answeredHere, joining, streamBusy, isLoadingConversation, recovering, sendInternal, loadConversation]);
+
   useEffect(() => {
     const key = queueKey(conversationId);
     const { item } = nextOnDone(queues, key, {
-      isLoading: streamBusy,
+      isLoading: streamBusy || answeredHere,
       isLoadingConversation,
       interrupted: recovering || streamInterruptedRef.current !== null,
       voiceMode: isVoiceMode,
@@ -1113,7 +1111,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     lastDrainedRef.current = item.id;
     setQueues((q) => removeQueued(q, key, item.id));
     void sendInternal(item.text, item.files, "queue");
-  }, [queues, conversationId, streamBusy, isLoadingConversation, isVoiceMode, recovering, pausedQueues, sendInternal]);
+  }, [queues, conversationId, streamBusy, answeredHere, isLoadingConversation, isVoiceMode, recovering, pausedQueues, sendInternal]);
 
   // A paused queue that has emptied (the owner removed the chips) is no longer paused.
   useEffect(() => {
@@ -1135,6 +1133,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const stopGeneration = useCallback(() => {
     const s = streamRef.current;
     if (s && s.epoch === screenEpochRef.current && !s.controller.signal.aborted) {
+      if (s.followed && s.conversationId) void stopChatTurn(s.conversationId).catch(() => {});
       s.controller.abort();
       setCanStop(false);
     }
@@ -1173,7 +1172,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   // Leaving /chat while live voice is on unmounts the voice view: end the
   // mode at once, or presence reads "Listening" with no mic open, the queue
-  // stays held and /chat reopens the mic unasked (review 2026-09-26). The
+  // stays held and /chat reopens the mic unasked. The
   // voice turns the cached copy lacks are dropped so /chat reloads them.
   const endVoiceMode = useCallback(() => {
     setIsVoiceMode(false);
@@ -1202,40 +1201,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       conversations,
       activeConversation,
       sidebarCollapsed,
-      sourceFilter,
-      searchQuery,
-      setSearchQuery,
-      searchResults,
-      hasMore,
-      isLoadingMore,
-      loadMoreConversations,
-      clearSearch,
       startNewChat,
       loadConversation,
       deleteConversation,
       refreshConversations,
       toggleSidebar,
-      setSourceFilter,
     }),
     [
       conversationId,
       conversations,
       activeConversation,
       sidebarCollapsed,
-      sourceFilter,
-      searchQuery,
-      setSearchQuery,
-      searchResults,
-      hasMore,
-      isLoadingMore,
-      loadMoreConversations,
-      clearSearch,
       startNewChat,
       loadConversation,
       deleteConversation,
       refreshConversations,
       toggleSidebar,
-      setSourceFilter,
     ],
   );
 
@@ -1251,22 +1232,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         conversations,
         activeConversation,
         sidebarCollapsed,
-        sourceFilter,
         streamingMessageId: streamView?.assistantId ?? null,
         streamingConversationId: streamView?.conversationId ?? null,
         turn,
         // Search & pagination
-        searchQuery,
-        setSearchQuery,
-        searchResults,
-        hasMore,
-        isLoadingMore,
-        loadMoreConversations,
-        clearSearch,
         // Core actions
         sendMessage,
         userSendSeq,
         stopGeneration,
+        react,
         queuedMessages,
         // Empty queues are deleted (composerQueue.withQueue), so any key is a wait.
         hasQueuedMessages: Object.keys(queues).length > 0,
@@ -1279,7 +1253,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         deleteConversation,
         refreshConversations,
         toggleSidebar,
-        setSourceFilter,
         // Voice
         voiceEnabled,
         isVoiceMode,

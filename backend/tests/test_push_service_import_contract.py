@@ -1,17 +1,4 @@
-"""
-Contract guard: every ``from services.push_service import <name>`` in
-the codebase must resolve.
-
-Background: on 2026-05-27 we discovered three proactive services
-(open_loop_nudge, morning_briefing, meeting_prep) and alexa_service
-were importing names that no longer exist (`send_push_to_all`,
-`send_notification`). The imports are nested inside functions, so
-the modules loaded fine and the breakage only fired at runtime —
-silently printing ``Push delivery failed: cannot import name X`` and
-the user stopped getting morning briefings without noticing for days.
-
-This static scan catches that class of drift before it ships.
-"""
+"""Contract guard: every ``from services.push_service import <name>`` in the codebase must resolve."""
 
 import ast
 import re

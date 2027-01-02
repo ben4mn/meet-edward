@@ -144,21 +144,20 @@ Traceback (most recent call last):
   File "/Users/me/edward/backend/.venv/lib/python3.12/site-packages/langchain_core/x.py", line 1, in y
     raise exceptions[0]
 openai.RateLimitError: Error code: 429 - {'id': 'abc123'}
-WARNING: HTTP 429 from codex
+WARNING: HTTP 429
 Traceback (most recent call last):
   File "/Users/me/edward/backend/services/wakeup_service.py", line 1748, in _ask_llm
     response = await llm.ainvoke([
 openai.RateLimitError: Error code: 429 - {'id': 'def456'}
-CODEX_LIMIT weekly cap
-LLMRateLimitDeferred: Codex rate gate
+LLMRateLimitDeferred: spend gate
 """
     s = hr.summarize_log_text(log)
     assert s["tracebacks"] == 2
     assert s["top"][0] == {"where": "services/wakeup_service.py:_ask_llm", "error": "openai.RateLimitError", "count": 2}
-    assert s["http_429"] == 1 and s["codex_limit"] == 1 and s["gate_deferrals"] == 1
+    assert s["http_429"] == 1 and s["gate_deferrals"] == 1
 
 
-def test_summarize_wakes_and_workers():
+def test_summarize_wakes():
     events = [
         {"kind": "mind", "source": "morning", "outcome": "acted"},
         {"kind": "mind", "source": "morning", "outcome": "left_alone"},
@@ -170,26 +169,16 @@ def test_summarize_wakes_and_workers():
     assert w["by_source"]["morning"] == {"acted": 1, "left_alone": 1}
     assert w["by_outcome"] == {"acted": 1, "left_alone": 2}
 
-    tasks = [
-        {"status": "completed", "task_type": "internal_worker", "started_at": datetime(2026, 9, 12, 10), "completed_at": datetime(2026, 9, 12, 10, 2), "error": None},
-        {"status": "failed", "task_type": "cc_session", "started_at": datetime(2026, 9, 12, 10), "completed_at": datetime(2026, 9, 12, 10, 5), "error": "TimeoutError: codex exec 300s"},
-        {"status": "running", "task_type": "internal_worker", "started_at": datetime(2026, 9, 12, 11), "completed_at": None, "error": None},
-    ]
-    r = hr.summarize_workers(tasks)
-    assert r["by_status"] == {"completed": 1, "failed": 1, "running": 1}
-    assert r["duration_s"]["p50"] == 210
-    assert r["errors"][0]["error_class"].startswith("TimeoutError")
-
 
 def test_compose_report_includes_second_round_sections():
     rep = hr.compose_report(
         days=7, turns=[], tool_rows=[], hits=[], observations=[], signals=[], storage={},
-        events=[_ev()], workers=[], log_text="Traceback (most recent call last):\n  File \"/Users/me/edward/backend/services/a.py\", line 1, in f\n    x\nValueError: boom\n",
+        events=[_ev()], log_text="Traceback (most recent call last):\n  File \"/Users/me/edward/backend/services/a.py\", line 1, in f\n    x\nValueError: boom\n",
         now=datetime(2026, 9, 12),
     )
     assert rep["events"]["rate_gate"]["deferrals"] == 1
     assert rep["log"]["tracebacks"] == 1
-    assert "wakes" in rep and "workers" in rep
+    assert "wakes" in rep
 
 
 def test_summarize_mind_section():
@@ -205,24 +194,21 @@ def test_summarize_mind_section():
          "detail_json": json.dumps({"tools": ["send_push_notification"]})},
         {"kind": "decision", "source": "pulse", "outcome": "changed", "created_at": datetime(2026, 9, 18, 8)},
     ]
-    signals = [{"kind": "mind_verdict", "detail_json": json.dumps({"verdict": "right_call"})},
-               {"kind": "mind_verdict", "detail_json": json.dumps({"verdict": "wrong_call"})},
-               {"kind": "today_action", "detail_json": "{}"}]
-    m = hr.summarize_mind(events, days=7, wake_tokens=[12000, 20000, 30000], verdicts=signals, open_intentions=4,
+    m = hr.summarize_mind(events, days=7, wake_tokens=[12000, 20000, 30000], open_intentions=4,
                           now=datetime(2026, 9, 18, 12))
     assert m["wakes"] == 3 and m["wakes_per_day"] == 1.5
     assert m["per_day"]["2026-09-18"] == {"morning": 1, "messages": 1}
     assert m["left_alone_share"] == 0.33
     assert m["actions_by_tool"] == {"leave_note": 1, "remember": 1, "send_push_notification": 1}
     assert m["tokens_per_wake"]["p50"] == 20000
-    assert m["verdicts"] == {"right_call": 1, "wrong_call": 1} and m["open_intentions"] == 4
-    rep = hr.compose_report(days=7, turns=[], tool_rows=[], hits=[], observations=[], signals=signals, storage={},
+    assert m["open_intentions"] == 4
+    rep = hr.compose_report(days=7, turns=[], tool_rows=[], hits=[], observations=[], signals=[], storage={},
                             events=events, wake_tokens=[1000], open_intentions=2)
-    assert rep["mind"]["open_intentions"] == 2 and rep["mind"]["verdicts"]["wrong_call"] == 1
+    assert rep["mind"]["open_intentions"] == 2
 
 
 def test_compose_report_carries_the_timezone_config():
-    """2026-09-24: settings.timezone vs the host zone, so a health check
+    """settings.timezone vs the host zone, so a health check
     sees at once that every tick fires at the wrong hour."""
     cfg = {"timezone": "America/Los_Angeles", "host_timezone": "America/Chicago", "mismatch": True}
     rep = hr.compose_report(days=7, turns=[], tool_rows=[], hits=[], observations=[], signals=[], storage={},

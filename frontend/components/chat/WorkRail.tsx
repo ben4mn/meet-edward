@@ -34,6 +34,7 @@ import type { Turn } from "@/lib/turnModel";
 import { beatForToolTransition, type Beat, type Mood, type ToolTally } from "@/lib/edwardMood";
 import {
   buildTimeline,
+  compactReceipt,
   formatElapsed,
   isRailOpen,
   liveStatus,
@@ -110,17 +111,22 @@ const RECEIPT_TONE: Record<ReceiptTone, string> = {
   muted: "text-text-muted",
   warn: "text-warn",
   bad: "text-bad",
+  fail: "text-bad",
 };
 
+/** One line, truncating (#3): a failure is a red dot and a count. */
 function Receipt({ parts }: { parts: ReceiptPart[] }) {
   return (
-    <span className="min-w-0 flex-1 text-footnote leading-[20px]">
+    <span data-receipt-line="" className="min-w-0 flex-1 truncate whitespace-nowrap text-footnote leading-[20px]">
       {parts.map((p, i) => (
         <React.Fragment key={i}>
           {i > 0 ? (
             <span aria-hidden className="mx-1.5 text-text-muted/60">
               ·
             </span>
+          ) : null}
+          {p.tone === "fail" ? (
+            <span data-fail-dot="" aria-hidden className="mr-1 inline-block h-1.5 w-1.5 -translate-y-px rounded-full bg-bad align-middle" />
           ) : null}
           <span className={RECEIPT_TONE[p.tone]}>{p.text}</span>
         </React.Fragment>
@@ -136,15 +142,15 @@ function NodeView({ node, last, live }: { node: TimelineNode; last: boolean; liv
     case "reasoning":
       return <ReasoningNode title={node.title} body={node.body} active={live && node.latest} last={last} />;
     case "tool":
-      return <ToolNode activity={node.activity} last={last} />;
+      return <ToolNode activity={node.activity} last={last} lead={node.lead} recalled={node.recalled} />;
     case "code":
-      return <CodeNode block={node.block} last={last} />;
+      return <CodeNode block={node.block} last={last} lead={node.lead} />;
     case "session":
-      return <SessionNode session={node.session} last={last} />;
+      return <SessionNode session={node.session} last={last} lead={node.lead} />;
     case "plan":
       return <PlanNode block={node.plan} last={last} />;
     case "pending":
-      return <PendingNode name={node.name} args={node.args} last={last} />;
+      return <PendingNode name={node.name} args={node.args} last={last} lead={node.lead} />;
     case "exhausted":
       return <ExhaustedNode message={node.message} last={last} />;
   }
@@ -155,7 +161,10 @@ function traceAsText(message: Message, nodes: TimelineNode[]): string {
   for (const n of nodes) {
     if (n.kind === "memory") lines.push(`[memory] ${n.count ?? 0} found`);
     else if (n.kind === "reasoning") lines.push(`[thinking]${n.title ? ` ${n.title}` : ""}\n${n.body}`);
-    else if (n.kind === "tool") {
+    if (n.kind !== "reasoning" && "lead" in n && n.lead) lines.push(`[thinking]${n.lead.title ? ` ${n.lead.title}` : ""}\n${n.lead.body}`);
+    if (n.kind === "memory" || n.kind === "reasoning") continue;
+    if (n.kind === "tool" && typeof n.recalled === "number") lines.push(`[memory] ${n.recalled} found`);
+    if (n.kind === "tool") {
       const a = n.activity;
       lines.push(`[${a.status}] ${describeTool(a.tool_name, a.args_summary).title} (${a.tool_name}${a.args_summary ? ` ${a.args_summary}` : ""})${a.result ? `\n${a.result}` : ""}`);
     } else if (n.kind === "code") lines.push(`[${n.block.language}]\n${n.block.code}${n.block.output ? `\n--- output\n${n.block.output}` : ""}`);
@@ -208,7 +217,8 @@ function WorkRailImpl({ message, live, turn: turnProp }: WorkRailProps) {
   const toolBeat = useToolBeat(live ? turn : null);
 
   if (turn && turn.endedAt != null && !live) rememberElapsed(message.id, turn.endedAt - turn.startedAt);
-  const elapsedDone = ELAPSED.get(message.id) ?? null;
+  // A reloaded turn: the stored trace's own duration.
+  const elapsedDone = ELAPSED.get(message.id) ?? message.turnDurationMs ?? null;
 
   if (!summary.hasWork && !live && nodes.length === 0) return null;
 
@@ -216,6 +226,7 @@ function WorkRailImpl({ message, live, turn: turnProp }: WorkRailProps) {
   const open = isRailOpen(pref, live, userToggled, answering) && nodes.length > 0;
   const toggle = () => setUserToggled(!open);
   const receipt = live ? [] : workReceipt(message, { elapsedMs: elapsedDone });
+  const line = live ? [] : compactReceipt(message, { elapsedMs: elapsedDone });
   const status = live ? liveStatus(message, turn, { timelineOpen: open }) : "";
   const transition = reduced ? REDUCED_FADE : { duration: DURATION.base, ease: EASE_OUT };
   const exitTransition = reduced ? REDUCED_FADE : { duration: DURATION.base * 0.7, ease: EASE_OUT };
@@ -286,13 +297,13 @@ function WorkRailImpl({ message, live, turn: turnProp }: WorkRailProps) {
           aria-expanded={open}
           aria-controls={open ? timelineId : undefined}
           aria-label={`${receiptText(receipt)}. ${open ? "Hide" : "Show"} what I did`}
-          className="group relative flex min-h-[28px] w-full items-start gap-2 rounded-xs py-1 text-left after:absolute after:-inset-y-1 after:inset-x-0 after:content-[''] focus:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60"
+          className="group relative flex min-h-[28px] w-full items-center gap-2 rounded-xs py-1 text-left after:absolute after:-inset-y-1 after:inset-x-0 after:content-[''] focus:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60"
         >
-          <Receipt parts={receipt} />
+          <Receipt parts={line} />
           <ChevronRight
             aria-hidden
             className={cn(
-              "mt-[3px] h-3.5 w-3.5 flex-none text-text-muted transition-transform duration-fast group-hover:text-text-secondary",
+              "h-3.5 w-3.5 flex-none text-text-muted transition-transform duration-fast group-hover:text-text-secondary",
               open && "rotate-90",
             )}
           />

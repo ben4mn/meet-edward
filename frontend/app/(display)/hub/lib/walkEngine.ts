@@ -1,7 +1,7 @@
 // Walk behaviour for the screensaver companion.
 //
 // Ported from ben4mn/companion (docs/app.js `walk()`), which drives the
-// same PaneSvg rigging this repo already uses — robot-leg-left/right,
+// same EdwardFigure rigging this repo already uses — robot-leg-left/right,
 // robot-arm-l/r, robot-shadow. Kept pure so pacing and bounds are testable
 // without a DOM: the React layer owns only rAF and class toggling.
 
@@ -9,12 +9,17 @@
 export const MIN_WALK_DISTANCE = 8;
 
 /** Milliseconds per pixel — constant pace, so distance sets duration.
- *  16 ms/px ≈ 62 px/s at 96 px: his legs swing a foot about 30 px/s, and at
- *  11 ms/px (91 px/s, twice that at the old ease's peak) he skated. */
-export const WALK_MS_PER_PX = 16;
+ *  70 ms/px ≈ 14 px/s at 96 px (it was 16 ms/px, which looked rushed). With the
+ *  1.1 s stride his legs carry him about as fast as the floor moves. */
+export const WALK_MS_PER_PX = 70;
 
-/** A short hop still gets a real walk cycle rather than a twitch. */
-export const MIN_WALK_MS = 600;
+/** A short hop is still a real, unhurried walk rather than a twitch. */
+export const MIN_WALK_MS = 2500;
+
+/** He crouches this long before he sets off (the rig's body_crouch)… */
+export const ANTICIPATE_MS = 200;
+/** …and settles this long on arrival (body_settle: one small overshoot). */
+export const ARRIVE_SETTLE_MS = 350;
 
 /**
  * Somewhere new to walk to, or null if it isn't worth it — either the
@@ -105,7 +110,7 @@ export function trackTransform(x: number): string {
 // Standing on the floor
 // ---------------------------------------------------------------------------
 //
-// PaneSvg draws into viewBox "0 0 36 38" inside a *square* box, so the
+// EdwardFigure draws into viewBox "0 0 36 38" inside a *square* box, so the
 // default `xMidYMid meet` scales the artwork by height: one viewBox unit
 // is size/38 tall. His foot pads bottom out at y=34, which leaves the last
 // four units of the box as empty air.
@@ -113,10 +118,10 @@ export function trackTransform(x: number): string {
 // Positioning that box against the floor therefore parks his feet ~10% of
 // his own height above it — with a drop-shadow underneath, that doesn't
 // read as "standing over there", it reads as "hovering". These two
-// constants come straight off the rig so a change to PaneSvg's geometry
+// constants come straight off the rig so a change to EdwardFigure's geometry
 // shows up here as a failing test rather than as a floating robot.
 
-/** Height of PaneSvg's viewBox. */
+/** Height of EdwardFigure's viewBox. */
 export const PANE_VIEWBOX_HEIGHT = 38;
 
 /** Where the bottom of his foot pads sits in that viewBox. */

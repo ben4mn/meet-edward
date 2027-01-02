@@ -59,8 +59,10 @@ MAX_WHY_CHARS = 300
 MAX_TIMER_SECONDS = 12 * 3600
 
 AUTHORED_KINDS = ("words", "note", "list", "stat", "countdown", "timer", "image", "video", "html")
-LIVE_KINDS = ("clock", "calendar", "pets", "alerts", "heartbeat", "recents", "workers", "vitals", "memory_ticker")
+LIVE_KINDS = ("clock", "calendar", "pets", "alerts", "heartbeat", "recents", "working_on", "stories", "vitals", "memory_ticker")
 PIECE_KINDS = AUTHORED_KINDS + LIVE_KINDS
+# A kind's old name: a scene saved with it still draws (2026-12-22).
+KIND_ALIASES = {"workers": "working_on"}
 
 SIZE_STEPS = ("xs", "s", "m", "l", "xl")
 PLACES = ("top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right")
@@ -84,7 +86,7 @@ PIECE_SIZES: Dict[str, Dict[str, Tuple[int, int]]] = {
     "stat": _SMALL_NUMBER, "countdown": _SMALL_NUMBER, "clock": _SMALL_NUMBER,
     "timer": _sizes((6, 3), (8, 4), (10, 5), (12, 6), (14, 7)),
     "image": _MEDIA, "video": _MEDIA, "html": _MEDIA,
-    "calendar": _PANEL, "heartbeat": _PANEL, "recents": _PANEL, "workers": _PANEL, "pets": _PANEL,
+    "calendar": _PANEL, "heartbeat": _PANEL, "recents": _PANEL, "working_on": _PANEL, "stories": _PANEL, "pets": _PANEL,
     "alerts": _STRIP, "memory_ticker": _STRIP,
     "vitals": _sizes((5, 2), (6, 3), (7, 3), (8, 4), (10, 5)),
 }
@@ -139,7 +141,9 @@ DEFAULT_SIZE: Dict[str, str] = {
     "text": "m", "image": "big", "html": "big", "list": "tall", "stat": "s", "countdown": "s",
 }
 
-SHOW_KINDS = canvas.KINDS
+# The kitchen screen also frames a website (``web``, 2026-11-09); the stage
+# never does: websites here open in the owner's Chrome.
+SHOW_KINDS = tuple(k for k in canvas.KINDS if k != "web")
 
 
 # ---- small helpers ------------------------------------------------------------------
@@ -325,6 +329,7 @@ def normalize_piece(raw: Any, *, now: datetime, warnings: List[str]) -> Dict[str
     if not isinstance(raw, dict):
         raise ValueError("a piece must be an object with a kind")
     kind = str(raw.get("kind") or raw.get("type") or "").strip().lower()
+    kind = KIND_ALIASES.get(kind, kind)
     if kind == "edward":
         raise ValueError("you are not a piece — say where you stand with me")
     if kind not in PIECE_KINDS:
@@ -345,7 +350,34 @@ def normalize_piece(raw: Any, *, now: datetime, warnings: List[str]) -> Dict[str
         "title": _str(raw.get("title") or raw.get("label") or raw.get("caption"), MAX_TITLE_CHARS),
     }
     piece.update(_piece_content(kind, raw, now))
+    # When the piece first went up: stamped by ``compose`` and read
+    # back from the stored scene; anything unreadable is left off.
+    since = raw.get("since")
+    if since:
+        try:
+            piece["since"] = _utc(datetime.fromisoformat(str(since))).isoformat()
+        except (TypeError, ValueError):
+            pass
     return piece
+
+
+def piece_key(p: Dict[str, Any]) -> str:
+    """What makes a piece the same piece from one scene to the next: its
+    kind and what it says or shows (never its place, size or id)."""
+    content = {k: p.get(k) for k in ("text", "body", "items", "value", "detail", "target", "source", "title",
+                                      "ends_at")}
+    return json.dumps([p.get("kind"), content], sort_keys=True, default=str)
+
+
+def stamp_since(pieces: List[Dict[str, Any]], previous: Any, now: datetime) -> None:
+    """Each piece's ``since``: the time from the previous scene when the same
+    piece was there (``piece_key``), else ``now``. In place."""
+    old: Dict[str, str] = {}
+    for q in (previous or {}).get("pieces") or [] if isinstance(previous, dict) else []:
+        if isinstance(q, dict) and q.get("since"):
+            old.setdefault(piece_key(q), str(q["since"]))
+    for p in pieces:
+        p["since"] = old.get(piece_key(p)) or _utc(now).isoformat()
 
 
 def _normalize_me(me: Any, warnings: List[str]) -> Dict[str, Any]:
@@ -476,20 +508,33 @@ def piece_phrase(p: Dict[str, Any]) -> str:
     return f"{p.get('kind')} '{cut_at_word(p['title'], 24)}'" if p.get("title") else str(p.get("kind"))
 
 
-def _candidates(p: Dict[str, Any]) -> List[Tuple[Optional[str], int, int]]:
-    """Sizes to try, largest first: the piece's own, then each smaller step."""
-    sizes = PIECE_SIZES[p["kind"]]
+def _exact(p: Dict[str, Any]) -> bool:
+    """He gave the piece its own cells ({x, y, w, h}): never scaled."""
     place = p.get("place")
-    if isinstance(place, dict) and "w" in place:
-        w0, h0 = place["w"], place["h"]
+    return isinstance(place, dict) and "w" in place
+
+
+def _scaled(size: Any, shift: int) -> str:
+    """``size`` moved ``shift`` steps along xs…xl, kept on the scale."""
+    size = size if size in SIZE_STEPS else DEFAULT_PIECE_SIZE
+    return SIZE_STEPS[max(0, min(len(SIZE_STEPS) - 1, SIZE_STEPS.index(size) + shift))]
+
+
+def _candidates(p: Dict[str, Any], shift: int = 0) -> List[Tuple[Optional[str], int, int]]:
+    """Sizes to try, largest first: the piece's own (moved ``shift`` steps
+    by the stage's count rule), then each smaller step."""
+    sizes = PIECE_SIZES[p["kind"]]
+    if _exact(p):
+        w0, h0 = p["place"]["w"], p["place"]["h"]
         smaller = [(n, w, h) for n, (w, h) in reversed(list(sizes.items())) if w <= w0 and h <= h0 and (w, h) != (w0, h0)]
         return [(None, w0, h0)] + smaller
-    size = p.get("size") if p.get("size") in SIZE_STEPS else DEFAULT_PIECE_SIZE
+    size = _scaled(p.get("size"), shift)
     return [(n, *sizes[n]) for n in reversed(SIZE_STEPS[:SIZE_STEPS.index(size) + 1])]
 
 
-def _place_piece(grid: _Grid, p: Dict[str, Any], warnings: List[str]) -> Optional[Dict[str, Any]]:
-    for i, (name, w, h) in enumerate(_candidates(p)):
+def _place_piece(grid: _Grid, p: Dict[str, Any], warnings: List[str], shift: int = 0) -> Optional[Dict[str, Any]]:
+    asked = p.get("size") if p.get("size") in SIZE_STEPS else DEFAULT_PIECE_SIZE
+    for i, (name, w, h) in enumerate(_candidates(p, shift)):
         x0, y0 = _desired(p.get("place"), w, h)
         rect: Optional[Rect] = (x0, y0, w, h)
         if not grid.free(rect):
@@ -498,8 +543,11 @@ def _place_piece(grid: _Grid, p: Dict[str, Any], warnings: List[str]) -> Optiona
             continue
         grid.fill(rect)
         placed = {**p, "rect": _rect_dict(rect)}
+        drawn = name or p.get("size")
+        if not _exact(p) and drawn != asked:
+            placed["size"], placed["asked"] = drawn, asked
         if i > 0:
-            placed["size"] = name or p.get("size")
+            placed["size"] = drawn
             warnings.append(f"{piece_phrase(p)} was made smaller ({placed['size']}) to fit")
         if ((rect[0] - x0) ** 2 + (rect[1] - y0) ** 2) ** 0.5 > 4:  # shrunk or not
             warnings.append(f"{piece_phrase(p)} was moved to make room")
@@ -564,13 +612,23 @@ def _stand(grid: _Grid, at: str, me: Dict[str, Any], warnings: List[str],
     return got_at, side, rect
 
 
-def place_scene(scene: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
-    """Deterministic placement on the 24×12 stage. Edward first (floor,
-    corner, edge), then the pieces in order — their spot if free, else the
-    nearest free spot of that size, else one size smaller, else left off —
-    then Edward on a piece, above its right half, or back on the floor."""
-    pieces = list(scene.get("pieces") or [])
-    me = scene.get("me") or {"at": "floor"}
+# The count rule (2026-12-20): how many steps along xs…xl the stage
+# tries a scene's sizes, by how many pieces it has, first that lands. A lone
+# piece is drawn two steps larger, two a step larger — a card alone in a
+# corner of an empty wall reads as nothing from across the room — three or
+# four as asked. A grown layout is kept only when nothing was moved, made
+# smaller or left off and every piece stays in the region it had as asked.
+# Five or more that do not land as asked are drawn a step (then two)
+# smaller when that leaves fewer off or moved: a crowded stage keeps all
+# its pieces. Exact cells are never scaled. Pure and deterministic.
+GROW_BY_COUNT = {1: (2, 1), 2: (1,)}
+CROWDED_AT = 5
+SHRINK_STEPS = (-1, -2)
+
+
+def _layout(pieces: List[Dict[str, Any]], me: Dict[str, Any], shift: int):
+    """One try at the scene with every piece's size moved ``shift`` steps:
+    ``(placed, me_out, warnings, grid)``."""
     grid = _Grid()
     warnings: List[str] = []
     at, side = me.get("at") or "floor", me.get("side") or "left"
@@ -581,9 +639,7 @@ def place_scene(scene: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, 
 
     placed: List[Dict[str, Any]] = []
     for p in pieces:
-        if p.get("kind") not in PIECE_SIZES:
-            continue
-        got = _place_piece(grid, p, warnings)
+        got = _place_piece(grid, p, warnings, shift)
         if got:
             placed.append(got)
 
@@ -596,25 +652,89 @@ def place_scene(scene: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, 
             rect = (max(0, min(tx + (3 * tw) // 4 - 1, STAGE_COLS - ON_W)), ty - ON_H, ON_W, ON_H)
         if target and rect[1] >= 0 and grid.free(rect):
             me_rect, on = rect, target["id"]
+            grid.fill(me_rect)
         else:
             why = (f"there was no room above '{me.get('on')}'" if target else
                    f"there is no piece '{me.get('on')}' on the stage")
             at, side, me_rect = _stand(grid, "floor", me, warnings, why=why)
+            grid.fill(me_rect)
+    return placed, {"at": at, "side": side, "rect": me_rect, "on": on}, warnings, grid
+
+
+def _trouble(warnings: List[str]) -> Tuple[int, int]:
+    """(pieces left off, pieces moved or made smaller) a try's notes say."""
+    off = sum(1 for w in warnings if w.endswith("did not fit and was left off"))
+    moved = sum(1 for w in warnings if "was moved to make room" in w or "was made smaller" in w)
+    return off, moved
+
+
+def _beside(grid: _Grid, me_rect: Rect, target: Dict[str, Any]) -> Optional[Rect]:
+    """A free floor box for him as near under ``target``'s middle as the
+    floor allows, or None (his own box counts as free)."""
+    r = target["rect"]
+    want = r["x"] + r["w"] // 2 - FLOOR_W // 2
+    x0, y0, w0, h0 = me_rect
+    for x in sorted(range(0, STAGE_COLS - FLOOR_W + 1), key=lambda x: (abs(x - want), x)):
+        box = (x, FLOOR_Y, FLOOR_W, FLOOR_H)
+        cells = [(xx, yy) for yy in range(FLOOR_Y, FLOOR_Y + FLOOR_H) for xx in range(x, x + FLOOR_W)]
+        if all(not grid.cells[yy][xx] or (x0 <= xx < x0 + w0 and y0 <= yy < y0 + h0) for xx, yy in cells):
+            return box
+    return None
+
+
+def place_scene(scene: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], Dict[str, Any], List[str]]:
+    """Deterministic placement on the 24×12 stage. Edward first (floor,
+    corner, edge), then the pieces in order — their spot if free, else the
+    nearest free spot of that size, else one size smaller, else left off —
+    then Edward on a piece, above its right half, or back on the floor.
+    Sizes follow the count rule (``GROW_BY_COUNT``, ``CROWDED_AT``): a piece
+    drawn at another size than he asked carries ``asked``. On the floor
+    with no spot of his own and a piece to look at, he stands by it."""
+    pieces = [p for p in (scene.get("pieces") or []) if p.get("kind") in PIECE_SIZES]
+    me = scene.get("me") or {"at": "floor"}
+    n = len(pieces)
+
+    placed, me_out, warnings, grid = _layout(pieces, me, 0)
+    base_regions = [region(p["rect"]) for p in placed]
+    for shift in GROW_BY_COUNT.get(n, ()):
+        tried = _layout(pieces, me, shift)
+        if (_trouble(tried[2]) == (0, 0) and len(tried[0]) == n and set(tried[2]) <= set(warnings)
+                and (tried[1]["at"], tried[1]["on"]) == (me_out["at"], me_out["on"])
+                and [region(p["rect"]) for p in tried[0]] == base_regions):
+            placed, me_out, warnings, grid = tried
+            break
+    else:
+        if n >= CROWDED_AT and _trouble(warnings) != (0, 0):
+            best = (placed, me_out, warnings, grid)
+            for shift in SHRINK_STEPS:
+                tried = _layout(pieces, me, shift)
+                if _trouble(tried[2]) < _trouble(best[2]):
+                    best = tried
+            if best[2] is not warnings:
+                placed, me_out, warnings, grid = best
+                warnings = warnings + [f"the stage is crowded ({n} pieces), so pieces were drawn smaller"]
 
     look = me.get("look")
     if look and look != "owner" and look not in {q["id"] for q in placed}:
         warnings.append(f"there is no piece '{look}' to look at")
         look = None
-    me_out = {"at": at, "rect": _rect_dict(me_rect), "on": on, "side": side, "look": look or None}
-    return placed, me_out, warnings
+    me_rect = me_out["rect"]
+    if me_out["at"] == "floor" and me.get("at", "floor") == "floor" and me.get("x") is None and look and look != "owner":
+        target = next(q for q in placed if q["id"] == look)
+        beside = _beside(grid, me_rect, target)
+        if beside is not None:
+            me_rect = beside
+    return placed, {"at": me_out["at"], "rect": _rect_dict(me_rect), "on": me_out["on"], "side": me_out["side"],
+                    "look": look or None}, warnings
 
 
 def default_scene() -> Dict[str, Any]:
-    """The stock scene: the clock, today's calendar, the pets, and Edward on the floor."""
+    """The stock scene: the clock, today's calendar, what he is working on, and Edward on the floor."""
     scene, _ = normalize_scene([
         {"kind": "clock", "place": "top-left", "size": "s"},
         {"kind": "calendar", "place": "top-right", "size": "m"},
-        {"kind": "pets", "place": "bottom-right", "size": "s"},
+        # Its own cells: under the calendar and as wide, ending above "Type to Edward".
+        {"kind": "working_on", "place": {"x": 16, "y": 7, "w": 7, "h": 4}, "size": "s"},
     ], me={"at": "floor", "x": FLOOR_X}, why="")
     return scene
 
@@ -657,7 +777,10 @@ def describe_placed(pieces: List[Dict[str, Any]], me: Dict[str, Any]) -> str:
     parts = []
     for p in pieces:
         where = p["place"] if _landed_as_asked(p) else region(p["rect"])
-        parts.append(f"{piece_phrase(p)} {where}")
+        grown = p.get("asked") in SIZE_STEPS and p.get("size") in SIZE_STEPS and \
+            SIZE_STEPS.index(p["size"]) > SIZE_STEPS.index(p["asked"])
+        drawn = f" (drawn {p['size']})" if grown else ""
+        parts.append(f"{piece_phrase(p)} {where}{drawn}")
     return ", ".join(parts) + "; " + me_phrase(me)
 
 
@@ -803,7 +926,7 @@ def tiles_to_scene(tiles: Any) -> Dict[str, Any]:
 def make_show_content(*, kind: str, title: Optional[str] = None, source: Optional[str] = None,
                       body: Optional[str] = None, seconds: int = 0, now: Optional[datetime] = None,
                       shown_by: str = "edward") -> Dict[str, Any]:
-    if kind not in canvas.KINDS:
+    if kind not in SHOW_KINDS:
         raise ValueError(f"unknown kind {kind!r}; use one of {', '.join(SHOW_KINDS)}")
     return canvas.make_content(kind=kind, title=title, source=source, body=body, seconds=seconds,
                                now=now, shown_by=shown_by).as_dict()
@@ -820,6 +943,35 @@ def show_is_expired(show: Optional[Dict[str, Any]], now: datetime) -> bool:
         return False
     exp = datetime.fromisoformat(show["expires_at"])
     return canvas._utc(now) >= canvas._utc(exp)
+
+
+# Stale rows (2026-12-20): a show that expired more than a day ago is
+# deleted on read (production kept a 2026-09-22 alert for three months), and
+# a line older than a week is dropped (October's lines, some private, stayed
+# until six newer lines pushed them out).
+STALE_SHOW_AFTER = timedelta(days=1)
+STALE_LINES_AFTER = timedelta(days=7)
+
+
+def stale_rows(show: Optional[Dict[str, Any]], lines: Any, now: datetime) -> Tuple[bool, List[Dict[str, Any]]]:
+    """``(drop the show, the lines to keep)``. A show is dropped only when it
+    has an end and that end is more than ``STALE_SHOW_AFTER`` ago — a show
+    with no end (the owner's, until they clear it) is never stale here. Pure."""
+    drop = False
+    if isinstance(show, dict) and show.get("expires_at"):
+        try:
+            drop = _utc(now) - _parse_when(show["expires_at"]) > STALE_SHOW_AFTER
+        except (TypeError, ValueError):
+            drop = False
+    kept: List[Dict[str, Any]] = []
+    for line in lines if isinstance(lines, list) else []:
+        try:
+            if _utc(now) - _parse_when(line["at"]) > STALE_LINES_AFTER:
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        kept.append(line)
+    return drop, kept
 
 
 def describe_show(show: Optional[Dict[str, Any]]) -> str:
@@ -839,14 +991,6 @@ def clean_line(text: Any) -> str:
     if not line:
         raise ValueError("the line was empty")
     return cut_at_word(line, MAX_LINE_CHARS)
-
-
-def is_quiet_hour(now: datetime) -> bool:
-    """Quiet hours in the owner's zone (``speak_gate.quiet_hours``:
-    ``EDWARD_QUIET_HOURS``, else 22:00–07:00): nothing is said aloud."""
-    from services.speak_gate import in_quiet_hours, quiet_hours
-    from services.timezone_utils import utc_to_local
-    return in_quiet_hours(utc_to_local(_utc(now)).hour, *quiet_hours())
 
 
 SURPLUS_PURPOSE_PREFIX = "surplus:"
@@ -1133,20 +1277,25 @@ async def get_snapshot(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     now = _now(now)
     async with async_session() as session:
         row = await _row(session)
+        lines = _loads(row.lines)
+        drop, kept = stale_rows(_loads(row.show), lines, now)
+        if drop or (isinstance(lines, list) and len(kept) != len(lines)):
+            # Expired honestly on read: the row says what is true.
+            if drop:
+                row.show = None
+                row.show_dismissed_at = _naive(now)
+                row.show_dismissed_by = "expired"
+            row.lines = json.dumps(kept) if kept else None
+            await session.commit()
+            print("[screen] stale rows expired on read" + (": an old show" if drop else "") +
+                  (f", {len(lines) - len(kept)} old line(s)" if isinstance(lines, list) and len(kept) != len(lines)
+                   else ""))
         data = dict(layout=_loads(row.layout), layout_note=row.layout_note, layout_updated_at=row.layout_updated_at,
                     layout_updated_by=row.layout_updated_by, show=_loads(row.show),
                     scene=_loads(row.scene), scene_why=row.scene_why, scene_updated_at=row.scene_updated_at,
                     scene_updated_by=row.scene_updated_by, asked_at=row.asked_at, asked_until=row.asked_until,
                     lines=_loads(row.lines))
     return build_snapshot(now=now, owner_at_mini=_owner_at_mini(now), **data)
-
-
-async def current_show(*, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    from services.database import async_session
-    async with async_session() as session:
-        row = await _row(session)
-        show = _loads(row.show)
-    return None if (not show_is_usable(show) or show_is_expired(show, _now(now))) else show
 
 
 async def compose(pieces: Any, *, me: Any = None, why: str = "", hold_minutes: Any = 0, by: str = "edward",
@@ -1168,6 +1317,7 @@ async def compose(pieces: Any, *, me: Any = None, why: str = "", hold_minutes: A
     async with async_session() as session:
         row = await _row(session)
         _guard(row, by, now)
+        stamp_since(scene["pieces"], _loads(row.scene), now)
         stored: Dict[str, Any] = {"pieces": scene["pieces"], "me": scene["me"]}
         if by == "owner":
             held = now + timedelta(minutes=_hold_minutes(hold_minutes))
@@ -1256,17 +1406,28 @@ async def clear(*, by: str = "edward", now: Optional[datetime] = None) -> bool:
     return had
 
 
+def _quiet_now(now: datetime) -> bool:
+    """Is it the owner's quiet hours, in a turn they did not ask for?"""
+    from services import quiet_hours, timezone_utils
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on() or is_owners_turn():
+        return False
+    return quiet_hours.inside(now.astimezone(timezone_utils.get_user_tz()).hour)
+
+
 async def say(text: Any, *, aloud: bool = False, by: str = "edward", now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Say one line on the screen (never held). ``aloud`` is dropped in quiet
-    hours and in a surplus turn (free time is shown, never spoken);
-    ``quiet`` in the answer says it was and ``quiet_why`` says why
-    (``"surplus"`` | ``"hours"`` | None)."""
+    """Say one line on the screen (never held). ``aloud`` is dropped in free
+    time (shown, never spoken) and, with ``EDWARD_GUARDRAILS=on``, in quiet
+    hours unless the owner asked in this turn. ``quiet`` in the answer says
+    it was dropped and ``quiet_why`` says why (``"surplus"`` | ``"hours"`` |
+    None)."""
     from services.database import async_session
     now = _now(now)
     line_text = clean_line(text)
     quiet_why = None
     if aloud:
-        quiet_why = "surplus" if in_surplus_turn() else "hours" if is_quiet_hour(now) else None
+        quiet_why = "surplus" if in_surplus_turn() else "hours" if _quiet_now(now) else None
     quiet = quiet_why is not None
     line = {"id": secrets.token_hex(4), "text": line_text, "at": now.isoformat(), "aloud": bool(aloud) and not quiet}
     async with async_session() as session:

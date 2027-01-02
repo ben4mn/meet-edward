@@ -1,5 +1,5 @@
 """What Edward posts in a chat when the reply turn has no answer to post
-(AREA 3, 2026-10-11; docs/architecture/pings.md).
+(docs/architecture/pings.md).
 
 The runner's outcome rules pick a reason; this turns it into one honest
 sentence. Delivery signs it. ``detail`` is an error *class name* and nothing
@@ -36,7 +36,7 @@ _TEMPLATES = {
     "scope_unavailable": "I can't answer this here yet — I've passed it to {OWNER}.",
     "rate": "I've answered a lot here in the last hour, so I'm taking a break — {OWNER} can ask me directly.",
     "skills_off": "I can't reply here right now: iMessage sending is switched off in my settings.",
-    # After a send, the turn stopped short (2026-10-11 review): true whether
+    # After a send, the turn stopped short: true whether
     # that send was "On it" or the whole answer.
     "unfinished": ("I got cut off on my side before I'd wrapped this up{paren} — if you still need "
                    "something from me here, ask me again."),

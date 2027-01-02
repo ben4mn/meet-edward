@@ -1,6 +1,6 @@
-// All-day events on Edward's screen (review 2026-09-26).
+// All-day events on Edward's screen.
 //
-// The /screen calendar never read `all_day`: "Rowan's sister in town"
+// The /screen calendar never read `all_day`: "Rowan's sister visits"
 // took the NEXT UP slot as "in now · 12:00 am – 12:00 am" and pushed the
 // real next meeting down. The backend's calendar normaliser drops apple-mcp's
 // isAllDay, so the screen also recognises one by its shape (local midnight
@@ -87,7 +87,7 @@ describe("CalendarPanel", () => {
       source: "apple_calendar",
       fetched_at: new Date().toISOString(),
       events: [
-        { id: "a", title: "Rowan's sister in town", start: midnight.toISOString(), end: nextMidnight.toISOString(), where: "", kind: "personal" },
+        { id: "a", title: "Rowan's sister visits", start: midnight.toISOString(), end: nextMidnight.toISOString(), where: "", kind: "personal" },
         { id: "b", title: "Vet call (Biscuit)", start: soon.toISOString(), end: new Date(soon.getTime() + 15 * 60_000).toISOString(), where: "", kind: "personal" },
       ],
     };
@@ -102,11 +102,15 @@ describe("CalendarPanel", () => {
   });
 });
 
-describe("the hub's Today page", () => {
-  it("uses the same all-day rule, so it is right in production too (the backend sends no flag yet)", async () => {
+describe("the hub's calendar page", () => {
+  it("reads the all-day flag its own endpoint sends (the hub calendar rewrite, 2026-11-09)", async () => {
+    // /hub/today guessed all-day from midnight-to-midnight times because
+    // /api/display/calendar sent no flag. /api/hub/calendar sends one,
+    // straight from Calendar's database, so the page must use it.
     const { readFileSync } = await import("node:fs");
-    const src = readFileSync(new URL("../app/(display)/hub/today/page.tsx", import.meta.url), "utf8");
-    assert.match(src, /isAllDayEvent\(/);
-    assert.doesNotMatch(src, /e\.all_day \?/);
+    const page = readFileSync(new URL("../app/(display)/hub/os/apps/CalendarApp.tsx", import.meta.url), "utf8");
+    assert.match(page, /e\.all_day/);
+    const service = readFileSync(new URL("../../backend/services/hub_calendar_service.py", import.meta.url), "utf8");
+    assert.match(service, /"all_day": bool\(e\.all_day\)/);
   });
 });

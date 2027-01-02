@@ -20,9 +20,7 @@ from services.database import (
     DocumentModel,
     HeartbeatEventModel,
     MemoryModel,
-    OrchestratorTaskModel,
     ScheduledEventModel,
-    TriageResultModel,
 )
 from services.timezone_utils import now_local
 
@@ -359,36 +357,31 @@ async def _refresh_calendar_quietly() -> None:
 _psutil_warned = False
 
 
-# Rough $/Mtok rates (input, output) for the models Edward dispatches against.
-# Substring-matched against the model_id stored on each usage row; the first
-# substring that matches wins. Update when pricing shifts.
-_MODEL_RATES: list[tuple[str, tuple[float, float]]] = [
-    # Anthropic
-    ("opus-4-7",       (15.0, 75.0)),
-    ("opus-4-6",       (15.0, 75.0)),
-    ("opus-4",         (15.0, 75.0)),
-    ("sonnet-4-7",     (3.0, 15.0)),
-    ("sonnet-4-6",     (3.0, 15.0)),
-    ("sonnet-4",       (3.0, 15.0)),
-    ("haiku-4-5",      (1.0, 5.0)),
-    ("haiku",          (0.25, 1.25)),
-    # OpenAI
-    ("gpt-5-4",        (3.0, 12.0)),
-    ("gpt-5",          (3.0, 12.0)),
-    ("gpt-5-mini",     (0.4, 1.6)),
-    ("gpt-4o",         (2.5, 10.0)),
-    ("gpt-4o-mini",    (0.15, 0.6)),
-]
+_CREDIT_RETRY_S = 60.0
+_credit_asked_at: Optional[float] = None
 
 
-def _model_rate(model_id: str) -> tuple[float, float]:
-    m = (model_id or "").lower()
-    for prefix, rates in _MODEL_RATES:
-        if prefix in m:
-            return rates
-    # Unknown model — return 0 so an unfamiliar model doesn't inflate the
-    # cost number with a wild guess.
-    return (0.0, 0.0)
+async def spend_now() -> Tuple[Optional[float], Optional[float]]:
+    """(dollars spent on the owner's local day, credit left): the spend ledger's own
+    figures, the ones Settings and Edward's budget line read. ``None``
+    when there is no figure yet. Nothing is priced again here."""
+    global _credit_asked_at
+    from services import llm_spend
+
+    await llm_spend.spent_today()
+    spent = llm_spend.spent_today_cached()
+    if spent is None:
+        return None, None
+    left = llm_spend.limits_now().credit_left(spent)
+    if left is None and (_credit_asked_at is None or time.monotonic() - _credit_asked_at > _CREDIT_RETRY_S):
+        # Nobody has read this month's balance yet today: read it once.
+        _credit_asked_at = time.monotonic()
+        try:
+            await llm_spend.credits_status()
+            left = llm_spend.limits_now().credit_left(spent)
+        except Exception as e:  # noqa: BLE001 — the spend still shows
+            print(f"[display] credit left unavailable: {e}")
+    return spent, left
 
 
 async def get_vitals() -> Dict[str, Any]:
@@ -436,14 +429,21 @@ async def get_vitals() -> Dict[str, Any]:
         except Exception:
             pass
 
-    # Token totals + convos today + computed cost
+    # Token totals, conversations and spend on the owner's day
     tokens_in_today = 0
     tokens_out_today = 0
-    cost_today: float = 0.0
+    cost_today: Optional[float] = None
+    credit_left: Optional[float] = None
+    try:
+        cost_today, credit_left = await spend_now()
+    except Exception as e:  # noqa: BLE001
+        print(f"[display] spend unavailable: {e}")
     convos_today = 0
     try:
         from services.database import UsageEventModel
-        today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+        # The owner's day, like the spend beside it.
+        today_start = now_local().replace(hour=0, minute=0, second=0, microsecond=0) \
+            .astimezone(timezone.utc).replace(tzinfo=None)
         async with async_session() as session:
             row = (await session.execute(
                 select(
@@ -458,32 +458,6 @@ async def get_vitals() -> Dict[str, Any]:
                 select(func.count(ConversationModel.id))
                 .where(ConversationModel.created_at >= today_start)
             )).scalar() or 0)
-
-            # Per-model cost. Rates are best-effort approximations of public
-            # pricing for the models Edward actually uses; small drift is
-            # fine for a desk display. Cache-aware totals are a TODO — for
-            # now we lump cache_creation/read into input.
-            per_model = (await session.execute(
-                select(
-                    UsageEventModel.model,
-                    func.coalesce(func.sum(UsageEventModel.input_tokens), 0),
-                    func.coalesce(func.sum(UsageEventModel.output_tokens), 0),
-                    func.coalesce(func.sum(UsageEventModel.cache_creation_tokens), 0),
-                    func.coalesce(func.sum(UsageEventModel.cache_read_tokens), 0),
-                )
-                .where(UsageEventModel.created_at >= today_start)
-                .group_by(UsageEventModel.model)
-            )).all()
-            for model_name, in_t, out_t, cc_t, cr_t in per_model:
-                rate_in, rate_out = _model_rate(model_name or "")
-                # cache_creation ≈ 1.25× input, cache_read ≈ 0.1× input — the
-                # standard Anthropic ratios; close enough for OpenAI too.
-                cost_today += (
-                    (in_t / 1_000_000.0) * rate_in
-                    + (out_t / 1_000_000.0) * rate_out
-                    + (cc_t / 1_000_000.0) * rate_in * 1.25
-                    + (cr_t / 1_000_000.0) * rate_in * 0.1
-                )
     except Exception as e:
         print(f"[display] usage tally failed: {e}")
 
@@ -521,6 +495,7 @@ async def get_vitals() -> Dict[str, Any]:
         "tokens_in_today": tokens_in_today,
         "tokens_out_today": tokens_out_today,
         "cost_today": cost_today,
+        "credit_left": credit_left,
         "convos_today": convos_today,
         "memory_count": memory_count,
         "docs_count": docs_count,
@@ -528,7 +503,7 @@ async def get_vitals() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Workers — heartbeat tracks + in-process loop statuses.
+# How long ago, in the alerts' words.
 # ---------------------------------------------------------------------------
 
 def _seconds_ago(then: Optional[datetime]) -> Optional[int]:
@@ -549,165 +524,14 @@ def _fmt_ago(seconds: Optional[int]) -> str:
     return f"{seconds // 3600}h ago"
 
 
-async def get_workers() -> Dict[str, Any]:
-    workers: List[Dict[str, Any]] = []
-
-    # Per-source "last event seen" map for heartbeat tracks. One query per
-    # source is fine — there are 4 sources and these have indexes on created_at.
-    last_per_source: Dict[str, Optional[datetime]] = {}
-    try:
-        async with async_session() as session:
-            for source in ("imessage", "calendar", "email", "gmail"):
-                row = (await session.execute(
-                    select(func.max(HeartbeatEventModel.created_at))
-                    .where(HeartbeatEventModel.source == source)
-                )).scalar()
-                last_per_source[source] = row
-    except Exception:
-        pass
-
-    # Heartbeat tracks (already a structured snapshot)
-    try:
-        from services.heartbeat.heartbeat_service import get_heartbeat_status
-        hb = await get_heartbeat_status()
-        for name, track in (hb.get("tracks") or {}).items():
-            enabled = bool(track.get("enabled"))
-            status = (track.get("status") or "").lower() or ("running" if enabled else "disabled")
-            running = enabled and status in ("running", "polling", "listening", "active")
-            error = "error" in status or status == "failed"
-            tone = "ok" if running else ("danger" if error else "mute")
-            last_seen = last_per_source.get(name)
-            workers.append({
-                "name": f"{name}-listener",
-                "status": status,
-                "tone": tone,
-                "last": _fmt_ago(_seconds_ago(last_seen)),
-            })
-    except Exception as e:
-        print(f"[display] heartbeat status failed: {e}")
-
-    # Scheduler — last_fired_at from any scheduled event
-    try:
-        from services import scheduler_service
-        running = bool(getattr(scheduler_service, "_scheduler_task", None))
-        last_fire: Optional[datetime] = None
-        try:
-            async with async_session() as session:
-                last_fire = (await session.execute(
-                    select(func.max(ScheduledEventModel.last_fired_at))
-                )).scalar()
-        except Exception:
-            pass
-        workers.append({
-            "name": "scheduled-events",
-            "status": "running" if running else "idle",
-            "tone": "ok" if running else "mute",
-            "last": _fmt_ago(_seconds_ago(last_fire)),
-        })
-    except Exception:
-        pass
-
-    # MCP clients
-    try:
-        from services.mcp_client import is_apple_available, is_whatsapp_available
-        if is_apple_available():
-            workers.append({"name": "apple-mcp", "status": "running", "tone": "ok", "last": "—"})
-        if is_whatsapp_available():
-            workers.append({"name": "whatsapp-bridge", "status": "running", "tone": "ok", "last": "—"})
-    except Exception:
-        pass
-
-    # Consolidation loop — last cycle timestamp
-    try:
-        from services import consolidation_service
-        running = bool(getattr(consolidation_service, "_consolidation_task", None))
-        last_cycle: Optional[datetime] = None
-        try:
-            from services.database import ConsolidationCycleModel
-            async with async_session() as session:
-                last_cycle = (await session.execute(
-                    select(func.max(ConsolidationCycleModel.created_at))
-                )).scalar()
-        except Exception:
-            pass
-        workers.append({
-            "name": "memory-consolidator",
-            "status": "running" if running else "idle",
-            "tone": "ok" if running else "mute",
-            "last": _fmt_ago(_seconds_ago(last_cycle)),
-        })
-    except Exception:
-        pass
-
-    # Orchestrator (count active worker tasks)
-    active_workers = 0
-    try:
-        async with async_session() as session:
-            active_workers = int((await session.execute(
-                select(func.count(OrchestratorTaskModel.id))
-                .where(OrchestratorTaskModel.status == "running")
-            )).scalar() or 0)
-    except Exception:
-        pass
-    workers.append({
-        "name": "orchestrator",
-        "status": "running" if active_workers > 0 else "idle",
-        "tone": "ok" if active_workers > 0 else "mute",
-        "last": f"{active_workers} active" if active_workers else "—",
-    })
-
-    # Cloudflared tunnel — best-effort process check via psutil
-    try:
-        import psutil
-        tunnel_running = any(
-            (p.info.get("name") or "").startswith("cloudflared")
-            for p in psutil.process_iter(attrs=["name"])
-        )
-        if tunnel_running:
-            workers.append({"name": "cloudflared-tunnel", "status": "running", "tone": "ok", "last": "—"})
-    except Exception:
-        pass
-
-    running_count = sum(1 for w in workers if w["status"] == "running")
-    return {
-        "running_count": running_count,
-        "total": len(workers),
-        "workers": workers,
-    }
-
-
 # ---------------------------------------------------------------------------
-# Recents — union of triage/events/memories/conversations.
+# Recents — union of events/memories/conversations.
 # ---------------------------------------------------------------------------
 
 async def get_recents(limit: int = 10) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
 
     async with async_session() as session:
-        # Recent escalated/acted triage cycles
-        triage_rows = (await session.execute(
-            select(TriageResultModel)
-            .order_by(desc(TriageResultModel.created_at))
-            .limit(limit)
-        )).scalars().all()
-        for t in triage_rows:
-            verb = "ran"
-            obj = f"heartbeat triage cycle #{t.cycle_number}"
-            actions = []
-            if t.events_acted:
-                actions.append(f"{t.events_acted} acted")
-            if t.events_escalated:
-                actions.append(f"{t.events_escalated} escalated")
-            if t.events_noted:
-                actions.append(f"{t.events_noted} noted")
-            status = " · ".join(actions) if actions else "ok"
-            items.append({
-                "t": t.created_at.isoformat() if t.created_at else None,
-                "verb": verb,
-                "obj": obj,
-                "status": status,
-            })
-
         # Recent fired scheduled_events (those with last_fired_at populated)
         event_rows = (await session.execute(
             select(ScheduledEventModel)
@@ -788,39 +612,6 @@ async def get_memory_ticker(limit: int = 20) -> Dict[str, Any]:
     return {
         "total": total,
         "items": [r[0] for r in rows],
-    }
-
-
-# ---------------------------------------------------------------------------
-# Now thinking — most recent running orchestrator task.
-# ---------------------------------------------------------------------------
-
-async def get_now_thinking() -> Optional[Dict[str, Any]]:
-    async with async_session() as session:
-        row = (await session.execute(
-            select(OrchestratorTaskModel)
-            .where(OrchestratorTaskModel.status == "running")
-            .order_by(desc(OrchestratorTaskModel.started_at))
-            .limit(1)
-        )).scalar_one_or_none()
-
-    if row is None:
-        return None
-
-    started = row.started_at or row.created_at
-    elapsed = _seconds_ago(started) if started else 0
-    return {
-        "id": row.id,
-        "title": (row.task_description or "")[:120],
-        "detail": f"{row.task_type} · model {row.model}",
-        "started_at": started.isoformat() if started else None,
-        "elapsed_seconds": elapsed,
-        # Steps/sources/confidence aren't tracked yet — leave empty so the
-        # frontend renders a tasteful minimal card. Wire these up if/when
-        # orchestrator records intermediate progress.
-        "steps": [],
-        "sources": [],
-        "confidence": None,
     }
 
 

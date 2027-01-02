@@ -1,12 +1,13 @@
-"""What a friend's ping may do (AREA 3, 2026-10-11; docs/architecture/pings.md).
+"""What a friend's ping may do (docs/architecture/pings.md).
 
-**The default** (public release, 2026-10-12): a ping from someone who is not
-the owner runs on AREA 2's tool loop with every tool but the ones that act
+**The default** (public release): a ping from someone who is not
+the owner gets every tool but the ones that act
 as the owner on the owner's own machine — the shell and the file editor
 (``bash``, ``str_replace_based_edit_tool``), the owner's signed-in Chrome
 (``chrome``, every action), the screens in the owner's home and on the
 owner's desk (``screen``, every action), and ``look`` at the owner's display
-or Chrome, at a file on the Mac or at one the owner uploaded. ``look`` at
+or Chrome, at a file on the Mac or at one the owner uploaded, and
+``devices`` (where the owner is). ``look`` at
 what was sent in a chat (``attachment:<id>``, ``media:<id>``), at an http(s)
 URL or at Edward's own headless browser stays, and so do the web, Edward's
 own browser, memory, the chats, the reply and the stand-down. The refusal
@@ -14,41 +15,31 @@ is an honest ``Tool error:`` that says only the owner can turn it on. A
 prompt injection in a friend's message (or in a page or file they point
 Edward at) then cannot reach code execution as the owner's macOS user.
 
-``EDWARD_FRIENDS_FULL_TOOLSET=on`` restores the reference host's design
-decision of 2026-10-11: a friend's ping gets Edward's **full toolset** —
-the shell, his browsers, his screens, memory, every chat — bounded by the
-per-chat rate (``limits``), Edward's own spend share
-(``llm_spend.own_work_scope``), the loop breaker and the egress secret scan.
-The owner's own pings keep everything either way.
+``EDWARD_FRIENDS_FULL_TOOLSET=on`` gives a friend's ping Edward's **full
+toolset** — the shell, his browsers, his screens — bounded by the per-chat
+rate (``limits``), Edward's own spend share, the loop breaker and the egress
+secret scan. The owner's own pings keep everything either way.
 
-That decision came with its conditions: shell output is redacted before the
-model sees it, never a second Google Chrome, never deleting the owner's
-memories. AREA 2's sandbox keeps them (docs/architecture/computer.md). The
-**legacy loop** (no ``chat_with_memory(policy=…)``: AREA 2 not merged, or its
-import broken) keeps none of them — its ``execute_shell`` is bash as the
-owner's macOS user with no redaction — so on that loop a friend's turn goes
-without exactly the tools that would break them
-(``LEGACY_THIRD_PARTY_EXCLUDED``, review 2026-10-11). The owner's own pings
-keep everything on either loop.
-
-One rail holds on every loop, because it is not about access: **Edward never
+One rail holds in both modes, because it is not about access: **Edward never
 starts or joins someone else's conversation unasked.** A send from a
-friend's ping — any send: the send tools, apple-mcp's ``messages`` and
-``mail`` send operations (the taint gate's own list), typing into the
-owner's Chrome outside a search box, or a task scheduled to run later with nobody's
-ask behind it — goes into that ping's chat, or into a chat that has
-addressed Edward in the last day (recipient rule (b), which keeps the
-friend-to-friend relay); never to someone who asked him nothing. What Edward
-says about the owner to the friend is judgment, carried by the prompt
-(``prompt.THIRD_PARTY``), not a tool rule.
+friend's ping — the send tools, a phone call, apple-mcp's ``messages`` and
+``mail`` send operations (the taint gate's own list), typing into the owner's
+Chrome outside a search box — goes into that ping's chat, or into a chat
+that has addressed Edward in the last day; never to someone who asked him
+nothing.
+
+A friend may ask for a reminder or a task for later. The event carries
+their ask (the ping stamp, ``third_party``) and its turn runs in the same
+scope (``hooks.friend_event_scope``, set by the scheduler), so the rail holds
+when it fires. What Edward says about the owner to the friend is judgment,
+carried by the prompt (``prompt.THIRD_PARTY``), not a tool rule.
 
 A custom MCP tool (a server the owner installed; ``toolset.names.is_custom_mcp``)
 is refused outright in a friend's ping: it may post, mail or pay through its
 own service, and where its call lands can't be checked against that rule.
 
 ``refusal(name, args)`` is called by the tool executor's boundary step for
-every call in a turn (``graph.tool_loop._boundary_check``, AREA 2's executor;
-``streaming`` re-exports it) while a friend's ping is current. It returns the reason without
+every call in a turn (``graph.tool_loop._boundary_check``) while a friend's ping is current. It returns the reason without
 the ``Tool error:`` prefix, or None. The refusals are model-facing: they
 name the owner with the ``{OWNER}`` token, rendered once at import.
 """
@@ -65,55 +56,22 @@ from services.pings import hooks
 
 logger = logging.getLogger(__name__)
 
-# The legacy loop's ``allowed_tools`` for a friend's ping: None is every
-# tool but ``LEGACY_THIRD_PARTY_EXCLUDED``.
-LEGACY_THIRD_PARTY_TOOLS = None
-
-# What a friend's turn on the legacy loop goes without: code that runs as
-# the owner's macOS user with no sandbox and no output redaction (and can
-# osascript, psql the live database or launch a second Chrome), the ways to
-# start such code elsewhere (workers, Codex, a Claude session, an MCP
-# install), deleting memories, a task that fires later with full hands, and
-# acting in the owner's logged-in Chrome. Reading, searching, remembering,
-# waking himself later, the reply and the stand-down all stay.
-LEGACY_THIRD_PARTY_EXCLUDED: FrozenSet[str] = frozenset({
-    "execute_shell", "execute_code", "execute_javascript", "execute_sql",
-    "spawn_worker", "send_to_worker", "spawn_cc_worker", "start_claude_session",
-    "add_mcp_server", "update_mcp_server", "restart_mcp_server", "remove_mcp_server",
-    "remember_forget", "forget_about",
-    "schedule_event",
-    "browser_type", "browser_steps", "browser_click", "browser_key",
-})
-
 ADDRESSED_HOURS = 24
-SEND_TOOLS = frozenset({"send_message", "send_imessage", "send_sms", "send_whatsapp"})
+SEND_TOOLS = frozenset({"send_message", "send_imessage", "send_sms", "send_whatsapp", "call"})
 # apple-mcp multiplexes reads and sends through one tool per app; the taint
 # gate's list is the source of truth, this copy only when it can't be read.
 _SEND_OPERATIONS_FALLBACK: Dict[str, FrozenSet[str]] = {
     "mail": frozenset({"send"}),
     "messages": frozenset({"send", "schedule"}),
 }
-# Where each send tool is addressed, first set wins: AREA 2's send_message
-# (chat_id | to), today's tools (recipient, chat_id/contact, phone_number)
+# Where each send tool is addressed, first set wins: send_message
+# (chat_id | to), the legacy tools (recipient, chat_id/contact, phone_number)
 # and apple-mcp's ``messages`` (phoneNumber) and ``mail`` (to).
 TARGET_ARGS = ("chat_id", "to", "recipient", "contact", "phone_number", "phoneNumber")
 # More people a mail reaches.
 EXTRA_TARGET_ARGS = ("cc", "bcc")
-# A task that runs later as a full turn with no ping behind it: the legacy
-# tool, and the toolset's ``schedule(action="add")`` of anything but a wake
-# (a task — its default kind — or a reminder; AREA 2 + 3 merge).
-LATER_TOOLS = frozenset({"schedule_event"})
-TOOLSET_SCHEDULE = "schedule"
 TYPING_TOOLS = frozenset({"browser_type", "browser_steps"})
 
-LATER_REFUSAL = owner_text(
-    "a task scheduled from a friend's ask would run later with my full hands and nobody's ask behind it — "
-    "that's {OWNER}'s call. If they want a reminder or a follow-up, say you'll check with {OWNER} and tell "
-    "{OWNER} what and when; to look again yourself, use wake_me.")
-LATER_REFUSAL_TOOLSET = owner_text(
-    "a task or reminder scheduled from a friend's ask would run later with my full hands and nobody's ask "
-    "behind it — that's {OWNER}'s call. If they want a reminder or a follow-up, say you'll check with {OWNER} "
-    "and tell {OWNER} what and when; to look again yourself, schedule a wake (kind=wake).")
 TYPING_REFUSAL = owner_text(
     "typing into {OWNER}'s Chrome for someone who isn't {OWNER} goes only into a search box — anything else "
     "there speaks as {OWNER}. Answer here instead.")
@@ -128,7 +86,7 @@ _NOT_ASKED_REFUSAL = owner_text(
     "what and to whom.")
 
 
-# ---- the friends' default (2026-10-12) ---------------------------------------------------
+# ---- the friends' default ---------------------------------------------------
 
 FRIENDS_FULL_TOOLSET_ENV = "EDWARD_FRIENDS_FULL_TOOLSET"
 # Code that runs as the owner's macOS user: the toolset's computer and the
@@ -140,6 +98,8 @@ COMPUTER_TOOLS = frozenset({"bash", "str_replace_based_edit_tool", "execute_shel
 # ``browser``, no underscore, and stays).
 CHROME_TOOLS = frozenset({"chrome"})
 SCREEN_TOOLS = frozenset({"screen"})
+# Where the owner is, and what they are using.
+DEVICE_TOOLS = frozenset({"devices"})
 # ``look`` targets a friend's ping may use: what was sent in a chat, a URL,
 # Edward's own headless page.
 _LOOK_OK_RE = re.compile(r"^(?:attachment:|media:|https?://)", re.I)
@@ -155,6 +115,9 @@ CHROME_REFUSAL = owner_text(
 SCREEN_REFUSAL = owner_text(
     "the screens are in {OWNER}'s home and on {OWNER}'s desk, so they stay as they are when someone who "
     "isn't {OWNER} asks — only {OWNER} can turn that on. Answer here.")
+DEVICES_REFUSAL = owner_text(
+    "{OWNER}'s devices and where they are stay between {OWNER} and me. Answer here; if it matters, tell {OWNER} what "
+    "was asked.")
 LOOK_REFUSAL = owner_text(
     "when someone who isn't {OWNER} asks, I look only at what was sent in a chat (attachment:<id>, "
     "media:<id>), a link (http/https) or my own browser (browser) — not {OWNER}'s screen, {OWNER}'s Chrome "
@@ -163,7 +126,7 @@ LOOK_REFUSAL = owner_text(
 
 def friends_full_toolset() -> bool:
     """``EDWARD_FRIENDS_FULL_TOOLSET=on``: a friend's ping gets the full
-    toolset (the reference host's 2026-10-11 decision). Read per call."""
+    toolset (shell, Chrome and screens included). Read per call."""
     return (os.getenv(FRIENDS_FULL_TOOLSET_ENV) or "").strip().lower() in ("on", "1", "true", "yes")
 
 
@@ -197,6 +160,8 @@ def friends_default_refusal(name: str, args: Any) -> Optional[str]:
         return CHROME_REFUSAL
     if n in SCREEN_TOOLS:
         return SCREEN_REFUSAL
+    if n in DEVICE_TOOLS:
+        return DEVICES_REFUSAL
     if n == "look" and not _look_allowed(a):
         return LOOK_REFUSAL
     return None
@@ -264,22 +229,6 @@ def send_targets(args: Any) -> List[str]:
     return out
 
 
-def send_target(args: Any) -> Optional[str]:
-    """The first chat or person a send call is addressed to, as given. Pure."""
-    targets = send_targets(args)
-    return targets[0] if targets else None
-
-
-def _leaves_a_task(name: str, args: Any) -> bool:
-    """The toolset's ``schedule(action="add")`` of a task or a reminder (a
-    wake is Edward looking again himself). Pure."""
-    if name != TOOLSET_SCHEDULE or not isinstance(args, dict):
-        return False
-    if str(args.get("action") or "").strip().lower() != "add":
-        return False
-    return str(args.get("kind") or "task").strip().lower() != "wake"
-
-
 def _types_off_search(name: str, args: Any) -> bool:
     """Typing in the owner's Chrome that lands anywhere but a search box (the
     taint gate's test; the site of a bare ``browser_type`` is unknown here)."""
@@ -302,8 +251,13 @@ def _not_asked(target: str) -> str:
 
 
 async def refusal(name: str, args: Any) -> Optional[str]:
-    """Why a friend's ping may not make this call, or None (it may)."""
-    ctx = hooks.current_ping()
+    """Why a friend's ping may not make this call, or None (it may). With
+    ``EDWARD_GUARDRAILS=off`` always None."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return None
+    ctx = hooks.current_scope()
     if not ctx or not ctx.get("third_party"):
         return None
     n = str(name or "")
@@ -312,10 +266,6 @@ async def refusal(name: str, args: Any) -> Optional[str]:
         return default
     if _is_custom_mcp(n):
         return custom_mcp_refusal(n)
-    if n in LATER_TOOLS:
-        return LATER_REFUSAL
-    if _leaves_a_task(n, args):
-        return LATER_REFUSAL_TOOLSET
     if _types_off_search(n, args):
         return TYPING_REFUSAL
     if not is_send(n, args):

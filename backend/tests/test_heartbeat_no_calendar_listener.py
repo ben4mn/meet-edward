@@ -1,14 +1,4 @@
-"""The dead calendar listener is gone (2026-10-11, integrations audit item 6).
-
-``listener_calendar.py`` polled Apple Calendar through apple-mcp for
-upcoming events: ``calendar_enabled`` was false in production, it stored 0
-events ever, and in 32 h it reopened 48 apple-mcp sessions. Every calendar
-reader goes through ``display_service.get_calendar`` (Calendar's database
-first, apple-mcp as the fallback), whose apple-mcp lookup —
-``_find_calendar_tool`` — now lives in ``display_service`` itself. The
-``calendar_*`` columns stay (``init_db`` drops nothing here), so an old
-PATCH still saves; only the track is gone.
-"""
+"""The dead calendar listener is gone."""
 
 from __future__ import annotations
 

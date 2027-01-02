@@ -35,6 +35,7 @@
     ".next/types/**/*.ts",
     ".next-harness/types/**/*.ts",
     ".next-staging/types/**/*.ts",
+    ".next-budget/types/**/*.ts",
     ".next-verify/types/**/*.ts"
   ],
   "exclude": [

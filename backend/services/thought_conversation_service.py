@@ -74,8 +74,7 @@ async def create_thought_conversation(
 
     ``conversation_id`` writes it under an id handed out earlier — a wake
     allocates its journal entry's id before the turn so a push or note it
-    sends can link to the entry (``thought_journal.begin_entry``,
-    2026-09-25). A fresh uuid otherwise.
+    sends can link to the entry (``thought_journal.begin_entry``). A fresh uuid otherwise.
 
     Returns the new conversation_id. Never raises — on persistence
     failure returns a UUID for which the conversation doesn't exist;
@@ -135,8 +134,3 @@ async def create_thought_conversation(
         return conversation_id
 
     return conversation_id
-
-
-def thought_conversation_url(conversation_id: str) -> str:
-    """Helper so callers don't have to remember the deep-link shape."""
-    return f"/chat?c={conversation_id}"

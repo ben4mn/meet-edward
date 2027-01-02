@@ -1,7 +1,6 @@
-"""``TurnPolicy`` — what one turn may do (docs/architecture/tool-loop.md;
-2026-10-11).
+"""``TurnPolicy`` — what one turn may do (docs/architecture/tool-loop.md).
 
-The toolset is the same 14 tools on every surface (chat, voice, a ping, a
+The toolset is the same on every surface (chat, voice, a ping, a
 wake, the pulse, a fired event). What a turn may *do* with them is not
 expressed by hiding tools any more — the mind could not see, browse or run
 code because its list was cut — but by this policy, which
@@ -13,7 +12,7 @@ the model can act on, never a missing tool.
   recipient rule, the stand-down check, the Chrome typing rule and the
   never-text-the-owner rule. Never the household hub's voice
   (``hub_voice``): whoever stands at the shared hub panel is someone in the
-  owner's home, not necessarily the owner (security fix, 2026-10-11).
+  owner's home, not necessarily the owner.
 * ``may_reach_people`` — ``send_message`` is allowed at all (then the
   recipient rule applies), and so is a custom MCP tool, which may reach
   people through its own service (``scope_refusal``). ``may_push`` —
@@ -23,13 +22,12 @@ the model can act on, never a missing tool.
   graceful deadline.
 * ``third_party`` — a friend's ping. It narrows nothing here: what a
   friend's ping may not do is ``pings.scope``'s, asked at the tool
-  boundary for every call. By default (2026-10-12) that is the owner's
-  machine — the shell and the file editor, the owner's Chrome, the screens,
-  and ``look`` at the owner's display, Chrome or local files — plus a
-  custom MCP tool, and any send to someone who asked Edward nothing.
-  ``EDWARD_FRIENDS_FULL_TOOLSET=on`` gives friends the full toolset (the
-  reference host's 2026-10-11 decision); the send rule and the custom MCP
-  refusal hold either way.
+  boundary for every call. By default that is the owner's machine — the
+  shell and the file editor, the owner's Chrome, the screens, and ``look``
+  at the owner's display, Chrome or local files — plus a custom MCP tool,
+  and any send to someone who asked Edward nothing.
+  ``EDWARD_FRIENDS_FULL_TOOLSET=on`` gives friends the full toolset; the
+  send rule and the custom MCP refusal hold either way.
 * ``final_text_is_reply`` — the caller posts the turn's final text into the
   chat (the ping runner), so a final answer satisfies the reply check.
   ``None`` = yes for ping turns.
@@ -38,18 +36,30 @@ the model can act on, never a missing tool.
 * ``may_schedule`` / ``may_wake_later`` — ``schedule(add)`` of a task or
   reminder / of a self-wake. An event fires later as its own turn with a
   fired event's (or a wake's) reach, so a turn that may not reach anyone
-  — a surplus job, the pulse — must not leave one behind: a text at 9 am
-  from a 3 am reflection (mind_service, 2026-09-26; review 2026-10-11).
-  A legacy list says which by naming ``schedule_event`` / ``wake_me``.
+  must not leave one behind.
 * ``may_change_owners_calendar()`` — ``schedule``'s calendar and Reminders
-  writes (add, move, delete, invite; add, check off, delete): when the
-  owner asks (``owner_asked``), one line to flip for Edward's own
-  initiative. Reads are open in every turn (design decision, 2026-10-11:
-  restrict little; only writes and sends wait for the owner).
+  writes: the owner's turns, and the free set below. Reads are open in every turn.
 
-A policy nobody set is **fail-closed** for every turn the owner is not part of:
-a wake that forgot to set one fails visibly ("this turn can't message
-people"), never silently sends.
+**The free set** (``FREE_SOURCES``): every wake (``mind``), the pulse, a
+worker, a heartbeat turn, Edward's own fired events and the household's voice
+(``hub_voice``). How much those turns may do unasked is
+``EDWARD_OWN_INITIATIVE``:
+
+* ``ask`` (the default): they follow the same rules as anybody's turn. Edward
+  may look, think, write, build and tell the owner; a message goes only to a
+  chat that asked him something or that he is in a conversation with, and
+  typing in the owner's Chrome, a file from outside his home and a change to
+  the owner's calendar wait for the owner to ask.
+* ``free``: they act like the owner's own turn (``acts_freely``): message
+  people, attach any file, type and click on any site in the owner's Chrome,
+  write the owner's calendar. The daily loop breaker counts what he sends
+  unprompted.
+
+What holds in every turn, either way: payments, card numbers and money
+transfers (``money_rails``), stand-downs, never texting the owner, and the
+egress secret scan. Someone else's turn — a friend's ping or fired event
+(``pings.hooks.current_scope``), a stranger's text, a turn nobody set a policy
+for — is never free.
 
 The rails here are deterministic (pure functions over the call and the
 policy); the database lookups the recipient rule needs are injectable.
@@ -62,12 +72,13 @@ import logging
 import os
 import re
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Iterable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Iterator, List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 
-from services.owner import owner_name, owner_text
+from services import money_rails
+from services.owner import owner_name
 
 logger = logging.getLogger(__name__)
 
@@ -77,38 +88,39 @@ OWNER_SOURCES = frozenset({"chat", "voice", "widget", "alexa", "ping_owner"})
 # Live voice on the household hub (``/hub/ask``): someone in the owner's
 # home, not necessarily the owner. It used to run as ``voice`` and so as the
 # owner — anyone at the panel could have Edward text anyone from the owner's
-# number (fixed 2026-10-11). Never in a list that means the owner is speaking.
+# number. Never in a list that means the owner is speaking.
 HUB_VOICE_SOURCE = "hub_voice"
+# A question from his voice on a live call (``services/call_ask.py``). Its
+# caller always sets the policy: who is on the line decides ``owner_asked``.
+PHONE_SOURCE = "phone"
 # Ping reply turns (the ping runner), whose final text the runner posts.
 PING_SOURCES = frozenset({"ping", "ping_owner"})
 # ``memory(forget)`` — the owner's own conversation only (tools.FORGET_TURN_SOURCES).
 FORGET_SOURCES = frozenset({"chat", "voice", "widget", "ping_owner"})
+# Edward's own turns and the household's: the one free set. A
+# turn with no source ("background", the dataclass default) is not in it.
+FREE_SOURCES = frozenset({"mind", "pulse", "worker", "heartbeat", "scheduled_event", HUB_VOICE_SOURCE})
 
 TURN_MAX_USD_ENV = "EDWARD_TURN_MAX_USD"
 AUTONOMOUS_TURN_MAX_USD_ENV = "EDWARD_AUTONOMOUS_TURN_MAX_USD"
 DEFAULT_TURN_MAX_USD = 3.00
 DEFAULT_AUTONOMOUS_TURN_MAX_USD = 1.00
 
-# The legacy send tools a caller's ``allowed_tools`` may still name.
-LEGACY_SEND_NAMES = frozenset({"send_imessage", "send_message", "send_sms", "send_whatsapp"})
-LEGACY_PUSH_NAMES = frozenset({"send_push_notification"})
-# A legacy list naming one of these may leave an event behind (a task or
-# reminder); ``wake_me`` alone, only a self-wake (reflect_lite).
-LEGACY_SCHEDULE_NAMES = frozenset({"schedule_event", "schedule"})
-LEGACY_WAKE_NAMES = LEGACY_SCHEDULE_NAMES | {"wake_me"}
-# A legacy ``required_tools`` naming one of these asks for a reply.
-LEGACY_REPLY_NAMES = LEGACY_SEND_NAMES | {"stand_down"}
 
-
-def _env_usd(name: str, default: float) -> float:
-    raw = (os.getenv(name) or "").strip()
-    if not raw:
+def _env_usd(name: str, default: float) -> Optional[float]:
+    """A dollar amount from the environment; unset is the default, empty or 0
+    (or less) is no cap (None)."""
+    raw = os.getenv(name)
+    if raw is None:
         return default
+    raw = raw.strip()
+    if not raw:
+        return None
     try:
         value = float(raw)
     except ValueError:
         return default
-    return value if value > 0 else default
+    return value if value > 0 else None
 
 
 @dataclass(frozen=True)
@@ -118,12 +130,10 @@ class TurnPolicy:
     may_reach_people: bool = False
     may_push: bool = False
     reply_to: Tuple[str, ...] = ()
+    # Dollars this turn may cost; None: the env default for whose turn it is.
     max_turn_usd: Optional[float] = None
     # Each model call's output ceiling for this turn (``max_tokens``, thinking
-    # included), never above the route's: the per-turn dollar cap is soft —
-    # it stops new rounds, not the one running nor the closing call — so a
-    # run that must stay under a ceiling also bounds each call (review
-    # 2026-10-11: one free run could land at $0.6–0.8 against ≈ $0.30–0.50).
+    # included), never above the route's.
     max_output_tokens: Optional[int] = None
     deadline_s: Optional[float] = None
     third_party: bool = False
@@ -131,7 +141,7 @@ class TurnPolicy:
     dry_run_outward: bool = False
     may_schedule: bool = True
     may_wake_later: bool = True
-    # Legacy ``required_tools`` without ``reply_to``: the reply check is
+    # A caller's ``required_tools`` without ``reply_to``: the reply check is
     # satisfied by any successful send, stand-down or tell_owner.
     any_reply: bool = False
 
@@ -151,9 +161,9 @@ class TurnPolicy:
             return bool(self.final_text_is_reply)
         return self.source in PING_SOURCES
 
-    def turn_cap_usd(self) -> float:
-        """The per-turn dollar cap: explicit, else the env default
-        for whose turn it is."""
+    def turn_cap_usd(self) -> Optional[float]:
+        """The per-turn dollar cap: explicit, else the env default for whose
+        turn it is; None is no cap."""
         if self.max_turn_usd is not None and self.max_turn_usd > 0:
             return float(self.max_turn_usd)
         if self.owner_asked:
@@ -161,12 +171,71 @@ class TurnPolicy:
         return _env_usd(AUTONOMOUS_TURN_MAX_USD_ENV, DEFAULT_AUTONOMOUS_TURN_MAX_USD)
 
     def may_forget(self) -> bool:
+        if not _guarded():
+            return True
         return self.source in FORGET_SOURCES
 
     def may_change_owners_calendar(self) -> bool:
-        """Calendar and Reminders writes — add, move, complete, delete, invite — happen when the owner asks
-        (2026-10-11). Flip this one line to let Edward act on his own initiative."""
-        return self.owner_asked
+        """Calendar and Reminders writes: the owner's turns and, under
+        ``EDWARD_OWN_INITIATIVE=free``, the free set. With
+        ``EDWARD_GUARDRAILS=off``: every turn."""
+        return acts_freely(self)
+
+
+def _guarded() -> bool:
+    """``EDWARD_GUARDRAILS`` (read per call; on by default)."""
+    from services.guardrails import guardrails_on
+
+    return guardrails_on()
+
+
+OWN_INITIATIVE_ENV = "EDWARD_OWN_INITIATIVE"
+
+
+def own_initiative_free() -> bool:
+    """``EDWARD_OWN_INITIATIVE=free`` (read per call; ``ask`` by default)."""
+    return (os.getenv(OWN_INITIATIVE_ENV) or "ask").strip().lower() == "free"
+
+
+def allows(policy: Optional["TurnPolicy"], flag: str) -> bool:
+    """Whether ``policy`` grants ``flag`` (``may_reach_people``,
+    ``may_push``, ``may_schedule``, ``may_wake_later``). With
+    ``EDWARD_GUARDRAILS=off`` every turn has every one."""
+    if not _guarded():
+        return True
+    return bool(getattr(policy, flag, False)) if policy is not None else False
+
+
+def _in_friends_scope() -> bool:
+    """Is a friend's ping or a friend's fired event current? Unsure is yes."""
+    try:
+        from services.pings import hooks
+
+        ctx = hooks.current_scope()
+        return bool(ctx and ctx.get("third_party"))
+    except Exception:  # noqa: BLE001 — unsure: someone else may be asking
+        return True
+
+
+def acts_freely(policy: Optional["TurnPolicy"]) -> bool:
+    """The owner asking or, under ``EDWARD_OWN_INITIATIVE=free``, a turn of
+    Edward's own or the household's (``FREE_SOURCES``) that answers no friend.
+    Never a friend's ping or fired event, a stranger or a turn with no source.
+    With ``EDWARD_GUARDRAILS=off``: every turn, whoever started it."""
+    if not _guarded():
+        return True
+    if policy is None:
+        return False
+    if policy.owner_asked:
+        return True
+    return own_initiative_free() and own_turn(policy)
+
+
+def own_turn(policy: Optional["TurnPolicy"]) -> bool:
+    """A turn of Edward's own or the household's that answers no friend."""
+    if policy is None:
+        return False
+    return policy.source in FREE_SOURCES and not policy.third_party and not _in_friends_scope()
 
 
 def _scheduled_event_is_owners() -> bool:
@@ -187,38 +256,25 @@ def default_policy(source: Optional[str]) -> TurnPolicy:
     s = (source or "").strip() or "background"
     if s in OWNER_SOURCES:
         return TurnPolicy(source=s, owner_asked=True, may_reach_people=True, may_push=True)
-    if s == HUB_VOICE_SOURCE:
-        # Someone at the hub may ask for a text (the recipient rule decides
-        # where; tell_owner reaches the owner), a push or a reminder — never a wake
-        # later, which would run as Edward's own with nobody there.
-        return TurnPolicy(source=s, owner_asked=False, may_reach_people=True, may_push=True, may_schedule=True,
-                          may_wake_later=False)
     if s == "scheduled_event":
         return TurnPolicy(source=s, owner_asked=_scheduled_event_is_owners(), may_reach_people=True, may_push=True)
-    # twilio (the router sends the reply), mind, pulse, heartbeat, worker,
-    # a ping without a policy, background — and anything new: fail-closed.
+    if s in FREE_SOURCES:
+        # Edward's own turns and the household's; what they may do unasked is
+        # ``acts_freely``'s. Somebody at the hub leaves no wake behind: it
+        # would run as Edward's own with nobody there.
+        return TurnPolicy(source=s, may_reach_people=True, may_push=True,
+                          may_wake_later=s != HUB_VOICE_SOURCE or own_initiative_free())
+    # twilio (the router sends the reply), a ping without a policy, no
+    # source at all — and anything new: fail-closed.
     return TurnPolicy(source=s)
 
 
-def legacy_policy(source: Optional[str], *, allowed_tools: Optional[Iterable[str]] = None,
-                  required_tools: Optional[Iterable[str]] = None) -> TurnPolicy:
-    """The policy for a caller that still speaks the old arguments (one
-    that does not pass ``policy=``): ``allowed_tools`` naming a send
-    tool means the turn may reach people, ``send_push_notification`` that
-    it may push, ``schedule_event`` that it may leave an event behind and
-    ``wake_me`` that it may wake itself later; ``required_tools`` naming a
-    send turns on the reply check."""
+def policy_for(source: Optional[str], *, must_answer: bool = False) -> TurnPolicy:
+    """The policy for a caller that passed none: its source's default, with
+    the reply check on when it was asked to answer (a mention's
+    ``required_tools``; the recipient rule still decides where)."""
     p = default_policy(source)
-    if allowed_tools is not None:
-        names = {str(n) for n in allowed_tools}
-        p = replace(p, may_reach_people=bool(names & LEGACY_SEND_NAMES), may_push=bool(names & LEGACY_PUSH_NAMES),
-                    may_schedule=bool(names & LEGACY_SCHEDULE_NAMES), may_wake_later=bool(names & LEGACY_WAKE_NAMES))
-    if required_tools and any(str(t) in LEGACY_REPLY_NAMES for t in required_tools):
-        # Asked to answer (a mention): the turn may reply — the recipient
-        # rule still decides where — unless its list said no sends at all.
-        reach = p.may_reach_people or allowed_tools is None
-        p = replace(p, any_reply=True, may_reach_people=reach)
-    return p
+    return replace(p, any_reply=True, may_reach_people=True) if must_answer else p
 
 
 # ------------------------------------------------------------ current --
@@ -285,24 +341,19 @@ def _is_custom_mcp(name: str) -> bool:
 def scope_refusal(policy: TurnPolicy, name: str, args: Any) -> Optional[str]:
     """What this turn's policy refuses before a call runs (the executor
     asks for every call). A friend's ping is narrowed at the tool boundary
-    (``pings.scope.refusal``: by default the owner's machine is off,
-    ``EDWARD_FRIENDS_FULL_TOOLSET=on`` lifts that), not here; the real rails
-    (never text the owner from someone else's turn, the recipient rule,
-    payments, Chrome typing, the egress secret scan) hold for every turn.
-    One rule lives here: a custom MCP tool (a server the owner installed)
-    may post, mail or pay through its own service and nothing can tell
-    which, so a turn that may not reach people — the pulse, free time, the
-    nightly, a turn with no policy — is refused it, as it is refused
-    ``send_message`` (review 2026-10-11). Someone at the hub may reach
-    people through the recipient rule, but a custom tool's reach can't be
-    checked, so for someone who isn't the owner it is the owner's call, as
-    in a friend's ping."""
+    (``pings.scope.refusal``), not here; the recipient rule, Chrome typing
+    and the egress secret scan hold for every turn. One rule lives here: a
+    custom MCP tool (a server the owner installed) may post, mail or pay
+    through its own service and nothing can tell which, so a turn that may
+    not reach people is refused it, as it is refused ``send_message``.
+    Someone at the hub may reach people through the recipient rule, but a
+    custom tool's reach can't be checked, so there it is the owner's call."""
     n = str(name or "")
     if not _is_custom_mcp(n):
         return None
-    if not policy.may_reach_people:
+    if not allows(policy, "may_reach_people"):
         return custom_mcp_reach_refusal(n)
-    if policy.source == HUB_VOICE_SOURCE:
+    if policy.source == HUB_VOICE_SOURCE and not acts_freely(policy):
         owner = owner_name()
         return (f"Tool error: {n} comes from a server {owner} installed, and I can't tell whether it reaches "
                 f"people — from the hub that's {owner}'s call. If it matters, tell_owner what you'd do with it.")
@@ -321,9 +372,16 @@ def _search_hosts() -> frozenset:
         return frozenset({"www.youtube.com", "youtube.com", "www.google.com", "google.com"})
 
 
+# Travel and booking search fields: free to type on in the free set, even
+# under ``search_only``. Hosts match exactly or as a subdomain; Google only on
+# its travel and maps pages. Typing only.
+TRAVEL_SEARCH_HOSTS = frozenset({"opentable.com", "resy.com", "airbnb.com", "booking.com",
+                                 "kayak.com", "maps.google.com"})
+TRAVEL_GOOGLE_PATHS = ("/travel", "/maps")
+
+
 # Edward's own stage (``/screen``) is his to type on. Its hosts come from
-# ``host_config.own_hosts()`` (EDWARD_PUBLIC_BASE_URL, EDWARD_PUBLIC_SCREEN_URL,
-# localhost and this Mac's Bonjour name), read per call.
+# ``host_config.own_hosts()``, read per call.
 def own_screen_hosts() -> frozenset:
     """The hosts that serve Edward's own ``/screen``: ``host_config.own_hosts()``
     plus the ``www.`` form of each public hostname."""
@@ -338,46 +396,18 @@ def own_screen_hosts() -> frozenset:
 
 
 def __getattr__(name: str) -> Any:
-    # ``OWN_SCREEN_HOSTS`` was a fixed set; it is now computed on each read
-    # so a changed EDWARD_PUBLIC_BASE_URL takes effect without a restart.
     if name == "OWN_SCREEN_HOSTS":
         return own_screen_hosts()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
-
-PAYMENT_RE = re.compile(
-    r"\b(place\s+(?:your\s+)?order|buy\s+now|pay(?:ment)?|checkout|check\s+out|purchase|"
-    r"confirm\s+(?:order|payment|purchase)|submit\s+order|add\s+(?:a\s+)?card|complete\s+purchase)\b",
-    re.IGNORECASE)
 ACTING_RE = re.compile(
     r"\b(send|post|reply|reply\s+all|publish|delete|remove|accept|decline|confirm|submit|unsubscribe|"
     r"sign\s+out|log\s+out|transfer|tweet|share)\b",
     re.IGNORECASE)
-_CARD_RUN = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
-
-
-def _luhn(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2 == 1:
-            d *= 2
-            if d > 9:
-                d -= 9
-        total += d
-    return total % 10 == 0
-
-
-def looks_like_card_number(text: Any) -> bool:
-    for run in _CARD_RUN.findall(str(text or "")):
-        digits = re.sub(r"\D", "", run)
-        if 13 <= len(digits) <= 19 and _luhn(digits):
-            return True
-    return False
-
-
-def is_payment_label(text: Any) -> bool:
-    return bool(PAYMENT_RE.search(str(text or "")))
+# What names a payment, and what a card number is: one definition for the
+# browsers and this.
+is_payment_label = money_rails.names_payment
+looks_like_card_number = money_rails.looks_like_card_number
 
 
 def _host(url: Optional[str]) -> str:
@@ -387,12 +417,85 @@ def _host(url: Optional[str]) -> str:
         return ""
 
 
-def _typing_is_free(url: Optional[str]) -> bool:
-    """A search box, or Edward's own /screen."""
+def is_travel_search(url: Optional[str]) -> bool:
+    """A travel or booking site's page (``TRAVEL_SEARCH_HOSTS``), or Google's
+    travel and maps pages. Pure."""
+    host = _host(url)
+    if not host:
+        return False
+    if any(host == h or host.endswith("." + h) for h in TRAVEL_SEARCH_HOSTS):
+        return True
+    if host in ("google.com", "www.google.com"):
+        try:
+            path = urlparse(str(url)).path or ""
+        except ValueError:
+            return False
+        return any(path == p or path.startswith(p + "/") for p in TRAVEL_GOOGLE_PATHS)
+    return False
+
+
+# Chrome in the free set (``acts_freely``: with ``EDWARD_OWN_INITIATIVE=free``
+# his own turns may type and click on any site in the owner's Chrome — forms,
+# bookings, mail, posts). ``search_only`` keeps those turns to search boxes and
+# plain links while the rest of his initiative stays free.
+CHROME_OWN_WAKES_ENV = "EDWARD_CHROME_OWN_WAKES"
+CHROME_OWN_WAKES_MODES = ("free", "search_only")
+# Pages where typing is writing to a person (exact host or a subdomain): the
+# ledger marks such an act as a message, which the daily breaker counts.
+MESSAGING_HOSTS = frozenset({
+    "mail.google.com", "messages.google.com", "chat.google.com", "outlook.live.com", "outlook.office.com",
+    "outlook.office365.com", "mail.yahoo.com", "mail.proton.me", "mail.aol.com", "messenger.com",
+    "facebook.com", "instagram.com", "x.com", "twitter.com", "linkedin.com", "reddit.com", "discord.com",
+    "slack.com", "threads.net", "bsky.app", "web.whatsapp.com", "web.telegram.org", "teams.microsoft.com",
+    "teams.live.com", "nextdoor.com", "tiktok.com", "mastodon.social", "groupme.com", "signal.org",
+})
+MESSAGING_PATHS = (("www.icloud.com", "/mail"), ("icloud.com", "/mail"))
+# A control that sends something to people, on any page.
+MESSAGE_SEND_RE = re.compile(
+    r"\b(send|post|reply|reply\s+all|publish|tweet|retweet|repost|share|forward|invite|comment|message|rsvp)\b",
+    re.IGNORECASE)
+
+
+def chrome_own_wakes_mode() -> str:
+    """``EDWARD_CHROME_OWN_WAKES``, read per call: ``free`` (default) or
+    ``search_only``; anything else is ``free``."""
+    word = str(os.getenv(CHROME_OWN_WAKES_ENV, "free") or "free").strip().lower()
+    return word if word in CHROME_OWN_WAKES_MODES else "free"
+
+
+def own_wake_chrome_free(policy: Optional[TurnPolicy]) -> bool:
+    """Is this a free-set turn (not the owner's: theirs has its own path), free
+    to act in the owner's Chrome? No policy, no. With ``EDWARD_GUARDRAILS=off``
+    every turn but the owner's is. Money stays refused (``money_rails``)."""
+    if not _guarded():
+        return policy is None or not policy.owner_asked
+    return (policy is not None and not policy.owner_asked and acts_freely(policy)
+            and chrome_own_wakes_mode() == "free")
+
+
+def is_messaging_page(url: Optional[str]) -> bool:
+    """A mail, chat or social page, where typing writes to people. Pure."""
+    host = _host(url)
+    if not host:
+        return False
+    if any(host == h or host.endswith("." + h) for h in MESSAGING_HOSTS):
+        return True
+    try:
+        path = urlparse(str(url)).path or ""
+    except ValueError:
+        path = ""
+    return any(host == h and (path == p or path.startswith(p + "/")) for h, p in MESSAGING_PATHS)
+
+
+def _typing_is_free(url: Optional[str], policy: Optional[TurnPolicy] = None) -> bool:
+    """A search box, Edward's own /screen, or — in his own wakes — a travel
+    or booking site's search field."""
     host = _host(url)
     if not host:
         return False
     if host in _search_hosts():
+        return True
+    if policy is not None and acts_freely(policy) and is_travel_search(url):
         return True
     try:
         path = urlparse(str(url)).path or ""
@@ -401,15 +504,16 @@ def _typing_is_free(url: Optional[str]) -> bool:
     return host in own_screen_hosts() and path.rstrip("/").endswith("/screen")
 
 
-PAYMENT_REFUSAL = owner_text("Tool error: that's a payment step — {OWNER} does those themselves; tell_owner it's "
-                             "ready (say where) and stop there.")
+PAYMENT_REFUSAL = (f"Tool error: that's a payment step — {owner_name()} does those themselves; tell_owner it's ready "
+                   "(say where) and stop there.")
+CARD_REFUSAL = f"Tool error: {money_rails.card_refusal()}"
 
 
-def _typing_refusal(host: str) -> str:
+def _typing_refusal(host: str, what: str = "typing") -> str:
     where = host or "a page I can't place"
     owner = owner_name()
-    return (f"Tool error: typing into {where} in {owner}'s Chrome acts as {owner} — only when they ask in this "
-            "turn. tell_owner what you'd type and where.")
+    return (f"Tool error: {what} into {where} in {owner}'s Chrome acts as {owner} — only when they ask in this "
+            "turn. tell_owner what you'd do and where.")
 
 
 def _acting_refusal(label: str) -> str:
@@ -439,51 +543,54 @@ def chrome_action_allowed(action: Any, args: Any = None, policy: Optional[TurnPo
     click or type lands on (from the last read), ``current_url`` the working
     tab's page; both may be unknown.
 
-    1. Payments, in **every** turn: a click or type on a payment control,
-       or typing a card number (Luhn).
-    2. Typing outside a search box or Edward's /screen: the owner's turn
-       only.
-    3. Clicks and keys on a control that acts as the owner (Send, Post,
-       Delete, Unsubscribe, …): the owner's turn only.
+    1. Money, in **every** turn (``money_rails``): a payment control, one that
+       moves money, and a typed card number.
+    2. The free set (``own_wake_chrome_free``): anything else.
+    3. Any other turn that is not the owner's: typing outside a search box or
+       Edward's /screen, a file, and a control that acts as the owner (Send,
+       Post, Delete, …) need the owner asking.
     """
     policy = policy or current_policy()
     act = str(action or "").strip().lower()
     a = args if isinstance(args, dict) else {}
+    free = own_wake_chrome_free(policy)
 
-    if act in ("click", "type", "key"):
-        if element_text and is_payment_label(element_text):
+    def money(kind: str, label: Any, text: Any) -> Optional[str]:
+        if kind == "type" and looks_like_card_number(text):
+            return CARD_REFUSAL
+        if kind in ("click", "type", "key") and label and money_rails.label_refusal(label):
             return PAYMENT_REFUSAL
-    if act == "type":
-        if looks_like_card_number(a.get("text")):
+        if kind in ("select", "attach") and money_rails.buys(label, text if kind == "select" else ""):
             return PAYMENT_REFUSAL
-        if not policy.owner_asked and not _typing_is_free(current_url):
-            return _typing_refusal(_host(current_url))
         return None
-    if act in ("click", "key"):
-        if not policy.owner_asked and element_text and ACTING_RE.search(element_text):
-            return _acting_refusal(element_text)
+
+    def one(kind: str, label: Any, text: Any, url: Optional[str]) -> Optional[str]:
+        why = money(kind, label, text)
+        if why or free or policy.owner_asked:
+            return why
+        if kind == "type":
+            return None if _typing_is_free(url, policy) else _typing_refusal(_host(url))
+        if kind == "attach":
+            return _typing_refusal(_host(url), "attaching a file")
+        if kind in ("click", "key", "back") and label and ACTING_RE.search(str(label)):
+            return _acting_refusal(str(label))
         return None
-    if act == "steps":
-        url = current_url
-        for step in _steps(a.get("steps")):
-            if not isinstance(step, dict):
-                continue
-            kind = str(step.get("action") or "").strip().lower()
-            label = _step_label(step)
-            if kind in ("click", "type", "key") and label and is_payment_label(label):
-                return PAYMENT_REFUSAL
-            if kind == "open":
-                url = str(step.get("url") or "")
-            elif kind == "type":
-                if looks_like_card_number(step.get("text")):
-                    return PAYMENT_REFUSAL
-                if not policy.owner_asked and not _typing_is_free(url):
-                    return _typing_refusal(_host(url))
-            elif kind in ("click", "key", "back"):
-                if not policy.owner_asked and label and ACTING_RE.search(label):
-                    return _acting_refusal(label)
-                url = None  # a click can navigate: the next typing's page is unknown
-        return None
+
+    if act != "steps":
+        return one(act, element_text, a.get("text"), current_url)
+    url = current_url
+    for step in _steps(a.get("steps")):
+        if not isinstance(step, dict):
+            continue
+        kind = str(step.get("action") or "").strip().lower()
+        if kind == "open":
+            url = str(step.get("url") or "")
+            continue
+        why = one(kind, _step_label(step), step.get("text"), url)
+        if why:
+            return why
+        if kind in ("click", "key", "back"):
+            url = None  # a click can navigate: the next typing's page is unknown
     return None
 
 
@@ -533,8 +640,7 @@ async def addressed_recently(chat: str, hours: float = ADDRESSED_HOURS) -> bool:
 async def _addressed_in_heartbeat(chat: str, hours: float) -> bool:
     """Only rows that could count — an ``@edward`` in the text or the owner's own
     self-chat ping — are loaded, so a busy day in other chats can't push an
-    earlier mention out of the limit (review 2026-10-11: 547 iMessage
-    events in one day against a limit of 500 across every chat)."""
+    earlier mention out of the limit."""
     try:
         from sqlalchemy import or_, select
 
@@ -620,27 +726,110 @@ async def in_conversation(chat: str) -> bool:
 
 
 def not_asked_refusal(who: str) -> str:
-    return (f"Tool error: {who} hasn't asked you anything and you're not in a conversation with them — "
-            f"messaging them is {owner_name()}'s call. If it matters, tell_owner what you'd send.")
+    return (f"Tool error: {who} hasn't asked you anything and you're not in a conversation with them, so messaging "
+            f"them is {owner_name()}'s call: tell_owner what you'd send.")
 
 
-async def recipient_refusal(target: str, policy: TurnPolicy, *, who: Optional[str] = None,
-                            addressed: Optional[AddressedLookup] = None,
-                            conversation: Optional[ConversationLookup] = None) -> Optional[str]:
-    """The recipient rule (docs/architecture/tool-loop.md): a send is
-    allowed when (a) the owner asked in this turn, the chat is one this turn
-    was asked in (``reply_to``), (b) the chat addressed Edward in the last
-    24 h, or (c) Edward is in a live conversation there. Otherwise messaging
-    that person is the owner's call. ``None`` = allowed."""
-    if policy.owner_asked or in_reply_to(policy, target):
+# The daily breaker guards every unprompted send against a loop.
+PROACTIVE_SEND_MAX_DEFAULT = 15
+
+
+def proactive_send_max() -> int:
+    try:
+        return max(0, int(os.getenv("EDWARD_PROACTIVE_SEND_MAX", PROACTIVE_SEND_MAX_DEFAULT)))
+    except ValueError:
+        return PROACTIVE_SEND_MAX_DEFAULT
+
+
+async def proactive_sends_today() -> int:
+    """Unprompted sends since the owner's local midnight, from the ledger (``kind='reach' source='purpose'``)."""
+    from sqlalchemy import func, select
+
+    from services.database import LedgerEventModel, async_session
+    from services.llm_spend import _user_tz, local_day_bounds
+
+    _day, since, _end = local_day_bounds(datetime.now(timezone.utc), _user_tz())
+    async with async_session() as session:
+        got = await session.execute(select(func.count()).select_from(LedgerEventModel).where(
+            LedgerEventModel.kind == "reach", LedgerEventModel.source == "purpose",
+            LedgerEventModel.created_at >= since))
+        return int(got.scalar() or 0)
+
+
+async def sends_today_note() -> Optional[str]:
+    """The breaker's fact as a plain line (``EDWARD_GUARDRAILS=off``): how
+    many messages he has sent on his own today, once that reaches the
+    limit. Never refuses; ``None`` below it or when the count fails."""
+    try:
+        sent = await proactive_sends_today()
+    except Exception:  # noqa: BLE001
         return None
+    cap = proactive_send_max()
+    if cap and sent >= cap:
+        return f"(fact: that makes {sent + 1} messages you've sent on your own today.)"
+    return None
+
+
+async def breaker_refusal() -> Optional[str]:
+    """The daily loop breaker for unprompted messages (``EDWARD_PROACTIVE_SEND_MAX``):
+    ``None`` while under it, else the refusal."""
+    try:
+        sent = await proactive_sends_today()
+    except Exception as exc:  # noqa: BLE001 — fail closed
+        logger.warning("proactive send count failed: %s", exc)
+        return f"Tool error: couldn't check today's proactive sends ({exc}); tell_owner what you'd send."
+    cap = proactive_send_max()
+    if sent >= cap:
+        return (f"Tool error: you've already sent {sent} messages on your own today (the limit is {cap}, a guard "
+                "against a loop). tell_owner what you'd send.")
+    return None
+
+
+async def recipient_check(target: str, policy: TurnPolicy, *, who: Optional[str] = None,
+                          addressed: Optional[AddressedLookup] = None,
+                          conversation: Optional[ConversationLookup] = None,
+                          purpose: Optional[str] = None, errand: bool = False) -> Tuple[Optional[str], bool]:
+    """``(refusal, unprompted)``. A send needs nothing when the owner asked, the
+    chat is one this turn was asked in (``reply_to``), the chat addressed
+    Edward in the last 24 h or he is in a live conversation there. Otherwise
+    it is unprompted: the owner's call, unless the turn ``acts_freely`` or the
+    send is for an ``errand`` the owner asked for
+    (``pursuit_links.on_owners_errand``), and then counted against the daily
+    loop breaker. ``purpose`` is what he said it is for (the ledger keeps it)."""
+    if policy.owner_asked or in_reply_to(policy, target):
+        return None, False
+    if not _guarded():
+        # No recipient rule and no breaker. Whether it was unprompted is still
+        # worth knowing: the ledger counts it, and the send's result says how
+        # many he has sent on his own today.
+        try:
+            if await (addressed or addressed_recently)(target, ADDRESSED_HOURS):
+                return None, False
+            if await (conversation or in_conversation)(target):
+                return None, False
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("recipient lookup failed for %s: %s", target, exc)
+        return None, True
     addressed = addressed or addressed_recently
     conversation = conversation or in_conversation
     try:
         if await addressed(target, ADDRESSED_HOURS):
-            return None
+            return None, False
         if await conversation(target):
-            return None
+            return None, False
     except Exception as exc:  # noqa: BLE001 — fail closed
         logger.warning("recipient rule lookup failed for %s: %s", target, exc)
-    return not_asked_refusal(who or target)
+    if not acts_freely(policy) and not errand:
+        return not_asked_refusal(who or target), False
+    why = await breaker_refusal()
+    return why, why is None
+
+
+async def recipient_refusal(target: str, policy: TurnPolicy, *, who: Optional[str] = None,
+                            addressed: Optional[AddressedLookup] = None,
+                            conversation: Optional[ConversationLookup] = None,
+                            purpose: Optional[str] = None) -> Optional[str]:
+    """``recipient_check``'s refusal alone. ``None`` = allowed."""
+    why, _ = await recipient_check(target, policy, who=who, addressed=addressed, conversation=conversation,
+                                   purpose=purpose)
+    return why

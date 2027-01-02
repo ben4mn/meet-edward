@@ -1,16 +1,4 @@
-"""
-Structured-logging tests for the dreaming subsystems.
-
-``reflection_service``, ``deep_retrieval_service``, and
-``consolidation_service`` all use ``print()`` for status/error output.
-Silent failures are impossible to triage: exceptions hit ``except: print``
-and vanish into stdout with no severity and no fields ops can filter on.
-
-These tests drive the conversion to module-level ``logging.Logger``:
-  - No ``print()`` lines with service-prefix strings may appear on stdout.
-  - At least one ``logger.info`` (or warning) record is emitted per cycle,
-    tagged with the module's logger name.
-"""
+"""Structured-logging tests for the dreaming subsystems."""
 
 from __future__ import annotations
 
@@ -20,22 +8,6 @@ from datetime import datetime
 
 import pytest
 from sqlalchemy import select
-
-
-class _EmptyCycleLLM:
-    """Returns an empty cluster response; cycle does one LLM call and exits."""
-
-    def __init__(self):
-        self.calls = []
-
-    async def ainvoke(self, messages):
-        assert isinstance(messages, list)
-        self.calls.append(messages)
-
-        class _R:
-            content = '{"clusters": []}'
-
-        return _R()
 
 
 async def _insert_memory(session, content: str) -> str:
@@ -56,43 +28,6 @@ async def _insert_memory(session, content: str) -> str:
     )
     session.add(mem)
     return mem_id
-
-
-@pytest.mark.integration
-async def test_consolidation_uses_logger_not_print(clean_db, monkeypatch, capsys, caplog):
-    """A consolidation cycle must route status output through ``logging``,
-    not ``print``.
-    """
-    from services import database
-    from services.consolidation_service import _run_consolidation_cycle
-
-    async with database.async_session() as session:
-        for i in range(3):
-            await _insert_memory(session, f"filler memory {i}")
-        await session.commit()
-
-    stub = _EmptyCycleLLM()
-    monkeypatch.setattr("services.llm_utils.build_background_llm", lambda *a, **k: stub)
-
-    with caplog.at_level(logging.INFO, logger="services.consolidation_service"):
-        await _run_consolidation_cycle()
-
-    captured = capsys.readouterr()
-    offending = [
-        line
-        for line in captured.out.splitlines()
-        if line.startswith("Consolidation:") or line.startswith("Consolidation cycle")
-    ]
-    assert not offending, (
-        "consolidation_service must log through `logger`, not print. "
-        f"Found {len(offending)} print lines on stdout: {offending[:3]}"
-    )
-
-    records = [r for r in caplog.records if r.name == "services.consolidation_service"]
-    assert records, (
-        "consolidation_service should emit at least one log record per cycle via "
-        "`logging.getLogger(__name__)`."
-    )
 
 
 @pytest.mark.integration

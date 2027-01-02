@@ -14,10 +14,9 @@ Now the window has two parts:
 * the history *before* the turn's trigger is bounded by
   ``max_history_chars`` exactly as before (``trim_history``);
 * the turn itself — the trigger and every AI/tool message produced since —
-  gets its own budget, ``CURRENT_TURN_MAX_CHARS``. Over it, this turn's
-  *oldest tool results* are elided to a short head with a marker, oldest
-  first. The trigger is never elided and nothing of the turn is dropped,
-  so no tool result is orphaned from its call.
+  goes whole: an edit to an earlier result mid-turn breaks the thinking
+  blocks' prefix binding and the prompt cache. Its
+  deadline bounds it.
 
 Every tool result is also capped where it is appended
 (``cap_tool_result``): one browser read can be ~24K characters.
@@ -31,20 +30,13 @@ from typing import Any, List, Optional
 
 from langchain_core.messages import ToolMessage
 
-from services.graph.history_window import DEFAULT_MAX_HISTORY_CHARS, message_cost, trim_history
+from services.graph.history_window import DEFAULT_MAX_HISTORY_CHARS, trim_history
 
-# The turn's own budget: the task plus this turn's calls and results. About
-# 30K tokens — room for a pack and several full reads, far inside the
-# model's window alongside the system prompt and the history.
-CURRENT_TURN_MAX_CHARS = 120_000
 # One tool result, capped where it is appended to the turn (16K until the
 # toolset, 2026-10-11: Claude's window, and result caching makes the
 # resend cheap; ``bash`` spills the rest to a file).
 TOOL_RESULT_MAX_CHARS = 30_000
-# What an elided result keeps: enough to remind the model what it was.
-ELIDED_HEAD_CHARS = 1_500
 
-_ELIDED_MARK = "\n[elided: "
 _TRUNCATED_MARK = "\n[truncated: "
 # Room reserved for the truncation marker so a capped result stays under
 # the cap.
@@ -74,49 +66,6 @@ def cap_tool_result(text: Any, max_chars: Optional[int] = None) -> Any:
         f"{text[:head]}{_TRUNCATED_MARK}{missing} chars not shown — call the tool again with "
         f"narrower arguments if you need them]"
     )
-
-
-def elide_text(text: Any, head: int = ELIDED_HEAD_CHARS) -> str:
-    """The first ``head`` characters and a marker saying what is gone."""
-    text = "" if text is None else str(text)
-    if is_elided(text) or len(text) <= head + len(_ELIDED_MARK) + 60:
-        return text
-    return f"{text[:head]}{_ELIDED_MARK}{len(text) - head} chars — call the tool again if you need it]"
-
-
-def is_elided(text: Any) -> bool:
-    return isinstance(text, str) and _ELIDED_MARK in text and text.rstrip().endswith("if you need it]")
-
-
-def turn_cost(messages: List[Any]) -> int:
-    return sum(message_cost(m) for m in messages)
-
-
-def window_current_turn(turn: List[Any], max_chars: Optional[int] = None) -> List[Any]:
-    """The turn as it goes on the wire: whole when it fits, else with its
-    oldest tool results elided (copies — the originals, which the
-    checkpoint keeps, are untouched). ``turn[0]`` is the trigger and is
-    never touched. Returns the turn unchanged when nothing more can be
-    elided: the turn is never dropped."""
-    limit = CURRENT_TURN_MAX_CHARS if max_chars is None else max_chars
-    if not turn:
-        return []
-    out = list(turn)
-    total = turn_cost(out)
-    if total <= limit:
-        return out
-    for i in range(1, len(out)):
-        if total <= limit:
-            break
-        m = out[i]
-        if not isinstance(m, ToolMessage) or not isinstance(m.content, str):
-            continue
-        shorter = elide_text(m.content)
-        if shorter == m.content:
-            continue
-        total -= len(m.content) - len(shorter)
-        out[i] = m.model_copy(update={"content": shorter})
-    return out
 
 
 INTERRUPTED_RESULT = "[interrupted — this call was running when the turn stopped; its outcome is unknown]"
@@ -161,27 +110,15 @@ def window_for_call(
     messages: List[Any],
     turn_start: Optional[int],
     history_max_chars: Optional[int] = None,
-    turn_max_chars: Optional[int] = None,
-    elide_turn: bool = True,
 ) -> List[Any]:
     """What to send on one LLM call of a turn.
 
     ``messages[turn_start]`` is the turn's trigger. ``history_max_chars``
     (the caller's ``max_history_chars``; the 400K default when ``None``)
-    bounds only what came before it; the turn has ``turn_max_chars``
-    (``CURRENT_TURN_MAX_CHARS`` when ``None``). Without a ``turn_start``
-    this is the old whole-list ``trim_history``.
-
-    ``elide_turn=False`` sends the turn as it is: under the Claude provider
-    an edit to an earlier result mid-turn breaks the thinking blocks'
-    prefix binding and the prompt cache, and the per-turn
-    dollar cap bounds the turn instead.
+    bounds only what came before it. Without a ``turn_start`` this is the old
+    whole-list ``trim_history``.
     """
     hist_limit = DEFAULT_MAX_HISTORY_CHARS if history_max_chars is None else history_max_chars
     if turn_start is None or not (0 <= turn_start < len(messages)):
         return trim_history(messages, hist_limit)
-    history = trim_history(messages[:turn_start], hist_limit, keep_newest=False)
-    turn = list(messages[turn_start:])
-    if not elide_turn:
-        return history + turn
-    return history + window_current_turn(turn, turn_max_chars)
+    return trim_history(messages[:turn_start], hist_limit, keep_newest=False) + list(messages[turn_start:])

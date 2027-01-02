@@ -1,4 +1,4 @@
-"""One provider-neutral error for a model call that failed (2026-10-10).
+"""One error for a model call that failed.
 
 ``ChatClaude`` raises it for every Anthropic failure — an HTTP status the
 SDK gave up on, a connection that never opened or dropped mid-stream, an
@@ -10,9 +10,7 @@ and the deadline are not. ``mind_service.is_transient_error`` reads it, so a
 wake that died on an overloaded API is asked for again and one that sent a
 bad request is not.
 
-A ``ValueError`` like ``CodexStreamError``, so the handlers that already
-catch model errors still see it. ``refresh_attempted`` is set so the tool
-loop never answers an Anthropic 401 by refreshing the Codex login.
+A ``ValueError``, so the handlers that already catch model errors see it.
 """
 
 from __future__ import annotations
@@ -31,8 +29,6 @@ RETRYABLE_ERROR_TYPES = frozenset({
 
 class LLMProviderError(ValueError):
     """A failed model call, whichever provider made it."""
-
-    refresh_attempted = True
 
     def __init__(self, code: str, message: str = "", *, retryable: Optional[bool] = None,
                  http_status: Optional[int] = None, provider: str = "", request_id: Optional[str] = None,

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Warranty claim</title></head>
+<body style="margin:0">
+<header><a href="/opener.html" style="display:inline-block;padding:16px">Shop</a></header>
+<main>
+  <p id="cookies">This site uses cookies. <button type="button" id="decline">Decline</button></p>
+  <h1>Warranty claim</h1>
+  <p><label>Type of claim <select id="kind"><option>Damaged item</option><option>Refund of payment</option></select></label></p>
+  <p><button type="button" id="proof">Upload proof of purchase</button><input type="file" id="receipt" hidden></p>
+  <p><label>Date it happened <input type="date" id="day"></label> <label>Time <input type="time" id="hour"></label></p>
+  <p><button type="button" id="save">Save draft</button> <button type="button" id="drop">Delete claim</button></p>
+  <pre id="got">nothing yet</pre>
+</main>
+<script>
+  // A claim that only mentions a purchase and a payment, with a banner that
+  // goes away and a way home in the corner of the page.
+  const got = {};
+  const $ = (id) => document.getElementById(id);
+  const say = (what, value) => { got[what] = value; $("got").textContent = Object.entries(got).map(([k, v]) => k + ": " + v).join("\n"); };
+  $("decline").addEventListener("click", () => $("cookies").remove());
+  $("proof").addEventListener("click", () => $("receipt").click());
+  $("receipt").addEventListener("change", (e) => say("receipt", [...e.target.files].map((f) => f.name).join(", ")));
+  $("kind").addEventListener("change", (e) => say("kind", e.target.value));
+  $("day").addEventListener("change", (e) => say("day", e.target.value));
+  $("hour").addEventListener("change", (e) => say("hour", e.target.value));
+  $("save").addEventListener("click", () => say("claim", "saved"));
+  $("drop").addEventListener("click", () => say("claim", "deleted"));
+</script>
+</body>
+</html>

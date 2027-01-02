@@ -1,7 +1,5 @@
-"""The work rail's chip for a toolset call is what the frontend's labels
-read (``frontend/lib/toolLabels.ts``: ``"{action}: {detail}"``; area 2
-integration, 2026-10-11). A wake he sets himself reads "Set a time to look
-again" there only when the chip says ``wake:`` — ``schedule(add,
+"""The work rail's chip for a toolset call is what the frontend's labels read. A wake he sets himself
+reads "Set a time to look again" there only when the chip says ``wake:`` — ``schedule(add,
 kind=wake)`` must not show as an ordinary scheduled task."""
 
 from services.graph.streaming import _summarize_tool_args
