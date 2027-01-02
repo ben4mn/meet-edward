@@ -22,8 +22,8 @@ export default function IntroductionPage() {
     <DocsContent slug="introduction">
       <h1>Introduction</h1>
       <p className="subtitle">
-        An open-source AI assistant that remembers, notices what matters and
-        works on your Mac, for one person: you.
+        An experiment in what happens when you give an AI tools instead of
+        rules.
       </p>
 
       <h2>What Edward is</h2>
@@ -34,8 +34,15 @@ export default function IntroductionPage() {
         He keeps what he learns in your own PostgreSQL database, with a record
         of where each memory came from. He has a small computer of his own (a sandboxed shell, a file editor and a
         headless browser), works at goals that run over days, and keeps a
-        journal of what he did on his own and why. He also has a say in
-        himself: how he looks, the rules he runs on, and his own code.
+        journal of what he did on his own and why. He can also change how he
+        looks, the rules he runs on, and his own code.
+      </p>
+      <p>
+        If you build with AI: he is a LangGraph loop around Claude with
+        eighteen tools, and almost nothing in the code says when to use which.
+        He wakes up, looks at what’s going on, does something or doesn’t, and
+        picks when to wake up next. Give him the same morning twice and you’ll
+        get two different mornings.
       </p>
       <p>
         Every model call goes to the Claude API, with a model chosen per

@@ -19,7 +19,7 @@ The product is OS behaviour: a transparent, click-through panel above other wind
   - `Roam.swift`, `Perch.swift`: the part of the screen he keeps to, and the spot you put him.
   - `Commands.swift`, `Moves.swift`, `Wearing.swift`: the stream's events, his moves, the shapes he wears.
   - `Prefs.swift`, `MacSettings.swift`, `LiveVoice.swift`, `ReadAlong.swift`, `Release.swift`, `SharedPlace.swift` and the rest: settings, voice, reading along, updates, location.
-- **EdwardForMac** (`desktop/Sources/EdwardForMac/`): the AppKit app. `MainWindow.swift` (the PWA, with a persistent data store), `Body.swift` (a borderless non-activating `NSPanel` on every Space), `ClayBody.swift` (the web's clay Edward, `Resources/body.html`, in a clear web view that takes no clicks), `MiniLink.swift` (the stream, acks and the polling fallback), `SystemWatcher.swift`, `DesktopScanner.swift` (the Dock's Accessibility tree and the window list), `Notifier.swift`, `Updater.swift`, `AppDelegate.swift` (the menu-bar item).
+- **EdwardForMac** (`desktop/Sources/EdwardForMac/`): the AppKit app. `MainWindow.swift` (the PWA, with a persistent data store), `Body.swift` (a borderless non-activating `NSPanel` on every Space), `ClayBody.swift` (the web's live Edward, `Resources/body.html`, in a clear web view that takes no clicks), `MiniLink.swift` (the stream, acks and the polling fallback), `SystemWatcher.swift`, `DesktopScanner.swift` (the Dock's Accessibility tree and the window list), `Notifier.swift`, `Updater.swift`, `AppDelegate.swift` (the menu-bar item).
 
 The body draws at 60 frames a second only while he moves, talks or changes, 20 while he breathes, and sleeps in between.
 

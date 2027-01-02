@@ -38,10 +38,10 @@ export default function SurfacesPage() {
 
       <h2>His body</h2>
       <p>
-        Edward is a small clay robot, and the clay is his. He molds shapes,
-        faces and moves and wears them on every screen: an umbrella when it is
-        about to rain, a teapot when you want a quiet night. Nothing in the
-        code says which. What the animation shows is always true: he looks
+        Edward is a small round robot most of the time. He can mold himself
+        into anything else, the way you would with clay, and every screen shows
+        it: an umbrella when it is about to rain, a teapot when you want a quiet
+        night. Nothing in the code says which. What the animation shows is always true: he looks
         busy only when something is running, and he rests when he is alone.
       </p>
 

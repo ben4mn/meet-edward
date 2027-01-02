@@ -21,7 +21,7 @@ export const CHANGELOG: ChangelogEntry[] = [
     date: "2027-01-01",
     title: "Edward 2.0",
     items: [
-      "A clay body he moves himself: he picks his shape, his face and how he carries himself.",
+      "A body he moves himself: he picks his shape, his face and how he carries himself.",
       "One Edward: every chat, text and wake knows what the others are doing, so you hear one voice.",
       "He paces his own wakes and works at goals over days, on his own list and yours.",
       "Today is calmer: one thing at a time, then everything you two did in one list.",

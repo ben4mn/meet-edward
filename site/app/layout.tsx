@@ -13,9 +13,9 @@ const geistMono = localFont({
   weight: "100 900",
 });
 
-const TITLE = "Edward, the open-source assistant with a mind of his own";
+const TITLE = "Edward: what happens when you give an AI tools instead of rules";
 const DESCRIPTION =
-  "Edward remembers what you tell him, keeps the promises he makes, and decides for himself how he looks, how he behaves and what he changes next. Free, open source, and he runs on your own Mac.";
+  "Edward is an open-source AI assistant that runs on your own Mac, and an experiment in giving an AI tools instead of rules. He remembers what you tell him. Sometimes he turns into a duck.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://meet-edward.com"),
@@ -54,7 +54,7 @@ export const metadata: Metadata = {
         url: "/og.png",
         width: 1200,
         height: 630,
-        alt: "Edward, a small round clay robot, waving",
+        alt: "Edward, a small round robot, waving",
       },
     ],
   },

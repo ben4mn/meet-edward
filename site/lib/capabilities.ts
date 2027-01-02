@@ -15,7 +15,7 @@ export const WHERE: Record<Where, { tag: string; title: string; note: string }> 
 export const CAPABILITIES = {
   memory: { where: "included", name: "Memory that knows where he heard it" },
   app: { where: "included", name: "His app in your browser and on your phone" },
-  body: { where: "included", name: "A clay body: shapes, faces and moves he picks" },
+  body: { where: "included", name: "A body he can turn into anything" },
   wakes: { where: "included", name: "Time of his own, and a journal of what he did with it" },
   pursuits: { where: "included", name: "Goals he works at over days" },
   lessons: { where: "included", name: "Lessons he draws from what you did with his help" },

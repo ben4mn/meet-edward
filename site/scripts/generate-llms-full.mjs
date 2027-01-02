@@ -207,7 +207,7 @@ function main() {
   const header = [
     '# Edward — Complete Documentation',
     '',
-    '> An open-source AI assistant that remembers, notices what matters and works on your Mac, for one person. The Claude API for every model call; macOS on Apple silicon only.',
+    '> An experiment in what happens when you give an AI tools instead of rules: an open-source AI assistant that remembers, and runs on your Mac for one person. The Claude API for every model call; macOS on Apple silicon only.',
     '',
     `Website: ${SITE_URL}`,
     'GitHub: https://github.com/ben4mn/meet-edward',

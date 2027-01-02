@@ -63,7 +63,7 @@ Limits: a restart forgets the live record (`memory(action="history")` and `turn_
 | [push-and-notes.md](push-and-notes.md) | `reach_service.tell_owner` (the one door: origins, quiet hours, one follow-up), the owner's channel, questions as cards, Web Push, reply from the lock screen, the push ledger, Edward's notes |
 | [screen-and-browser.md](screen-and-browser.md) | The expression pulse, the widget and its fallback card, the `/screen` stage on the host Mac, Edward's hands in the owner's Chrome (off unless `EDWARD_CHROME_HANDS=on`) |
 | [auth-and-pwa.md](auth-and-pwa.md) | Password auth, the first password's one-time setup code, rate limits, session renewal, public routes, the PWA's auth and caching rules, the service worker |
-| [design-and-presence.md](design-and-presence.md) | Tokens, primitives, Edward the character (clay, and the shapes he molds), truthful presence, the shell, login, one clock format |
+| [design-and-presence.md](design-and-presence.md) | Tokens, primitives, Edward the character (Pebble, and the shapes he molds himself into), truthful presence, the shell, login, one clock format |
 | [app-shell-today-chat.md](app-shell-today-chat.md) | Today and the flow of records, Chat (URL, work rail, turn model, composer, drafts, attachments, queue), reactions, interfaces he writes in an answer, the app layer (his hand on the app), new builds reaching open tabs |
 | [desktop.md](desktop.md) | Edward for Mac: a surface only. The PWA in a window, his body on the desktop (Dock, title bars, Focus), the link to the host, building, signing and updating |
 | [settings.md](settings.md) | The Edward tab: the one page of switches, rooms, panels, deep links, Fuel |

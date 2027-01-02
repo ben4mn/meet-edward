@@ -91,7 +91,7 @@ const MOMENTS: Moment[] = [
     time: "6:30 pm",
     sky: "evening",
     title: "It’s about to rain, so he’s an umbrella",
-    words: "He is made of clay and can turn into whatever he likes. Nothing in the code says rain means umbrella. He thought it was a good way to tell you.",
+    words: "He can turn into whatever he likes. Nothing in the code says rain means umbrella. He thought it was a good way to tell you.",
     of: "body",
     act: { mood: "idle", shape: shapes.umbrella, face: "happy" },
     shows: (

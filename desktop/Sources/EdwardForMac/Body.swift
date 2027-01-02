@@ -57,7 +57,7 @@ final class BodyPanel: NSPanel {
     var bodyFrame: NSRect { bodyRect.offsetBy(dx: frame.minX, dy: frame.minY) }
 }
 
-/// The view that hosts his clay body and takes his clicks, holds and drags.
+/// The view that hosts his body and takes his clicks, holds and drags.
 final class BodyView: NSView {
     var onClick: (_ onAntenna: Bool, _ option: Bool) -> Void = { _, _ in }
     /// The pointer came onto him (the hover hint).
@@ -308,7 +308,7 @@ final class SpeechBubble: NSPanel {
     }
 }
 
-/// Edward's body on the desktop: drives his clay from his
+/// Edward's body on the desktop: drives his body from his
 /// presence, the owner's settings and the system's state, and walks him between
 /// surfaces.
 @MainActor

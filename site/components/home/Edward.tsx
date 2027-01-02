@@ -51,7 +51,7 @@ export interface EdwardProps {
 
 const STORIES = new Set(["look", "hips", "behind", "clasp", "tune", "toss", "scuff", "bead", "dance", "sit", "flex", "moth", "sneeze"]);
 
-export function Edward({ mood = "idle", prop = "none", face = null, shape = null, move = null, sit = false, turn = null, still = "idle", className, label = "Edward, a small round clay robot" }: EdwardProps) {
+export function Edward({ mood = "idle", prop = "none", face = null, shape = null, move = null, sit = false, turn = null, still = "idle", className, label = "Edward, a small round robot" }: EdwardProps) {
   const root = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const figure = useRef<ClayFigure | null>(null);

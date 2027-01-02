@@ -1,7 +1,7 @@
 "use client";
 
 // Edward: the one character every surface draws (chat, Today, /screen, the hub, login). Since 2026-12-29 he is Pebble,
-// a small clay robot with a big helmet (the owner's pick), who can also become anything he likes.
+// a small round robot with a big helmet (the owner's pick), who can also become anything he likes.
 //
 // Two layers in one box:
 //   * the still: a picture of him at rest in the current mood (lib/clay/poses.ts, drawn by the same engine). It is the

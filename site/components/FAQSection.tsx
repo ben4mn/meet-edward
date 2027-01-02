@@ -1,7 +1,7 @@
 const FAQ_ITEMS = [
   {
     question: 'What is Edward?',
-    answer: 'Edward is an open-source personal assistant that runs on your own Mac, for one person. He remembers what you tell him and where he heard everything else, answers in his app and in iMessage, comes back when he said he would, and works on a computer of his own. He also decides how he looks, learns from how things went and can change his own app.',
+    answer: 'An experiment in what happens when you give an AI tools instead of rules. In practice he’s an open-source assistant that runs on your own Mac, for one person. You talk to him in his app or in iMessage. He remembers what you tell him, and if he says he’ll check on something later, he does. He has eighteen tools and almost nothing in the code says when to use them, so you won’t always guess what he’ll do next.',
   },
   {
     question: 'Is my data private?',

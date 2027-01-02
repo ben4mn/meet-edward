@@ -12,7 +12,7 @@ let bodyBundle: Bundle = {
     #endif
 }()
 
-/// Edward's clay body, live: the same one the web draws, packed into one page
+/// Edward's body, live: the same one the web draws, packed into one page
 /// that fetches nothing (Resources/body.html; frontend/scripts/clay/body.cjs),
 /// in a clear web view. This only passes on what it is told. It remembers it
 /// too, so a page that is still loading, or one the system threw away, is told

@@ -1,6 +1,6 @@
 # Edward — Complete Documentation
 
-> An open-source AI assistant that remembers, notices what matters and works on your Mac, for one person. The Claude API for every model call; macOS on Apple silicon only.
+> An experiment in what happens when you give an AI tools instead of rules: an open-source AI assistant that remembers, and runs on your Mac for one person. The Claude API for every model call; macOS on Apple silicon only.
 
 Website: https://meet-edward.com
 GitHub: https://github.com/ben4mn/meet-edward
@@ -11,11 +11,13 @@ License: Apache 2.0
 
 ## Introduction
 
-*An open-source AI assistant that remembers, notices what matters and works on your Mac, for one person: you.*
+*An experiment in what happens when you give an AI tools instead of rules.*
 
 ### What Edward is
 
-Edward is a personal assistant you run yourself, on a Mac that stays on. You talk to him in an app you can install on your phone, by voice, and in iMessage, where anyone can write `@Edward` in a chat. He keeps what he learns in your own PostgreSQL database, with a record of where each memory came from. He has a small computer of his own (a sandboxed shell, a file editor and a headless browser), works at goals that run over days, and keeps a journal of what he did on his own and why. He also has a say in himself: how he looks, the rules he runs on, and his own code.
+Edward is a personal assistant you run yourself, on a Mac that stays on. You talk to him in an app you can install on your phone, by voice, and in iMessage, where anyone can write `@Edward` in a chat. He keeps what he learns in your own PostgreSQL database, with a record of where each memory came from. He has a small computer of his own (a sandboxed shell, a file editor and a headless browser), works at goals that run over days, and keeps a journal of what he did on his own and why. He can also change how he looks, the rules he runs on, and his own code.
+
+If you build with AI: he is a LangGraph loop around Claude with eighteen tools, and almost nothing in the code says when to use which. He wakes up, looks at what’s going on, does something or doesn’t, and picks when to wake up next. Give him the same morning twice and you’ll get two different mornings.
 
 Every model call goes to the Claude API, with a model chosen per purpose and a daily spend cap you set ($5 by default). The code is Apache-2.0 on [GitHub](https://github.com/ben4mn/meet-edward).
 
@@ -586,7 +588,7 @@ Back up, pull, run `./setup.sh`, tidy `.env`, restart. The first start migrates 
 
 - **One Edward.** A chat, a text and his own work see each other and leave word for each other.
 - **Time he paces himself**, and [pursuits](https://meet-edward.com/docs/mind): goals he works at over days.
-- **A say in himself**: a clay body, his own rules, his hand on his own app, and changes to his own code that go live on your Mac and come back out if they break.
+- **A say in himself**: a body he can reshape, his own rules, his hand on his own app, and changes to his own code that go live on your Mac and come back out if they break.
 - **Phone calls, reactions, answers he draws**, and a log that just listens.
 - **A calmer app**: one need at a time, one list, settings on one page. And a new kitchen screen.
 - **Undo for memory changes**, and a nightly sleep in place of the hourly upkeep.
@@ -1135,7 +1137,7 @@ Edward decides what his surfaces show, the way you would decide what to pin to a
 
 ### His body
 
-Edward is a small clay robot, and the clay is his. He molds shapes, faces and moves and wears them on every screen: an umbrella when it is about to rain, a teapot when you want a quiet night. Nothing in the code says which. What the animation shows is always true: he looks busy only when something is running, and he rests when he is alone.
+Edward is a small round robot most of the time. He can mold himself into anything else, the way you would with clay, and every screen shows it: an umbrella when it is about to rain, a teapot when you want a quiet night. Nothing in the code says which. What the animation shows is always true: he looks busy only when something is running, and he rests when he is alone.
 
 ### The iPhone widget
 
