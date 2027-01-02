@@ -97,6 +97,10 @@ export const posts: BlogPost[] = [
             behind them
           </li>
           <li>
+            <strong><Link href="/docs/app#mac">Edward for Mac</Link></strong>:
+            an app you build yourself, so he can stand by your Dock
+          </li>
+          <li>
             <strong>Undo</strong> for any change to his memory
           </li>
         </ul>
@@ -124,6 +128,11 @@ export const posts: BlogPost[] = [
           <Link href="/docs/upgrading">the upgrade guide</Link> keeps
           everything he knows. If you don’t,{" "}
           <Link href="/docs/getting-started">it takes four commands</Link>.
+          Every change is in the{" "}
+          <a href="https://github.com/ben4mn/meet-edward/blob/main/CHANGELOG.md">
+            changelog
+          </a>
+          .
         </p>
       </>
     ),

@@ -224,6 +224,39 @@ export default function AppPage() {
         the same promise: he looks busy only when something is running.
       </p>
 
+      <h2 id="mac">Edward for Mac (optional)</h2>
+      <p>
+        An app that gives him a body on your desktop. He stands by the Dock,
+        says things in a bubble, and is otherwise this same app in a window.
+        It runs on the Mac he lives on, or on another that can reach it.
+        There is no download: you build it yourself, which needs Xcode.
+      </p>
+      <pre>
+        <code>bash desktop/scripts/build-app.sh</code>
+      </pre>
+      <ul>
+        <li>
+          It installs <code>~/Applications/Edward.app</code>. Open it, give
+          it your Edward’s address, and sign in with your password.
+        </li>
+        <li>
+          <strong>Click him</strong> to type a line, talk, hide him or open
+          Settings. The microphone waits for “Talk to me”.
+        </li>
+        <li>
+          <strong>Where you put him is home.</strong> He keeps to one part of
+          the screen, and hides while you present or watch something full
+          screen.
+        </li>
+        <li>
+          Updates, your other Macs and signing are in{" "}
+          <a href="https://github.com/ben4mn/meet-edward/blob/main/docs/architecture/desktop.md">
+            desktop.md
+          </a>
+          .
+        </li>
+      </ul>
+
       <h2>Push notifications</h2>
       <ul>
         <li>

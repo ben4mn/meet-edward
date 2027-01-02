@@ -30,6 +30,7 @@ export const CAPABILITIES = {
   voice: { where: "setup", name: "Live voice" },
   calls: { where: "setup", name: "Phone calls" },
   chrome: { where: "setup", name: "Hands in your own Chrome" },
+  mac: { where: "setup", name: "An app for your Mac, so he can stand by the Dock (you build it with Xcode)" },
   kitchen: { where: "setup", name: "A kitchen touchscreen" },
   evolve: { where: "included", name: "Building changes to his own code, with Claude Code signed in on his Mac" },
   backup: { where: "setup", name: "A backup model for when Claude is out of credit" },

@@ -602,7 +602,7 @@ Your memories, documents, conversations, files, scheduled events, wishlist, pass
 | Background workers and Codex sessions | Long work is a job in his own shell; coding sessions use Claude Code |
 | Hourly consolidation, “Which is right?” questions | The nightly tidies memory |
 | One block of free time at 13:00 | He paces himself |
-| The menu-bar companion | Gone |
+| The menu-bar companion | [Edward for Mac](https://meet-edward.com/docs/app#mac) replaces it |
 | The old hub pages | One screen with apps. Old addresses still open the right one |
 
 ### 1. Back up
@@ -751,6 +751,19 @@ Every switch with its value, on one page, in closed groups. Search it, or say wh
 | House | Locale (your time zone), version and what’s new, the hub’s photos |
 
 Every status line comes from a real signal. Edward’s animation makes the same promise: he looks busy only when something is running.
+
+### Edward for Mac (optional)
+
+An app that gives him a body on your desktop. He stands by the Dock, says things in a bubble, and is otherwise this same app in a window. It runs on the Mac he lives on, or on another that can reach it. There is no download: you build it yourself, which needs Xcode.
+
+```
+bash desktop/scripts/build-app.sh
+```
+
+- It installs `~/Applications/Edward.app`. Open it, give it your Edward’s address, and sign in with your password.
+- **Click him** to type a line, talk, hide him or open Settings. The microphone waits for “Talk to me”.
+- **Where you put him is home.** He keeps to one part of the screen, and hides while you present or watch something full screen.
+- Updates, your other Macs and signing are in [desktop.md](https://github.com/ben4mn/meet-edward/blob/main/docs/architecture/desktop.md).
 
 ### Push notifications
 

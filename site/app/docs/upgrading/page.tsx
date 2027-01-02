@@ -100,7 +100,9 @@ export default function UpgradingPage() {
           </tr>
           <tr>
             <td>The menu-bar companion</td>
-            <td>Gone</td>
+            <td>
+              <Link href="/docs/app#mac">Edward for Mac</Link> replaces it
+            </td>
           </tr>
           <tr>
             <td>The old hub pages</td>
