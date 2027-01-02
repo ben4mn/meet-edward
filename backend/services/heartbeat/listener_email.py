@@ -5,12 +5,11 @@ Polls Apple Mail's Envelope Index SQLite database for recent unread emails.
 Same approach as listener_imessage.py — reads the DB directly for speed.
 Writes HeartbeatEventModel rows to PostgreSQL, deduped by source_id, and
 nothing else: an ``@edward`` subject kicks no immediate triage — anyone can
-write one, and only an iMessage can ask Edward anything (2026-10-11).
+write one, and only an iMessage can ask Edward anything.
 
-Dark from 2026-06-21 to 2026-10-11 (``stored`` was assigned after a
-``return``). Fixed with three rules (integrations review, 2026-10-11): a
+Three rules: a
 message received more than 24 h ago is skipped while the mark still moves
-past it (Mail.app was once down for four weeks and downloads old mail under
+past it (after an outage Mail.app downloads old mail under
 new ROWIDs — the rule always applies, so first sight after an outage is
 covered); one poll drains the backlog page by page, saving the mark after
 each; and ``listener_state()`` says when the last clean poll was, for the
@@ -18,7 +17,6 @@ health report.
 """
 
 import asyncio
-import hashlib
 import json
 import os
 import re
@@ -204,6 +202,7 @@ async def _store_page(rows: list[dict], stale_before: float) -> tuple[int, int, 
     mark, stored or not."""
     stored = 0
     skipped = 0
+    stored_ids: list = []
     max_rowid = _last_rowid
 
     async with async_session() as session:
@@ -254,7 +253,6 @@ async def _store_page(rows: list[dict], stale_before: float) -> tuple[int, int, 
             raw_data = json.dumps(raw_payload)
             identity = await resolve_contact_identity(
                 sender=sender,
-                chat_name=subject,
                 source="email",
                 raw_data=raw_data,
             )
@@ -278,10 +276,64 @@ async def _store_page(rows: list[dict], stale_before: float) -> tuple[int, int, 
             )
             session.add(hb_event)
             stored += 1
+            stored_ids.append(event_id)
 
         if stored:
             await session.commit()
+    if stored_ids:
+        # His loops' watches: what arrived, matched in code.
+        from services import watch_service
+        watch_service.kick(stored_ids)
     return stored, skipped, max_rowid
+
+
+# Mail.app: the Envelope Index only grows while Mail.app runs.
+# If it quits, mail goes dark while the
+# listener reports clean polls of nothing. So each poll checks, says so in
+# the health report, and opens it in the background (at most once an hour).
+MAIL_APP_REOPEN_EVERY_S = 3600
+_last_mail_open_at: Optional[datetime] = None
+_mail_app_note: Optional[str] = None
+
+
+def _mail_app_running() -> bool:
+    import subprocess
+
+    try:
+        return subprocess.run(["/usr/bin/pgrep", "-x", "Mail"], capture_output=True, timeout=5).returncode == 0
+    except Exception:  # noqa: BLE001 — unknown is not "not running"
+        return True
+
+
+def _open_mail_app() -> bool:
+    """Open Mail.app hidden, in the background (``open -g -j``): it fetches
+    with the window never shown."""
+    import subprocess
+
+    try:
+        return subprocess.run(["/usr/bin/open", "-g", "-j", "-a", "Mail"], capture_output=True,
+                              timeout=20).returncode == 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def check_mail_app() -> Optional[str]:
+    """None while Mail.app runs; else a line for the health report, after
+    opening it (at most once an hour)."""
+    global _last_mail_open_at, _mail_app_note
+
+    if await asyncio.to_thread(_mail_app_running):
+        _mail_app_note = None
+        return None
+    now = datetime.now(timezone.utc)
+    note = "Mail.app isn't running, so no iCloud mail is arriving"
+    if _last_mail_open_at is None or (now - _last_mail_open_at).total_seconds() >= MAIL_APP_REOPEN_EVERY_S:
+        _last_mail_open_at = now
+        opened = await asyncio.to_thread(_open_mail_app)
+        note += "; opened it in the background" if opened else "; opening it failed"
+        print(f"[Heartbeat] Email listener: {note}")
+    _mail_app_note = note
+    return note
 
 
 async def _poll_once() -> None:
@@ -292,6 +344,10 @@ async def _poll_once() -> None:
     if not os.path.exists(MAIL_DB_PATH):
         _last_error = "Mail's Envelope Index isn't there"
         return
+    try:
+        await check_mail_app()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Heartbeat] Email listener: Mail.app check failed: {exc}")
 
     now = datetime.now(timezone.utc)
     stale_before = now.timestamp() - STALE_AFTER_S
@@ -331,6 +387,7 @@ def listener_state() -> dict:
         "last_ok_at": _last_ok_at.isoformat() if _last_ok_at else None,
         "started_at": _started_at.isoformat() if _started_at else None,
         "last_error": _last_error,
+        "mail_app": _mail_app_note or "running",
         "last_poll": dict(_last_stats),
         "mark": _last_rowid,
     }

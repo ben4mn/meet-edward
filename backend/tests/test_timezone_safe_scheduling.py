@@ -1,16 +1,6 @@
-"""The user's timezone is not the host's — cron advance and the tools that
-parse "local" times must go through ``get_user_tz()``, never a naive
-``datetime.astimezone()`` (which silently means the *process's* zone).
-
-2026-09-21: ``settings.timezone`` was America/Los_Angeles while the mini
-runs on America/Chicago. ``_next_cron_utc`` computed the next fire in
-Pacific and converted it back as if it were Central — two hours early —
-so every recurring row was due again the moment it finished: the ``*/15``
-pulse row fired 10,214 times (about once a minute for a week) and the
-07:00 / 18:00 mind ticks fired 63 and 81 times in two-hour storms.
-``wake_me`` and ``schedule_event`` made the mirror mistake, so 34 of 46
-``wake_me`` calls were refused as "in the past".
-"""
+"""The user's timezone is not the host's — cron advance and the tools that parse "local" times must go
+through ``get_user_tz()``, never a naive ``datetime.astimezone()`` (which silently means the
+*process's* zone)."""
 
 from __future__ import annotations
 
@@ -76,7 +66,7 @@ class _FakeEvent:
 
 async def test_wake_me_reads_when_in_the_user_zone(host_chicago_user_pacific, monkeypatch):
     from services import scheduled_events_service
-    from services.graph.tools import wake_me
+    from services.toolset.schedule import schedule
 
     captured = {}
 
@@ -86,7 +76,7 @@ async def test_wake_me_reads_when_in_the_user_zone(host_chicago_user_pacific, mo
 
     monkeypatch.setattr(scheduled_events_service, "create_event", fake_create_event)
 
-    out = await wake_me.ainvoke({"when": "2099-01-01T16:30:00", "why": "check ACME at the close"})
+    out = await schedule.ainvoke({"action": "add", "kind": "wake", "when": "2099-01-01T16:30:00", "what": "check the gym's hours at five"})
     assert out.startswith("ok"), out
     # 16:30 in Los Angeles (PST, UTC-8) is 00:30 UTC the next day; the host
     # zone (Springfield, UTC-6) would have made it 22:30 UTC — two hours early.
@@ -95,7 +85,7 @@ async def test_wake_me_reads_when_in_the_user_zone(host_chicago_user_pacific, mo
 
 async def test_schedule_event_reads_scheduled_at_in_the_user_zone(host_chicago_user_pacific, monkeypatch):
     from services import scheduled_events_service
-    from services.graph.tools import schedule_event
+    from services.toolset.schedule import schedule
 
     captured = {}
 
@@ -105,18 +95,20 @@ async def test_schedule_event_reads_scheduled_at_in_the_user_zone(host_chicago_u
 
     monkeypatch.setattr(scheduled_events_service, "create_event", fake_create_event)
 
-    out = await schedule_event.ainvoke({"description": "Remind Ellis to drink water", "scheduled_at": "2099-01-01T16:30:00"})
+    out = await schedule.ainvoke({"action": "add", "what": "Remind Ellis to drink water", "when": "2099-01-01T16:30:00"})
     assert "scheduled" in out.lower(), out
     assert captured["scheduled_at"].astimezone(timezone.utc) == datetime(2099, 1, 2, 0, 30, tzinfo=timezone.utc)
 
 
 async def test_wake_me_still_refuses_a_time_that_is_past_in_the_user_zone(host_chicago_user_pacific, monkeypatch):
     from services import scheduled_events_service
-    from services.graph.tools import wake_me
+    from services.toolset.result import ToolFailure
+    from services.toolset.schedule import schedule
 
     async def fake_create_event(**kwargs):  # pragma: no cover - must not be reached
         raise AssertionError("create_event must not be called for a past time")
 
     monkeypatch.setattr(scheduled_events_service, "create_event", fake_create_event)
     past = (datetime.now(ZoneInfo("America/Los_Angeles")) - timedelta(hours=1)).replace(tzinfo=None, microsecond=0)
-    assert (await wake_me.ainvoke({"when": past.isoformat(), "why": "x"})).startswith("Tool error:")
+    with pytest.raises(ToolFailure, match="future"):
+        await schedule.ainvoke({"action": "add", "kind": "wake", "when": past.isoformat(), "what": "x"})

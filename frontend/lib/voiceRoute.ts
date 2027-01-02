@@ -1,4 +1,4 @@
-// When does a route change end live voice? (2026-09-26) — pure, pinned in
+// When does a route change end live voice? — pure, pinned in
 // __tests__/voiceRoute.test.ts; ChatContext runs it on every pathname change.
 //
 // Leaving /chat while voice is on (a push tap router.push()es, a desktop

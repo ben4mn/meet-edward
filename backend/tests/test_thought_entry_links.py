@@ -1,20 +1,4 @@
-"""A push or a note from a wake opens its journal entry (2026-09-25).
-
-Before: the push tool linked to the conversation it ran in, so every push a
-wake sent opened ``/chat?c=edward-mind`` — the mind's raw thread of 10–20K
-character packs — and a note linked nowhere. Tapping "Parker asked about
-3pm" should open the entry that says what Edward saw, did and why.
-
-A wake allocates its entry's id before the turn (``begin_entry``, a
-task-local); the push and note tools link to ``/chat?c=<entry id>`` and
-use that id for acks and the unread dot; the wake writes the entry under
-that id afterwards (``record_entry(conversation_id=…)``). The link is
-handed out before the entry exists, so it must always come to resolve:
-``record_entry`` is the only creator, falls back to a minimal entry when
-its write fails, and ``finish_entry`` writes one when the journal never
-ran (a timeout). While the wake is still running the conversations API
-answers a placeholder instead of 404.
-"""
+"""A push or a note from a wake opens its journal entry."""
 
 from __future__ import annotations
 
@@ -129,7 +113,7 @@ async def test_a_push_from_a_wake_links_to_its_entry(monkeypatch):
 
 
 async def test_an_urgent_push_from_a_wake_links_to_its_entry(monkeypatch):
-    """The interrupt ladder is gone (2026-10-11): an urgent push is a plain
+    """The interrupt ladder is gone: an urgent push is a plain
     push, still linked to the entry."""
     from services.graph.tools import send_push_notification, set_current_conversation_id
 

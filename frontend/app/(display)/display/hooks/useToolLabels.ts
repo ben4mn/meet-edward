@@ -1,9 +1,9 @@
 "use client";
 
-// Chat's tool labels for the thought lane's receipts (lib/toolLabels.ts),
-// loaded only once a turn is really running on the stage: the label table
-// is Chat's, and /screen's first load has a 145 kB budget (2026-09-28).
-// Until it lands a receipt reads as the tool's name in plain words.
+// Chat's tool labels for the thought lane's receipts (lib/toolLabels.ts), loaded
+// only once a turn is really running on the stage: the label table is Chat's,
+// and /screen's first load has a 145 kB budget. Until it lands a receipt reads
+// as the tool's name in plain words.
 
 import { useEffect, useState } from "react";
 

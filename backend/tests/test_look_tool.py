@@ -1,13 +1,4 @@
-"""``look`` (AREA 2, 2026-10-11; tools-spec §3.7): Edward sees images,
-PDFs and screens as image/document blocks, not a second model's words.
-
-Targets: a path, an http(s) URL, attachment:<rowid>, media:<id>, screen,
-chrome, browser. AREA 3's ``media.view`` resolves what it knows; its
-``unsupported:`` (or its absence) sends look down its own path. Images are
-JPEG/PNG/GIF/WebP ≤ 1600 px on the long edge, never upscaled (sips). Under
-Codex the answer is today's described text. A turn carries at most 40
-images. No test captures the display or Ellis's Chrome (conftest), reaches
-the network, or calls a model."""
+"""``look``: Edward sees images, PDFs and screens as image/document blocks, not a second model's words."""
 
 import base64
 import shutil
@@ -69,8 +60,7 @@ async def call(**args):
 
 @pytest.fixture(autouse=True)
 def _claude_and_no_media(monkeypatch):
-    monkeypatch.setattr(lk, "_on_claude", lambda: True)
-    monkeypatch.setattr(lk, "_media_view", None)      # AREA 3's module: absent unless a test installs it
+    monkeypatch.setattr(lk, "_media_view", None)      # absent unless a test installs it
     lk._turn_counts.clear()
     monkeypatch.setattr(lk, "_turn_key", lambda: "turn-1")
 
@@ -94,13 +84,22 @@ class TestFiles:
         assert size_of(data, tmp_path) == (40, 30)          # never upscaled
         assert "chart.png" in texts(out)
 
-    async def test_a_big_image_is_bounded_to_1600(self, tmp_path):
+    async def test_a_picture_of_the_screen_is_shown_whole(self, tmp_path):
+        """A screen capture comes back at its own size, so a click lands where it was seen."""
+        p = tmp_path / "shot.png"
+        p.write_bytes(png_bytes(1920, 1080))
+        out = await call(target=str(p))
+        assert size_of(base64.b64decode(images(out)[0]["source"]["data"]), tmp_path) == (1920, 1080)
+        assert "multiply" not in texts(out)
+
+    async def test_a_bigger_one_is_bounded_and_says_by_how_much(self, tmp_path):
         p = tmp_path / "big.png"
-        p.write_bytes(png_bytes(2400, 1200))
+        p.write_bytes(png_bytes(5152, 1000))
         out = await call(target=str(p))
         img = images(out)[0]
         assert img["source"]["media_type"] == "image/jpeg"
-        assert size_of(base64.b64decode(img["source"]["data"]), tmp_path) == (1600, 800)
+        assert max(size_of(base64.b64decode(img["source"]["data"]), tmp_path)) == 2576
+        assert "really 5152x1000" in texts(out) and "by 2.000" in texts(out)
 
     async def test_heic_is_converted(self, tmp_path):
         src = tmp_path / "s.png"
@@ -174,13 +173,13 @@ class TestMedia:
         assert len(images(out)) == 1 and "example.com" in texts(out)
 
     async def test_without_media_an_attachment_is_found_in_messages(self, tmp_path, monkeypatch):
-        p = tmp_path / "IMG_3533.png"
+        p = tmp_path / "IMG_1.png"
         p.write_bytes(png_bytes(12, 12))
         import services.heartbeat.listener_imessage as li
-        monkeypatch.setattr(li, "find_attachment", lambda rowid: {"path": str(p), "name": "IMG_3533.png",
+        monkeypatch.setattr(li, "find_attachment", lambda rowid: {"path": str(p), "name": "IMG_1.png",
                                                                    "mime_type": "image/png"})
         out = await call(target="attachment:77")
-        assert len(images(out)) == 1 and "IMG_3533.png" in texts(out)
+        assert len(images(out)) == 1 and "IMG_1.png" in texts(out)
 
     async def test_urls_inside_are_refused(self):
         with pytest.raises(ToolFailure):
@@ -198,12 +197,12 @@ class TestScreens:
         monkeypatch.setattr(bh, "screenshot_display", display)
         out = await call(target="screen")
         img = images(out)[0]
-        assert size_of(base64.b64decode(img["source"]["data"]), tmp_path) == (1600, 900)
-        assert "display" in texts(out)
+        assert size_of(base64.b64decode(img["source"]["data"]), tmp_path) == (2576, 1449)
+        assert "display" in texts(out) and "really 3200x1800" in texts(out)
 
     async def test_the_suite_never_captures_the_display(self):
         """conftest's guard: look('screen') in a test fails instead of
-        running screencapture on this Mac (the critique's rule)."""
+        running screencapture on this Mac."""
         with pytest.raises(ToolFailure, match="tests never capture"):
             await call(target="screen")
 
@@ -257,22 +256,9 @@ class TestLimitsAndProviders:
         with pytest.raises(ToolFailure, match="as many images"):
             await call(target=str(p))
 
-    async def test_codex_gets_words(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(lk, "_on_claude", lambda: False)
-        p = tmp_path / "a.png"
-        p.write_bytes(png_bytes(8, 8))
-
-        async def describe(path, *, priority="background"):
-            assert priority == "interactive"
-            return "a tiny orange square"
-        import services.attachment_vision as av
-        monkeypatch.setattr(av, "describe_image", describe)
-        out = await call(target=str(p))
-        assert isinstance(out, str) and "tiny orange square" in out
-
 
 class TestTheReadRail:
-    """Review 2026-10-12: look read through ``rails.can_read``, which a case
+    """Look read through ``rails.can_read``, which a case
     variant got past; now it compares identities, and the file is opened
     without following a link and checked again after the open."""
 

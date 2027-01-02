@@ -1,7 +1,10 @@
 """
 Heartbeat orchestrator for Edward.
 
-Manages the triage loop, active-chat gating, and briefing system.
+Runs the listeners, the heartbeat cycle (pending events → the mind path),
+active-chat gating and the briefing. The old triage classifier and its
+learners were deleted in; the names ``_run_triage_cycle``,
+``trigger_immediate_triage`` and ``request_triage`` stay for their callers.
 """
 
 import asyncio
@@ -12,7 +15,6 @@ from services.timezone_utils import format_iso_local
 
 from sqlalchemy import select, func, update
 from services.database import async_session, HeartbeatEventModel, HeartbeatConfigModel
-from services.owner import owner_text
 from services.heartbeat.listener_imessage import (
     start_imessage_listener,
     stop_imessage_listener,
@@ -38,23 +40,31 @@ _triage_lock = asyncio.Lock()
 
 # ===== Active chat gating =====
 
+# How many streams hold each mark: a chat's stream, a
+# voice session and a turn that outlives its stream (``chat_detached``) can
+# be in one thread at once, and the first to end used to clear the mark of
+# the others. A count gone stale (the set cleared directly) starts again.
+_active_chat_counts: dict[str, int] = {}
+
+
 def register_active_chat(conversation_id: str) -> None:
+    held = _active_chat_counts.get(conversation_id, 0) if conversation_id in _active_chats else 0
+    _active_chat_counts[conversation_id] = held + 1
     _active_chats.add(conversation_id)
 
 def unregister_active_chat(conversation_id: str) -> None:
+    held = _active_chat_counts.get(conversation_id, 0) if conversation_id in _active_chats else 0
+    if held > 1:
+        _active_chat_counts[conversation_id] = held - 1
+        return
+    _active_chat_counts.pop(conversation_id, None)
     _active_chats.discard(conversation_id)
+    from services import story_service
+
+    story_service.rested()
 
 def is_user_chatting() -> bool:
     return len(_active_chats) > 0
-
-
-def get_active_chat_id() -> Optional[str]:
-    """Return one active conversation_id (deterministic-ish — first
-    insertion order via set iteration). Used by ambient-event routing
-    to know where to deposit a note."""
-    if not _active_chats:
-        return None
-    return next(iter(_active_chats))
 
 
 # ===== Ambient event routing =====
@@ -69,60 +79,11 @@ def get_active_chat_id() -> Optional[str]:
 
 _pending_ambient_notes: dict[str, list[str]] = {}
 _ambient_last_injected_at: dict[str, datetime] = {}
-_AMBIENT_MIN_INTERVAL = timedelta(minutes=3)
-
-# Statuses that warrant interleaving. 'noted' deliberately doesn't make
-# the cut — those defer to the post-chat briefing as before.
-_AMBIENT_ELIGIBLE_STATUSES = {"escalated"}
-
-
-async def inject_ambient_event(conversation_id: str, summary: str) -> None:
-    """Queue an ambient note for delivery to the named conversation on
-    its next system-prompt assembly. Idempotent within a single note —
-    the dedupe is by content, so repeated calls with the same summary
-    won't double-stack."""
-    bucket = _pending_ambient_notes.setdefault(conversation_id, [])
-    if summary not in bucket:
-        bucket.append(summary)
-
-
 def consume_ambient_notes(conversation_id: str) -> list[str]:
     """Drain pending ambient notes for a conversation. Called by the
     chat path during system-prompt assembly. After draining, the notes
     are gone — they only fire once."""
     return _pending_ambient_notes.pop(conversation_id, [])
-
-
-async def route_triaged_event(
-    event_id: str,
-    triage_status: str,
-    summary: str,
-    conversation_id: Optional[str] = None,
-) -> None:
-    """Decide whether a freshly-triaged event should interleave into an
-    active conversation, and if so, queue it as an ambient note.
-
-    - Only escalated events qualify (other statuses defer to the
-      post-chat briefing).
-    - Only if a chat is active (otherwise the regular briefing path
-      handles it).
-    - Rate-limited to one ambient note per 3 minutes per conversation
-      so we don't carpet-bomb a focused chat.
-    """
-    if triage_status not in _AMBIENT_ELIGIBLE_STATUSES:
-        return
-
-    target = conversation_id or get_active_chat_id()
-    if not target:
-        return
-
-    now = datetime.utcnow()
-    last = _ambient_last_injected_at.get(target)
-    if last and (now - last) < _AMBIENT_MIN_INTERVAL:
-        return
-
-    await inject_ambient_event(target, summary)
-    _ambient_last_injected_at[target] = now
 
 
 # ===== Config =====
@@ -143,12 +104,7 @@ async def _load_config() -> HeartbeatConfigModel:
 
 # ===== Briefing =====
 
-# In-process cache for the synthesized briefing. Key = tuple of event ids
-# (order-stable); value = (timestamp, narrative). A new event invalidates
-# the cache because the key changes; identical event sets re-use the
-# synthesis for up to ~5 minutes.
-_briefing_cache: dict[tuple, tuple[datetime, str]] = {}
-_BRIEFING_CACHE_TTL = timedelta(minutes=5)
+BRIEFING_HOURS = 24
 
 
 async def _fetch_briefing_events() -> list:
@@ -168,8 +124,24 @@ async def _fetch_briefing_events() -> list:
         return list(result.scalars().all())
 
 
+async def _fetch_todays_events() -> list:
+    """The newest ten of the last ``BRIEFING_HOURS``, oldest first, whoever
+    read them already."""
+    async with async_session() as session:
+        result = await session.execute(
+            select(HeartbeatEventModel)
+            .where(
+                HeartbeatEventModel.triage_status.in_(["noted", "acted", "escalated"]),
+                HeartbeatEventModel.created_at >= datetime.utcnow() - timedelta(hours=BRIEFING_HOURS),
+            )
+            .order_by(HeartbeatEventModel.created_at.desc())
+            .limit(10)
+        )
+        return list(reversed(result.scalars().all()))
+
+
 async def _mark_events_briefed(event_ids: list) -> None:
-    """Flip briefed=True for the events we just synthesized about."""
+    """Flip briefed=True for the events just put into a briefing."""
     if not event_ids:
         return
     async with async_session() as session:
@@ -182,8 +154,7 @@ async def _mark_events_briefed(event_ids: list) -> None:
 
 
 def _build_raw_bullet_lines(events) -> list[str]:
-    """The legacy bullet format — still the input the background LLM
-    synthesizes from, just no longer the user-facing output."""
+    """One line per event: the briefing as the turn reads it."""
     lines = []
     for event in events:
         time_ago = _time_ago(event.created_at)
@@ -202,71 +173,27 @@ def _build_raw_bullet_lines(events) -> list[str]:
     return lines
 
 
-BRIEFING_SYSTEM_PROMPT = owner_text(
-    "You are Edward, a personal ambient intelligence speaking in your "
-    "own voice — dry, anchored, declarative. Below are notable events "
-    "that piled up while {OWNER} was away. Write a 2-3 sentence briefing "
-    "(no bullets, no preamble, no headers) that foregrounds what "
-    "matters and skips the noise. Reference people and content "
-    "directly. Don't list — synthesize. Don't apologize for things "
-    "you didn't do."
-)
+async def get_pending_briefing(*, drain: bool = True) -> Optional[str]:
+    """What came in for the owner lately — mail, messages, calendar — as bullet
+    lines, or None. It is his own post: ``streaming._came_in_for_owner`` says
+    whose turns may have it.
 
+    His own wakes ``drain`` it: what one read is marked briefed, and the next
+    reads on from there. A turn of the owner's gets the last day's newest ten,
+    whoever read them first: about fifty wakes run for each chat of his, and
+    they had used up every line before he asked.
 
-async def _synthesize_briefing_narrative(bullet_lines: list[str]) -> str:
-    """Pipe raw bullets through the background LLM (GPT) to get a 2-3
-    sentence Edward-voice synthesis. Falls back to the bullet list on
-    any failure so the briefing never silently disappears."""
-    from langchain_core.messages import HumanMessage, SystemMessage
-    from services.llm_utils import build_background_llm
-
-    system = SystemMessage(content=BRIEFING_SYSTEM_PROMPT)
-    human = HumanMessage(content="\n".join(bullet_lines))
-
-    try:
-        # "triage" tier: the briefing synthesis runs inside the user's reply
-        # turn — it must not be starved behind bulk background enrichment.
-        llm = build_background_llm(temperature=0.4, max_tokens=300, priority="triage")
-        result = await llm.ainvoke([system, human])
-        narrative = (getattr(result, "content", "") or "").strip()
-        if narrative:
-            return narrative
-    except Exception:  # noqa: BLE001 — narrative is best-effort
-        pass
-
-    # Fallback: bullets are better than silence.
-    return "\n".join(bullet_lines)
-
-
-async def get_pending_briefing() -> Optional[str]:
-    """Return a narrative briefing of notable events since the user last
-    chatted, or None if nothing's pending.
-
-    The synthesis is cached for ~5 minutes keyed on the event-id set, so
-    rapid re-opens of the chat don't re-spend tokens for the same
-    briefing. A new heartbeat event invalidates the cache by changing
-    the key.
+    Plain bullets, no model call: a Haiku
+    synthesis here ran inside the reply turn, ~3.2 s before the first model
+    call on a third of chat turns and 93% of pings, and the turn's own model
+    reads bullets as well as prose.
     """
-    events = await _fetch_briefing_events()
+    events = await _fetch_briefing_events() if drain else await _fetch_todays_events()
     if not events:
         return None
-
-    event_ids = [e.id for e in events]
-    cache_key = tuple(event_ids)
-    now = datetime.utcnow()
-
-    cached = _briefing_cache.get(cache_key)
-    if cached and (now - cached[0]) < _BRIEFING_CACHE_TTL:
-        # Don't re-mark events on cache hit — they were marked on the
-        # first synthesis.
-        return cached[1]
-
-    bullet_lines = _build_raw_bullet_lines(events)
-    narrative = await _synthesize_briefing_narrative(bullet_lines)
-
-    _briefing_cache[cache_key] = (now, narrative)
-    await _mark_events_briefed(event_ids)
-    return narrative
+    if drain:
+        await _mark_events_briefed([e.id for e in events])
+    return "\n".join(_build_raw_bullet_lines(events))
 
 
 def _time_ago(dt: Optional[datetime]) -> str:
@@ -325,10 +252,9 @@ async def get_heartbeat_status() -> dict:
         "running": _heartbeat_task is not None and not _heartbeat_task.done(),
         "enabled": config.enabled,
         "triage_interval_seconds": config.triage_interval_seconds,
-        # The mind path is the only path since the legacy triage engine
-        # left, so escalations always go to the mind; the column is kept
-        # for the API, and the panel's labels read this.
-        "mind_enabled": True,
+        # The mind path is the only path since ; the column is still
+        # stored and patched, and the panel reads it.
+        "mind_enabled": bool(getattr(config, "mind_enabled", False)),
         "pending_count": pending_count,
         "last_triage_at": format_iso_local(_last_triage_at) if _last_triage_at else None,
         "next_triage_at": next_triage_at,
@@ -377,11 +303,63 @@ def _log_triage_loop_error(e: Exception) -> None:
     print(f"[Heartbeat] Triage loop error: {e}\n{traceback.format_exc()}")
 
 
-async def _run_triage_cycle() -> None:
-    """Run a single triage cycle. Delegates to triage_service.
+PENDING_BATCH = 100
 
-    Uses a lock to prevent concurrent cycles from racing (e.g. immediate
-    triage triggered by @edward overlapping with the scheduled loop).
+
+async def run_heartbeat_cycle(cycle_number: int) -> Optional[dict]:
+    """One heartbeat cycle: the pending events (up to ``PENDING_BATCH``,
+    oldest first), their SMS compliance footers stripped, handed to the mind
+    path (``mind_path.run_mind_cycle``: identity filter, escalations, one
+    wake). Returns the mind path's summary, or None when nothing is pending.
+
+    The mind path is the only path.
+    """
+    import json
+    import logging
+
+    from services.heartbeat import mind_path
+    from services.heartbeat.inbound_text import MENTION_PATTERN, normalize_inbound_message
+
+    async with async_session() as session:
+        config = (await session.execute(
+            select(HeartbeatConfigModel).where(HeartbeatConfigModel.id == "default")
+        )).scalar_one_or_none()
+        if config is None:
+            # First run (or a wiped table): the default row, column defaults.
+            session.add(HeartbeatConfigModel(id="default"))
+            await session.flush()
+
+        pending_events = list((await session.execute(
+            select(HeartbeatEventModel)
+            .where(HeartbeatEventModel.triage_status == "pending")
+            .order_by(HeartbeatEventModel.created_at.asc())
+            .limit(PENDING_BATCH)
+        )).scalars().all())
+        if not pending_events:
+            await session.commit()
+            return None
+
+        print(f"[Heartbeat] Triage cycle #{cycle_number}: {len(pending_events)} pending events")
+        normalized = sum(1 for event in pending_events if normalize_inbound_message(event))
+        if normalized:
+            logging.getLogger(__name__).info(
+                "heartbeat_sms_message_normalization_cycle %s",
+                json.dumps({
+                    "cycle_number": cycle_number,
+                    "normalized_events": normalized,
+                    "reason_codes": ["sms_footer_stripped", "sms_compliance_footer_detected"],
+                }, default=str, sort_keys=True),
+            )
+        return await mind_path.run_mind_cycle(
+            pending_events, session=session, cycle_number=cycle_number, mention_re=MENTION_PATTERN,
+        )
+
+
+async def _run_triage_cycle() -> None:
+    """Run a single heartbeat cycle (``run_heartbeat_cycle``).
+
+    Uses a lock to prevent concurrent cycles from racing (e.g. an immediate
+    cycle triggered by @edward overlapping with the scheduled loop).
     """
     global _last_triage_at, _cycle_count
 
@@ -390,15 +368,13 @@ async def _run_triage_cycle() -> None:
         return
 
     async with _triage_lock:
-        from services.heartbeat.triage_service import run_triage_cycle
-
         _cycle_count += 1
-        await run_triage_cycle(_cycle_count)
+        await run_heartbeat_cycle(_cycle_count)
         _last_triage_at = datetime.utcnow()
 
 
 async def trigger_immediate_triage() -> None:
-    """Trigger an immediate triage cycle (e.g. @edward mention detected).
+    """Trigger an immediate heartbeat cycle (e.g. @edward mention detected).
 
     Waits for any in-flight cycle to finish rather than dropping the trigger,
     so @edward mentions aren't silently lost when a scheduled cycle is mid-run.
@@ -406,9 +382,8 @@ async def trigger_immediate_triage() -> None:
     global _cycle_count, _last_triage_at
     try:
         async with _triage_lock:
-            from services.heartbeat.triage_service import run_triage_cycle
             _cycle_count += 1
-            await run_triage_cycle(_cycle_count)
+            await run_heartbeat_cycle(_cycle_count)
             _last_triage_at = datetime.utcnow()
     except Exception as e:
         print(f"[Heartbeat] Immediate triage error: {e}")
@@ -460,8 +435,6 @@ async def _trigger_runner() -> None:
 
 async def _heartbeat_loop() -> None:
     """Main heartbeat loop — runs forever until cancelled."""
-    global _last_triage_at
-
     while True:
         try:
             config = await _load_config()
@@ -506,7 +479,7 @@ async def start_heartbeat() -> None:
     if config.gmail_enabled:
         await start_gmail_listener(config)
 
-    # Start the triage loop and the listener's trigger runner.
+    # Start the cycle loop and the listener's trigger runner.
     global _trigger_task
     _heartbeat_task = asyncio.create_task(_heartbeat_loop())
     _trigger_task = asyncio.create_task(_trigger_runner())

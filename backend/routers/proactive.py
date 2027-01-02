@@ -147,7 +147,7 @@ async def list_open_loops(
 
 @router.patch("/proactive/open-loops/{loop_id}")
 async def update_open_loop(loop_id: str, body: OpenLoopUpdate):
-    """Resolve or snooze an open loop."""
+    """Resolve or snooze an open loop, or put one back to open."""
     if body.status == "resolved":
         from services.open_loop_service import resolve_open_loop
         loop = await resolve_open_loop(loop_id)
@@ -166,8 +166,15 @@ async def update_open_loop(loop_id: str, body: OpenLoopUpdate):
         if not loop:
             raise HTTPException(404, "Open loop not found")
         return _loop_to_schema(loop)
+    elif body.status == "open":
+        # Undo on Done or Snooze.
+        from services.open_loop_service import reopen_open_loop
+        loop = await reopen_open_loop(loop_id)
+        if not loop:
+            raise HTTPException(404, "Open loop not found")
+        return _loop_to_schema(loop)
     else:
-        raise HTTPException(400, "Status must be 'resolved' or 'snoozed'")
+        raise HTTPException(400, "Status must be 'resolved', 'snoozed' or 'open'")
 
 
 @router.get("/proactive/entities")

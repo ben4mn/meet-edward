@@ -64,29 +64,34 @@ function createErrorWidget(message) {
 }
 
 // ============================================================================
-// RAW CODE EXECUTION (when API returns a "script" field)
+// PICTURE (when Edward drew the whole widget: `picture: {url, note}`)
 // ============================================================================
 
-async function executeWidgetCode(code) {
-  // The code is expected to create a ListWidget and call Script.setWidget / Script.complete.
-  // We wrap it in an AsyncFunction so the code can use `await`.
-  // We inject `widgetFamily` and `config` so the code can adapt to widget size.
+async function buildPictureWidget(data) {
+  const join = data.picture.url.includes("?") ? "&" : "?";
+  const req = new Request(`${url}${data.picture.url}${join}token=${token}`);
+  req.timeoutInterval = 10;
+  let image;
   try {
-    const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    const fn = new AsyncFunction("widgetFamily", "config", "args", code);
-    await fn(widgetFamily, config, args);
-    return true;
+    image = await req.loadImage();
   } catch (e) {
-    // Code failed — show fallback with error
-    const w = createErrorWidget(`Code error: ${e.message}`);
-    Script.setWidget(w);
-    Script.complete();
-    return false;
+    return null; // the sections below say the same in words
   }
+  const w = new ListWidget();
+  w.backgroundImage = image;
+  w.refreshAfterDate = nextRefresh();
+  w.url = `${url}/today`;
+  return w;
+}
+
+function nextRefresh() {
+  const at = new Date();
+  at.setMinutes(at.getMinutes() + 15);
+  return at;
 }
 
 // ============================================================================
-// STRUCTURED DATA RENDERER (when API returns sections without a script)
+// STRUCTURED DATA RENDERER (the sections Edward wrote)
 // ============================================================================
 
 const DEFAULT_THEME = {
@@ -372,11 +377,8 @@ function buildStructuredWidget(data) {
 
   w.addSpacer();
 
-  const refreshDate = new Date();
-  refreshDate.setMinutes(refreshDate.getMinutes() + 15);
-  w.refreshAfterDate = refreshDate;
-  // Tap → the hub's pet board (Biscuit's doses are the first thing on the widget).
-  w.url = `${url}/hub/pets`;
+  w.refreshAfterDate = nextRefresh();
+  w.url = `${url}/today`;
 
   return w;
 }
@@ -397,12 +399,8 @@ if (!data) {
     w.presentMedium();
   }
   Script.complete();
-} else if (data.script) {
-  // Raw code mode — execute Edward's custom JS
-  await executeWidgetCode(data.script);
 } else {
-  // Structured data mode — render from sections
-  const widget = buildStructuredWidget(data);
+  const widget = (data.picture && (await buildPictureWidget(data))) || buildStructuredWidget(data);
   Script.setWidget(widget);
   if (!config.runsInWidget) {
     if (widgetFamily === "small") {

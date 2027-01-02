@@ -4,6 +4,8 @@
 // session is gone, so the tab goes to /login instead of polling a dead
 // cookie once a second for a day (85,000 401s on 2026-09-20/21).
 
+import type { Story } from "@/lib/flow";
+
 import { redirectToLogin } from "@/lib/authSession";
 
 import type {
@@ -15,7 +17,8 @@ import type {
   RecentsResponse,
   SignalsResponse,
   VitalsResponse,
-  WorkersResponse,
+  ListeningEvent,
+  WorkingResponse,
 } from "./types";
 
 async function get<T>(path: string): Promise<T> {
@@ -27,7 +30,10 @@ async function get<T>(path: string): Promise<T> {
 
 export const fetchCalendar = () => get<CalendarResponse>("/api/display/calendar");
 export const fetchVitals = () => get<VitalsResponse>("/api/display/vitals");
-export const fetchWorkers = () => get<WorkersResponse>("/api/display/workers");
+export const fetchWorking = () => get<WorkingResponse>("/api/display/working");
+/** What is going on, by story (lib/flow.ts Story). */
+export const fetchStories = () => get<{ stories: Story[] }>("/api/display/stories");
+export const fetchListening = () => get<{ events: ListeningEvent[] }>("/api/display/listening");
 export const fetchRecents = () => get<RecentsResponse>("/api/display/recents");
 export const fetchMemoryTicker = () =>
   get<MemoryTickerResponse>("/api/display/memory_ticker");

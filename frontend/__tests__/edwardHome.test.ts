@@ -1,9 +1,7 @@
-// R/G red for the Edward tab's landing ("what he knows, watches and does").
+// For the Edward tab's lines.
 //
-// Everything the landing says is decided here, from real signals only:
+// Everything they say is decided here, from real signals only:
 //  - the first two sentences of his own "Edward: state" page (his voice);
-//  - the three answers: Knows (memories), Watches (intentions + what waits
-//    on Ellis), Does (his last wake, and where to read his thinking);
 //  - one honest live line and a health tone per room, used by the rooms
 //    list and the desktop rail alike. Mind is about his wakes and open
 //    intentions — never "model · temp 0.7".
@@ -15,9 +13,6 @@ import {
   STATE_DOC_TITLE,
   pickStateDocument,
   stateExcerpt,
-  knowsLine,
-  watchesLine,
-  doesAnswer,
   roomLines,
   type RoomLineInput,
 } from "../components/settings/edwardHomeModel.ts";
@@ -39,7 +34,7 @@ function mind(p: Partial<MindNow> = {}): MindNow {
     next_wake_at: null,
     approvals_waiting: 0,
     unread_thoughts: 0,
-    quota: { used_percent: 40, exhausted: false, resets_at: null },
+    quota: { exhausted: false, resets_at: null },
     hands: { connected: true, down_for_s: null },
     ...p,
   };
@@ -72,6 +67,13 @@ describe("stateExcerpt", () => {
     const doc = "# Edward: state\n\nI keep **Ellis's** days [light](https://x.y). Second one here! Third.";
     assert.equal(stateExcerpt(doc), "I keep Ellis's days light. Second one here!");
   });
+  it("never leads with the page's own header line (F6, Ellis's phone 2026-12-19)", () => {
+    const doc =
+      "# Edward: state\n\n_Rewritten Sat Dec 19, after the 3 AM wake. A page, not a log._\n\nBiscuit's evening dose is the one thing I'm watching. Ellis is home tonight.";
+    assert.equal(stateExcerpt(doc), "Biscuit's evening dose is the one thing I'm watching. Ellis is home tonight.");
+    assert.equal(stateExcerpt("Updated Dec 19, 3:04 am.\n\nI'm watching the cabin booking."), "I'm watching the cabin booking.");
+    assert.equal(stateExcerpt("Rewritten after the 3 AM wake.\nA page, not a log.\n\nQuiet day."), "Quiet day.");
+  });
   it("does not split on a title like Mr. or Dr.", () => {
     assert.equal(
       stateExcerpt("Mr. Whiskers needs his pill at 8. Dr. Novak said so. Then more."),
@@ -93,85 +95,12 @@ describe("stateExcerpt", () => {
   });
 });
 
-describe("knowsLine", () => {
-  it("counts memories and today's new ones", () => {
-    assert.equal(knowsLine({ total: 4812, created_last_24h: 23 }), "4,812 memories · 23 today");
-  });
-  it("says so when nothing is new, and handles one", () => {
-    assert.equal(knowsLine({ total: 1, created_last_24h: 0 }), "1 memory · nothing new today");
-    assert.equal(knowsLine({ total: 12 }), "12 memories");
-  });
-  it("has an honest line without stats", () => {
-    assert.equal(knowsLine(null), "Search what he knows");
-  });
-  it("counts live memories — the number the Memories panel shows — not retired ones", () => {
-    assert.equal(knowsLine({ total: 4843, live: 4432, created_last_24h: 37 }), "4,432 memories · 37 today");
-  });
-});
-
-describe("watchesLine", () => {
-  it("counts open intentions and what waits on Ellis", () => {
-    assert.equal(watchesLine(3, 1), "3 intentions · 1 waiting on you");
-    assert.equal(watchesLine(1, 0), "1 intention · nothing waiting on you");
-    assert.equal(watchesLine(0, 2), "No open intentions · 2 waiting on you");
-  });
-  it("leaves out an unknown intention count", () => {
-    assert.equal(watchesLine(null, 0), "Nothing waiting on you");
-  });
-  it("never says nothing is waiting when it can't check (the mini is unreachable)", () => {
-    assert.equal(watchesLine(null, null), "Can't check what's waiting right now");
-    assert.equal(watchesLine(3, null), "3 intentions · can't check what's waiting");
-  });
-});
-
-describe("doesAnswer", () => {
-  it("says what the last wake did, with the thinking to read when it acted", () => {
-    const a = doesAnswer(
-      mind({ recent: [row({ outcome: "acted", line: "Replied to Parker about the flight.", thought_id: "t-parker" })] }),
-      { now: NOW },
-    );
-    assert.equal(a.title, "Woke 12m ago · acted");
-    assert.equal(a.detail, "Replied to Parker about the flight.");
-    assert.equal(a.thoughtHref, "/chat?c=t-parker");
-  });
-  it("points at the last wake that acted when the latest one left things alone", () => {
-    const a = doesAnswer(
-      mind({
-        recent: [
-          row({ at: "2026-09-26T17:40:00Z", outcome: "left_alone" }),
-          row({ at: "2026-09-26T16:58:00Z", outcome: "acted", line: "Left a note on the vet.", thought_id: "t-vet" }),
-        ],
-      }),
-      { now: NOW },
-    );
-    assert.equal(a.title, "Woke 20m ago · nothing needed doing");
-    assert.equal(a.detail, "Last acted 1h ago — Left a note on the vet.");
-    assert.equal(a.thoughtHref, "/chat?c=t-vet");
-  });
-  it("tells the truth about a wake running now", () => {
-    const a = doesAnswer(mind({ waking: { reason: "morning", started_at: null, conversation_id: "edward-mind" } }), { now: NOW });
-    assert.equal(a.title, "Awake now · morning wake");
-    assert.equal(a.live, true);
-  });
-  it("names a failed or skipped wake plainly", () => {
-    assert.equal(doesAnswer(mind({ recent: [row({ outcome: "failed" })] }), { now: NOW }).title, "Woke 12m ago · didn't finish");
-    assert.equal(doesAnswer(mind({ recent: [row({ outcome: "skipped" })] }), { now: NOW }).title, "Skipped a wake 12m ago · out of fuel");
-  });
-  it("has nothing to claim with no wakes or no answer", () => {
-    assert.equal(doesAnswer(mind(), { now: NOW }).title, "No wakes yet");
-    const unknown = doesAnswer(null, { now: NOW });
-    assert.equal(unknown.title, "What he does on his own");
-    assert.equal(unknown.thoughtHref, null);
-  });
-});
-
 describe("roomLines", () => {
   const base: RoomLineInput = {
     mindNow: mind({ recent: [row({ at: "2026-09-26T17:10:00Z", outcome: "acted", line: "x" })] }),
     intentions: 4,
     memory: { total: 4843, created_last_24h: 37 },
     heartbeat: { running: true, enabled: true },
-    workersRunning: 0,
     wishesOpen: 2,
     house: { overall: "healthy", problems: [], repairs: [] },
   };
@@ -210,23 +139,20 @@ describe("roomLines", () => {
     assert.equal(roomLines({ ...base, heartbeat: { running: false, enabled: true } }, { now: NOW }).attention.text, "Not watching messages — paused");
     assert.equal(roomLines({ ...base, heartbeat: { running: false, enabled: false } }, { now: NOW }).attention.text, "Not watching messages — switched off");
   });
-  it("says what Work is running, and when he is out of fuel", () => {
-    assert.deepEqual(roomLines(base, { now: NOW }).work, { tone: "ok", text: "Nothing running · 2 open wishes" });
-    assert.deepEqual(roomLines({ ...base, workersRunning: 1, wishesOpen: 1 }, { now: NOW }).work, {
-      tone: "info",
-      text: "1 worker running · 1 open wish",
-    });
+  it("counts the changes to himself next up, and says when he is out of fuel", () => {
+    assert.deepEqual(roomLines(base, { now: NOW }).work, { tone: "ok", text: "2 changes to myself next up" });
+    assert.deepEqual(roomLines({ ...base, wishesOpen: 0 }, { now: NOW }).work, { tone: "ok", text: "Nothing to change about myself" });
     const out = roomLines(
-      { ...base, mindNow: mind({ quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-29T20:00:00Z" } }) },
+      { ...base, mindNow: mind({ quota: { exhausted: true, resets_at: "2026-09-29T20:00:00Z" } }) },
       { now: NOW, tz: "America/Chicago" },
     );
     assert.equal(out.work.tone, "warn");
     assert.match(out.work.text, /^Out of fuel · back Tue 3:00 pm/);
     const day = roomLines(
-      { ...base, mindNow: mind({ quota: { used_percent: 104, exhausted: true, resets_at: null, period: "day" } }) },
+      { ...base, mindNow: mind({ quota: { exhausted: true, resets_at: null } }) },
       { now: NOW, tz: "America/Chicago" },
     );
-    assert.equal(day.work.text, "Out of fuel for today");
+    assert.equal(day.work.text, "Out of fuel");
   });
   it("reads House from the health check without crying wolf over a self-repair", () => {
     assert.deepEqual(roomLines(base, { now: NOW }).house, { tone: "ok", text: "Everything healthy" });
@@ -240,7 +166,7 @@ describe("roomLines", () => {
   });
   it("is neutral and honest when a source can't be read", () => {
     const l = roomLines(
-      { mindNow: null, intentions: null, memory: null, heartbeat: null, workersRunning: null, wishesOpen: null, house: null },
+      { mindNow: null, intentions: null, memory: null, heartbeat: null, wishesOpen: null, house: null },
       { now: NOW },
     );
     for (const k of ["mind", "memory", "attention", "work", "house"] as const) {
@@ -248,5 +174,19 @@ describe("roomLines", () => {
       assert.ok(l[k].text.length > 0, k);
     }
     assert.equal(l.memory.text, "Can't count memories right now");
+  });
+});
+
+// "Watches · N waiting on you" and the Attention room read what truly
+// waits on Ellis — approvals and Today's needs (a held send is both: once).
+import { waitingOnOwner } from "../components/settings/edwardHomeModel.ts";
+import { EMPTY_MIND_NOW } from "../lib/mindNowApi.ts";
+
+describe("waitingOnOwner", () => {
+  it("is approvals or Today's needs, never unread thoughts", () => {
+    assert.equal(waitingOnOwner(null), null);
+    assert.equal(waitingOnOwner({ ...EMPTY_MIND_NOW, unread_thoughts: 68 }), 0);
+    assert.equal(waitingOnOwner({ ...EMPTY_MIND_NOW, approvals_waiting: 1, needs_waiting: 4 }), 4);
+    assert.equal(waitingOnOwner({ ...EMPTY_MIND_NOW, approvals_waiting: 2, needs_waiting: null }), 2);
   });
 });

@@ -1,20 +1,4 @@
-"""``messages(recent | thread | participants)`` read the way Edward uses them
-(2026-10-11, the integrations audit's contacts track).
-
-- ``recent`` printed a ``[label]`` header whenever the chat changed in time
-  order, so a busy hour repeated chats and never said how to reply: now one
-  block per chat, newest chat first, its lines in order, and every header
-  carries ``chat_id=<chat_identifier>`` (what ``send_message(chat_id=)`` and
-  ``thread`` take).
-- ``recent(contact="Rowan")`` matched the literal text against chat ids and
-  handles, so a name found nothing: a name now resolves through Ellis's
-  contacts to her phones and emails (her 1:1, her Apple-ID chat, her lines in
-  groups); a group's name still matches; a handle passes straight through.
-- ``thread`` and ``participants`` queried ``chat_identifier = ?`` exactly, so
-  the guid spellings Edward is shown (``any;+;chat…``, ``iMessage;-;+1…``)
-  found nothing: the id is made canonical first, through chat.db, else by
-  stripping the service prefix.
-"""
+"""``messages(recent | thread | participants)`` read the way Edward uses them."""
 
 from __future__ import annotations
 

@@ -1,8 +1,8 @@
 // Pure logic for the Mind panel (Settings → Mind → Thoughts) — the owner's
 // window on what Edward thought, intended and did (mind rebuild Phase 11).
 // The panel only draws what this module decides: the day grouping, which
-// quiet wakes fold, the one-line meta per wake and per intention, and the
-// verdicts the owner can give. Pinned in __tests__/mindLog.test.ts.
+// quiet wakes fold, and the one-line meta per wake and per intention.
+// Pinned in __tests__/mindLog.test.ts.
 
 import { formatDayHeader, formatRelative, type TimeOpts } from "./time";
 
@@ -11,11 +11,6 @@ export interface MindPush {
   title: string;
   opened: boolean;
   held?: string | null;
-}
-
-export interface MindVerdict {
-  verdict: string | null;
-  note: string | null;
 }
 
 export interface MindWake {
@@ -29,7 +24,6 @@ export interface MindWake {
   delivered: boolean;
   turn_id: string | null;
   pushes: MindPush[];
-  verdict: MindVerdict | null;
   /** The thought conversation a wake that acted left (2026-09-25). */
   thought_id?: string | null;
 }
@@ -45,17 +39,6 @@ export interface MindIntention {
 }
 
 export type Opts = { now?: Date; timeZone?: string };
-
-export const VERDICT_OPTIONS: { value: "right_call" | "wrong_call"; label: string }[] = [
-  { value: "right_call", label: "Right call" },
-  { value: "wrong_call", label: "Wrong call" },
-];
-
-/** Only a wake that decided something can be judged: a failed or skipped
- *  wake decided nothing. */
-export function canJudge(w: Pick<MindWake, "outcome">): boolean {
-  return w.outcome === "acted" || w.outcome === "left_alone";
-}
 
 const OUTCOME_LABEL: Record<string, string> = {
   acted: "Acted",
@@ -133,16 +116,15 @@ export function wakeSourceLabel(source: string): string {
     morning: "morning wake", evening: "evening wake", reflect: "Sunday reflection", self: "a wake he asked for",
     messages: "messages wake", mention: "mention wake", manual: "manual wake", surfaces: "surfaces wake",
     reflect_lite: "nightly reflection", prep: "meeting prep", research: "research", free: "free time",
-    // The proactivity rebuild (2026-10-11): the 03:00 nightly and the wake
-    // that says something he noticed. The older reasons stay for history.
+    // The proactivity rebuild: the 03:00 nightly and the wake that says
+    // something he noticed. The older reasons stay for history.
     nightly: "nightly reflection", speak: "something he noticed",
     ...NOT_A_WAKE,
   };
   return known[source] ?? `${source.replace(/_/g, " ")} wake`;
 }
 
-/** "evening wake · 1h ago · pushed, opened". The verdict is not repeated
- *  here: the panel shows it as the selected option under this line. */
+/** "evening wake · 1h ago · pushed, opened". */
 export function describeWake(w: MindWake, o: Opts = {}): string {
   const parts = [wakeSourceLabel(w.source)];
   if (w.at) parts.push(formatRelative(w.at, timeOpts(o)));
@@ -209,9 +191,11 @@ export function wakeTitle(w: Pick<MindWake, "outcome" | "note">): string {
   const note = (w.note ?? "").trim();
   if (w.outcome === "failed") return "I couldn't finish this wake.";
   if (w.outcome === "skipped") {
-    // "spend cap": the Claude day's cap (services/llm_spend.QUOTA_SKIP_NOTE).
+    // services/llm_spend.QUOTA_SKIP_NOTE: "the Claude credit is out" since
+    // 2026-12-21 (no spend cap); "spend cap" stays for older rows.
+    if (/credit is out/i.test(note)) return "I skipped this wake — the Claude credit is out.";
     if (/spend cap/i.test(note)) return "I skipped this wake — today's budget was spent.";
-    return /quota|limit/i.test(note) ? "I skipped this wake — the week's quota was spent." : "I skipped this wake.";
+    return "I skipped this wake.";
   }
   if (note) return note;
   return w.outcome === "left_alone" ? "Nothing needed me." : "I acted.";

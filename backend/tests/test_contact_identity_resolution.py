@@ -20,7 +20,7 @@ def _disable_contacts_lookup(monkeypatch):
 async def test_phone_only_inbound_uses_historical_name_for_push_subject(clean_db):
     from services.contact_identity_service import resolve_contact_identity
     from services.database import HeartbeatEventModel, async_session
-    from services.contact_identity_service import group_events_by_sender as _group_events_by_sender
+    from services.contact_identity_service import sender_label
 
     async with async_session() as session:
         session.add(HeartbeatEventModel(
@@ -57,7 +57,7 @@ async def test_phone_only_inbound_uses_historical_name_for_push_subject(clean_db
         summary="Can you call me?",
         is_from_user=False,
     )
-    assert list(_group_events_by_sender([event]).keys()) == ["Avery Chen"]
+    assert sender_label(event) == "Avery Chen"
 
 
 @pytest.mark.asyncio
@@ -97,10 +97,9 @@ async def test_multiple_aliases_merge_to_one_stable_person_key(clean_db):
     assert {alias.alias_type for alias in aliases} == {"phone", "email"}
 
 
-
 @pytest.mark.asyncio
 async def test_the_identity_log_masks_numbers_addresses_and_names(clean_db, caplog, monkeypatch):
-    """2026-10-11 (the integrations audit): ``contact_identity_resolved``
+    """``contact_identity_resolved``
     logged every sender's full phone number and the name-derived person key
     at INFO (405 lines in one day's log). The person key keeps its hash, a
     phone its last four digits, an address its first letter and domain."""
@@ -131,3 +130,95 @@ async def test_the_identity_log_masks_numbers_addresses_and_names(clean_db, capl
     assert f"person_key=person:{digest} " in resolved[0] and "alias_key=phone:•••0123 " in resolved[0]
     assert re.search(r"person_key=alias:[0-9a-f]{16} ", resolved[1])
     assert "alias_key=email:j•••@example.com " in resolved[1]
+
+
+# ------------------------------------------- an unknown email sender --
+#
+# both mail listeners passed the subject as ``chat_name``, so an
+
+BANK = "alerts@notify.bank.example"
+FIRST_SUBJECT = "You sent money with Zelle"
+LATER_SUBJECT = "Overdraft protection transfer"
+
+
+async def _stored_labels(source: str) -> tuple[list, list, list]:
+    """(rows' labels, their raw_data labels, the aliases' labels and name keys)."""
+    from services.database import ContactIdentityAliasModel, HeartbeatEventModel, async_session
+
+    async with async_session() as session:
+        rows = list((await session.execute(
+            select(HeartbeatEventModel).where(HeartbeatEventModel.source == source)
+        )).scalars().all())
+        aliases = list((await session.execute(select(ContactIdentityAliasModel))).scalars().all())
+    return ([r.display_label for r in rows],
+            [json.loads(r.raw_data)["display_label"] for r in rows],
+            [(a.alias_key, a.display_label, a.display_name_key, a.provenance) for a in aliases])
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_icloud_sender_is_never_named_after_a_subject(clean_db, tmp_path, monkeypatch):
+    from services import watch_service
+    from services.heartbeat import listener_email as L
+    from tests.fixtures.fake_mail import FakeMailStore, hours_ago
+
+    store = FakeMailStore(tmp_path).point(monkeypatch)
+    monkeypatch.setattr(watch_service, "kick", lambda _ids: None)
+    for name, value in (("_last_rowid", 0), ("_inbox_rowids", []), ("_fetch_limit", 20),
+                        ("_last_ok_at", None), ("_last_error", None), ("_last_stats", {})):
+        monkeypatch.setattr(L, name, value)
+
+    for subject in (FIRST_SUBJECT, LATER_SUBJECT):
+        store.add(BANK, None, subject, received=hours_ago(0.5))
+        await L._poll_once()
+
+    label = "Email contact (a...@notify.bank.example)"
+    labels, raw_labels, aliases = await _stored_labels("email")
+    assert labels == [label, label]
+    assert raw_labels == [label, label]
+    assert aliases == [(f"email:{BANK}", label, "email contact a notify bank example", "raw_fallback")]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_gmail_sender_is_never_named_after_a_subject(clean_db, monkeypatch):
+    from services import gmail_service, watch_service
+    from services.heartbeat import listener_gmail as G
+    from tests.fixtures.fake_mail import hours_ago
+
+    subjects = {"m1": FIRST_SUBJECT, "m2": LATER_SUBJECT}
+    inbox: list = []
+
+    async def accounts():
+        return [{"id": "default", "address": "owner@gmail.example", "label": None, "primary": True}]
+
+    async def history(_since, account=None):
+        return [{"message_id": inbox[-1]}]
+
+    async def metadata(mid, account=None):
+        return {"sender": BANK, "subject": subjects[mid], "snippet": "", "labels": ["INBOX"],
+                "internal_date": int(hours_ago(0.5).timestamp() * 1000)}
+
+    async def current(account=None):
+        return "200"
+
+    async def nothing(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(gmail_service, "account_list", accounts)
+    monkeypatch.setattr(gmail_service, "get_history", history)
+    monkeypatch.setattr(gmail_service, "get_message_metadata", metadata)
+    monkeypatch.setattr(gmail_service, "get_current_history_id", current)
+    monkeypatch.setattr(gmail_service, "update_last_history_id", nothing)
+    monkeypatch.setattr(gmail_service, "record_sync", nothing)
+    monkeypatch.setattr(watch_service, "kick", lambda _ids: None)
+    monkeypatch.setattr(G, "_states", {})
+    G._state("default", "owner@gmail.example")["history_id"] = "100"
+
+    for mid in subjects:
+        inbox.append(mid)
+        await G._poll_once()
+
+    label = "Gmail contact (a...@notify.bank.example)"
+    labels, raw_labels, aliases = await _stored_labels("gmail")
+    assert labels == [label, label]
+    assert raw_labels == [label, label]
+    assert aliases == [(f"email:{BANK}", label, "gmail contact a notify bank example", "raw_fallback")]

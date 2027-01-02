@@ -1,16 +1,15 @@
 "use client";
 
-// A line Edward says with `aloud` plays once through the host Mac's speakers
-// (2026-09-28). The backend already keeps quiet hours (a line said between
-// 22:00 and 07:00 is never aloud); this side plays each line id once per tab
-// session, only while the tab is visible, only while it is under a minute old,
-// and never when the owner turned "speak aloud" off. Failures are silent — the
-// line is still on the screen. `speaking` is true only while the audio
-// really plays, so "Speaking" under him is never a guess; `played` holds the
-// line ids whose audio really started (this tab's session), so "Said aloud"
-// beside him is never a guess either — a line asked for aloud that the owner's
-// switch, a hidden tab, a failed synthesis or Chrome's autoplay rule kept
-// silent reads "Said".
+// A line Edward says with `aloud` plays once through the host Mac's speakers.
+// The backend already keeps quiet hours (a line said between 22:00 and 07:00 is
+// never aloud); this side plays each line id once per tab session, only while
+// the tab is visible, only while it is under a minute old, and never when the
+// owner turned "speak aloud" off. Failures are silent — the line is still on the
+// screen. `speaking` is true only while the audio really plays, so "Speaking"
+// under him is never a guess; `played` holds the line ids whose audio really
+// started (this tab's session), so "Said aloud" beside him is never a guess
+// either — a line asked for aloud that the owner's switch, a hidden tab, a
+// failed synthesis or Chrome's autoplay rule kept silent reads "Said".
 
 import { useEffect, useRef, useState } from "react";
 

@@ -6,8 +6,8 @@ plan and emits the existing events (``plan_created``, ``plan_updated``,
 the plan lives where it always did (``graph.tools._active_plans``, saved as
 ``checkpoint.plan_steps``).
 
-It is not a gate: there are no plan nudges, and a plan does not raise the
-round limit (the per-turn dollar cap is the real bound).
+It is not a gate: there are no plan nudges, and no round or dollar limit
+for a plan to raise.
 
 Statuses: ``pending`` | ``doing`` | ``done`` | ``dropped`` (a dropped step
 leaves the visible checklist). The stored steps keep the frontend's names

@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +108,7 @@ class MCPSessionHolder:
         # the SSE stream and Edward's chat surfaces a generic error.
         # 30s is short enough to keep the user-visible response within
         # the proxy window, long enough that legit calls don't trip.
-        # ``MCP_CALL_TIMEOUT_SECONDS`` overrides it (2026-09-24).
+        # ``MCP_CALL_TIMEOUT_SECONDS`` overrides it.
         self._call_timeout_seconds: float = mcp_call_timeout_seconds()
 
     @property
@@ -182,7 +182,7 @@ class MCPSessionHolder:
 
     async def _serve_one(self, session, name: str, args: Dict[str, Any], fut: asyncio.Future,
                          bound: float) -> None:
-        """Run one queued call on the open session, bounded (2026-09-24).
+        """Run one queued call on the open session, bounded.
 
         Until then the worker awaited ``session.call_tool`` with no limit:
         the caller gave up after 30 s, but the worker stayed on the wedged

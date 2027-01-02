@@ -2,7 +2,7 @@
 // Pure; pinned in __tests__/activityModel.test.ts.
 //
 //  * His own recurring maintenance (the wake ticks, the surfaces pulse, the
-//    surplus tick, dreaming) folds into one "His rhythm" row: it fires every
+//    surplus tick) folds into one "My rhythm" row: it fires every
 //    few minutes and would otherwise bury everything else.
 //  * Wakes that acted are listed in his own words, linking to the thinking
 //    behind them (the thought entry) when there is one.
@@ -13,8 +13,8 @@ import { formatRelative } from "../../lib/time";
 import { reasonPhrase } from "../../lib/edwardMood";
 import { resultText } from "../../lib/eventGroups";
 
-export type ActivityKind = "rhythm" | "wake" | "event" | "worker" | "wish";
-export type ActivityFilter = "all" | "wake" | "event" | "worker" | "wish";
+export type ActivityKind = "rhythm" | "wake" | "event" | "wish";
+export type ActivityFilter = "all" | "wake" | "event" | "wish";
 export type ActivityTone = "neutral" | "ok" | "warn" | "bad" | "info" | "edward";
 
 export interface Routine {
@@ -53,34 +53,12 @@ export interface EventLike {
   last_result: string | null;
 }
 
-export interface TaskLike {
-  id: string;
-  task_description: string;
-  status: string;
-  result_summary: string | null;
-  error: string | null;
-  task_type: string;
-  model: string | null;
-  started_at: string | null;
-  completed_at: string | null;
-  worker_conversation_id: string | null;
-}
-
 export interface WishLike {
   id: string;
   title: string;
   why: string;
   status: string;
   updated_at: string;
-}
-
-export interface DreamingLike {
-  last_run: string | null;
-  next_run: string | null;
-  enabled: boolean;
-  running: boolean;
-  total_connections: number;
-  total_flags: number;
 }
 
 export interface WakeLike {
@@ -94,9 +72,7 @@ export interface WakeLike {
 
 export interface ActivityInput {
   events: EventLike[];
-  tasks: TaskLike[];
   wishes: WishLike[];
-  dreaming: DreamingLike | null;
   wakes: WakeLike[];
 }
 
@@ -146,7 +122,7 @@ interface RoutineWithTimes extends Routine {
   next: number;
 }
 
-function rhythmRow(events: EventLike[], dreaming: DreamingLike | null, now: Date): ActivityRow | null {
+function rhythmRow(events: EventLike[], now: Date): ActivityRow | null {
   const routines: RoutineWithTimes[] = events.map((e) => {
     const next = ts(e.next_fire_at);
     const parts: string[] = [];
@@ -161,21 +137,6 @@ function rhythmRow(events: EventLike[], dreaming: DreamingLike | null, now: Date
       next,
     };
   });
-  if (dreaming && (dreaming.last_run || dreaming.enabled)) {
-    const parts: string[] = [];
-    if (dreaming.running) parts.push("running now");
-    else if (dreaming.last_run) parts.push(`ran ${formatRelative(dreaming.last_run, { now })}`);
-    if (!dreaming.enabled) parts.push("off");
-    parts.push(`${count(dreaming.total_connections)} connections`);
-    routines.push({
-      id: "dream",
-      title: "Dreaming",
-      detail: parts.join(" · "),
-      href: "/settings/dreaming",
-      last: ts(dreaming.last_run),
-      next: dreaming.enabled ? ts(dreaming.next_run) : NaN,
-    });
-  }
   if (routines.length === 0) return null;
 
   const upcoming = routines
@@ -191,7 +152,7 @@ function rhythmRow(events: EventLike[], dreaming: DreamingLike | null, now: Date
     id: "rhythm",
     kind: "rhythm",
     at,
-    title: "His rhythm",
+    title: "My rhythm",
     detail: `${head}${next}`,
     tone: "neutral",
     status: "routine",
@@ -228,25 +189,6 @@ function eventRow(e: EventLike): ActivityRow | null {
   };
 }
 
-function workerRow(t: TaskLike): ActivityRow | null {
-  const at = t.completed_at || t.started_at;
-  if (!at) return null;
-  const tone: ActivityTone =
-    t.status === "completed" ? "ok" : t.status === "failed" ? "bad" : t.status === "running" ? "info" : "neutral";
-  return {
-    id: `w:${t.id}`,
-    kind: "worker",
-    at,
-    title: t.task_description,
-    detail: t.result_summary || t.error || (t.status === "running" ? "Working on it" : "Worker"),
-    tone,
-    status: t.status,
-    href: t.worker_conversation_id
-      ? `/chat?c=${encodeURIComponent(t.worker_conversation_id)}`
-      : `/settings/orchestrator?id=${encodeURIComponent(t.id)}`,
-  };
-}
-
 const WISH_TONE: Record<string, ActivityTone> = {
   open: "neutral",
   planned: "info",
@@ -263,7 +205,7 @@ function wishRow(w: WishLike): ActivityRow {
     title: w.title,
     detail: w.why,
     tone: WISH_TONE[w.status] ?? "neutral",
-    status: w.status === "open" ? "wished for" : w.status,
+    status: w.status === "open" || w.status === "planned" ? "next up" : w.status === "declined" ? "dropped" : w.status,
     href: `/settings/wishlist?id=${encodeURIComponent(w.id)}`,
   };
 }
@@ -291,11 +233,10 @@ export function buildActivity(input: ActivityInput, opts: { now?: Date } = {}): 
   const rows = [
     ...input.wakes.map(wakeRow),
     ...others.map(eventRow),
-    ...input.tasks.map(workerRow),
     ...input.wishes.slice(0, 15).map(wishRow),
   ].filter((r): r is ActivityRow => r !== null && !Number.isNaN(ts(r.at)));
   rows.sort((a, b) => ts(b.at) - ts(a.at));
-  const rhythm = rhythmRow(rhythmEvents, input.dreaming, now);
+  const rhythm = rhythmRow(rhythmEvents, now);
   return rhythm ? [rhythm, ...rows] : rows;
 }
 

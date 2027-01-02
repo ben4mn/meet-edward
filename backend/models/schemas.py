@@ -1,5 +1,7 @@
+"""Request and response shapes: chat, settings, conversations, skills, scheduled events."""
+
 from pydantic import BaseModel, Field
-from typing import Optional, List
+from typing import Optional
 from enum import Enum
 
 from services.claude_routing import DEFAULT_ROUTES
@@ -57,11 +59,11 @@ class Settings(BaseModel):
     )
     provider: str = Field(
         default="anthropic",
-        description="LLM provider: anthropic (default) or openai (the Codex fallback)"
+        description="Always anthropic"
     )
     model: str = Field(
         default=DEFAULT_CHAT_MODEL,
-        description="The model to use"
+        description="Chat's model, when it is a current Claude id"
     )
     temperature: float = Field(
         default=0.7,
@@ -87,6 +89,11 @@ class Settings(BaseModel):
                     "truth for what Edward considers 'local' and how every "
                     "frontend surface renders timestamps."
     )
+    home_city: str = Field(
+        default="",
+        description="Where the owner lives, as they write it (\"Springfield, Illinois\"): "
+                    "every turn reads it and web searches are asked from there."
+    )
 
 class SettingsUpdate(BaseModel):
     name: Optional[str] = None
@@ -97,6 +104,7 @@ class SettingsUpdate(BaseModel):
     system_prompt: Optional[str] = None
     debug_streaming: Optional[bool] = None
     timezone: Optional[str] = None
+    home_city: Optional[str] = Field(default=None, max_length=80)
 
 
 # Conversation schemas
@@ -106,15 +114,6 @@ class Conversation(BaseModel):
     created_at: str
     updated_at: str
     message_count: int
-
-
-class ConversationMessage(BaseModel):
-    role: str
-    content: str
-
-
-class ConversationWithMessages(Conversation):
-    messages: List[ConversationMessage]
 
 
 # Skills schemas
@@ -138,11 +137,6 @@ class Skill(BaseModel):
     status: SkillStatus
     status_message: Optional[str] = None
     metadata: Optional[SkillMetadata] = None
-
-
-class SkillsResponse(BaseModel):
-    skills: List[Skill]
-    last_reload: Optional[str] = None
 
 
 class SkillUpdateRequest(BaseModel):

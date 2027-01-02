@@ -1,20 +1,4 @@
-"""A temporary preference lapses (memory audit, preferences, 2026-09-27).
-
-About 20% of the 332 live preferences were one-offs — "Ellis's food
-preference in this conversation was a chicken sandwich", "September 26–27:
-low-interruption weekend", Rowan asking for strawberry ice cream "that
-night" — and they took 38% of preference retrievals. 67 of the 68 had no
-``valid_until``: the default horizon covered instructions only, and the
-decay curve gave a used, belief-tier row a half-life of 500–900 days.
-
-When a new row is stored, a ``temporary`` preference without a horizon
-gets ``now + TEMPORARY_PREFERENCE_DEFAULT_DAYS`` (30) — whoever said it:
-a one-off is a one-off even in Ellis's own words; Ellis stating the taste as
-lasting, in his own turn, takes the horizon off. Sensitive content (pets, health, family, money —
-``memory_decay_service.is_sensitive``) gets none, so it keeps the decay
-pass's hold for Ellis. A taste that lasts is ``timeless`` or ``evolving`` and
-never gets one; neither does a preference that names its own window.
-"""
+"""A temporary preference lapses."""
 
 from __future__ import annotations
 
@@ -137,7 +121,7 @@ class _Turn:
         from services import turn_ledger
 
         rec = turn_ledger.TurnRecord.start(conversation_id=self.conversation_id, source=self.source,
-                                           model=None, provider=None)
+                                           model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 
@@ -202,7 +186,7 @@ def _capture_store(monkeypatch):
 
 
 async def test_the_remember_tool_says_when_a_temporary_preference_lapses(monkeypatch):
-    """His own thought is temporary by default (Phase 9), so a preference he
+    """His own thought is temporary by default, so a preference he
     remembers as a thought is a one-off unless he names its window."""
     from services.graph.tools import remember
 
@@ -316,7 +300,7 @@ async def test_owner_restating_a_lasting_taste_takes_the_one_offs_horizon_off(cl
 @pytest.mark.integration
 @pytest.mark.parametrize("score,action", [(0.95, None), (0.85, "MERGE")])
 async def test_a_restatement_from_anyone_else_keeps_the_horizon(clean_db, monkeypatch, score, action):
-    """Updated deliberately (integration review, 2026-09-27): the one-off
+    """Updated deliberately (integration The one-off
     keeps its horizon as before, and the lasting statement is no longer
     folded into it — it is kept as its own row (see below)."""
     seed, until = await _seed_one_off_taste()
@@ -331,7 +315,7 @@ async def test_a_restatement_from_anyone_else_keeps_the_horizon(clean_db, monkey
 async def test_edwards_own_inference_in_owners_turn_keeps_the_horizon(clean_db, monkeypatch):
     """Extraction in Ellis's turn also lifts Edward's own earlier answers:
     only what Ellis said (``heard``) is his word. Updated deliberately
-    (integration review, 2026-09-27): the lasting inference is kept as its
+    (integration The lasting inference is kept as its
     own row rather than reinforcing the one-off."""
     seed, until = await _seed_one_off_taste()
     row = await _restate(monkeypatch, seed, 0.95, _ref(**OWNERS_TURN), origin="thought", source_type="inferred")
@@ -348,7 +332,7 @@ async def test_owner_restating_a_one_off_keeps_its_horizon(clean_db, monkeypatch
 
 # ---- a lasting statement and a one-off are not folded together -----------
 #
-# Integration review, 2026-09-27. Only Ellis, in his own turn, can say that a
+# Only Ellis, in his own turn, can say that a
 # one-off is really a lasting taste (``_owners_lasting_word``). From anyone
 # else a >= 0.92 reinforcement or a MERGE kept the existing row's lifetime:
 # a heartbeat-read "Ellis likes oat milk in his latte" (0.925 with the real
@@ -478,7 +462,7 @@ async def test_remember_says_nothing_lapses_when_a_wake_intention_met_an_open_en
 
     _store_returns(monkeypatch, _existing(content="Watch whether Parker confirms Friday", memory_type="intention",
                                           origin="thought", about="self"))
-    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m")
     token = turn_ledger._current.set(rec)
     try:
         out = await remember.ainvoke({"content": "Watch whether Parker confirms Friday", "memory_type": "intention"})

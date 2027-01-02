@@ -1,4 +1,4 @@
-// Failures are said, not rendered as "nothing here" (review 2026-09-26,
+// Failures are said, not rendered as "nothing here" (
 // failures-rendered-as-empty): the Work room's timeline and the Mind room's
 // "Lately" say in Edward's voice what they could not read.
 
@@ -32,9 +32,7 @@ describe("the Work room's timeline", () => {
     mockFetch((url) => {
       if (url.includes("/api/mind/log")) return json({ detail: "busy" }, 503);
       if (url.includes("/api/events")) return [];
-      if (url.includes("/api/orchestrator/tasks")) return [];
       if (url.includes("/api/wishlist")) return { items: [] };
-      if (url.includes("/api/consolidation") || url.includes("dream")) return null;
       return undefined;
     });
     render(<ActivityTimeline />);

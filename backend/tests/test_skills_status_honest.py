@@ -1,17 +1,4 @@
-"""The skills rows in Settings say what is true (2026-10-11, the integrations
-audit's contacts track).
-
-- WhatsApp (MCP) read "connected" whenever the MCP server listed its tools,
-  while the Go bridge behind it had been unpaired since April (port 8080
-  closed, its message store untouched): "connected" now needs the bridge
-  listening *and* its store changed within 48 h.
-- Both Twilio rows read "connected" from three env vars; the account is
-  asked (``GET /Accounts/<sid>.json``, 3 s, cached 10 min, one request in
-  flight), and a rejected or suspended account says so — never the SID.
-- Apple Services declares what it is without probing Reminders or Notes
-  (an apple-mcp probe raises a TCC dialog on the Mac).
-- A row whose toggle gates nothing under the v2 toolset says so.
-"""
+"""The skills rows in Settings say what is true."""
 
 from __future__ import annotations
 
@@ -90,8 +77,7 @@ def _closed_port(monkeypatch):
 class TestWhatsApp:
     """Paired is the bridge listening and a linked device in its session
     store. A quiet account is not an unpaired one: two days without
-    WhatsApp traffic used to flip the row to "not paired" (review,
-    2026-10-11); the message store's age only stands in when the session
+    WhatsApp traffic used to flip the row to "not paired"; the message store's age only stands in when the session
     store can't be read, and then it says "quiet", never "not paired"."""
 
     def test_paired_means_listening_and_a_linked_device(self, whatsapp, listening):
@@ -290,7 +276,6 @@ async def test_an_async_status_is_awaited(no_db, monkeypatch):
 
 
 async def test_a_row_that_gates_nothing_on_v2_says_so(no_db, monkeypatch):
-    monkeypatch.delenv("EDWARD_TOOLSET", raising=False)
     ok = lambda: {"status": "connected", "status_message": "Ready"}  # noqa: E731
     monkeypatch.setattr(sk, "SKILL_DEFINITIONS", {
         "contacts_lookup": {"name": "Contacts", "description": "", "get_status": ok},
@@ -298,44 +283,57 @@ async def test_a_row_that_gates_nothing_on_v2_says_so(no_db, monkeypatch):
         "code_interpreter": {"name": "Code", "description": "", "get_status": sk._get_code_interpreter_status},
     })
     rows = {r.id: r for r in await sk.get_all_skills()}
-    assert rows["contacts_lookup"].status_message == "Ready — doesn't change Edward's tools (v2 toolset)"
+    assert rows["contacts_lookup"].status_message == "Ready — doesn't change Edward's tools"
     assert rows["imessage_applescript"].status_message == "Ready"
     assert rows["code_interpreter"].status_message.startswith("Retired")
-    assert "v2 toolset" not in rows["code_interpreter"].status_message
-
-    monkeypatch.setenv("EDWARD_TOOLSET", "legacy")
-    rows = {r.id: r for r in await sk.get_all_skills()}
-    assert rows["contacts_lookup"].status_message == "Ready"
+    assert "doesn't change" not in rows["code_interpreter"].status_message
 
 
 async def test_an_ungated_row_in_error_keeps_its_error_whole(no_db, monkeypatch):
     """The note follows an error as its own sentence, never glued to the
     error's own advice ("…or turn this off — doesn't change…")."""
-    monkeypatch.delenv("EDWARD_TOOLSET", raising=False)
     err = lambda: {"status": "error", "status_message": "not paired — scan the QR or turn this off"}  # noqa: E731
     monkeypatch.setattr(sk, "SKILL_DEFINITIONS", {"whatsapp_mcp": {"name": "WhatsApp", "description": "",
                                                                    "get_status": err}})
     [row] = await sk.get_all_skills()
     assert row.status_message == ("not paired — scan the QR or turn this off. "
-                                  "This switch doesn't change Edward's tools (v2 toolset).")
+                                  "This switch doesn't change Edward's tools.")
 
 
 def test_no_ungated_row_is_read_anywhere():
-    """Every id in UNGATED_ON_V2 is one no code asks about: not a toolset
-    skill (``REGISTRY_SKILLS``) and never passed to ``is_skill_enabled`` /
-    ``skill_enabled`` outside the legacy registry and the legacy send
-    router."""
+    """Every id in UNGATED is one no code asks about: not a toolset skill (``REGISTRY_SKILLS``) and
+    never passed to ``is_skill_enabled`` / ``skill_enabled`` anywhere else."""
     from services.toolset.skills import REGISTRY_SKILLS
 
     asked = set(REGISTRY_SKILLS.values())
     pattern = re.compile(r"skill_enabled\(\s*[\"']([a-z_]+)[\"']")
-    legacy = {BACKEND / "services" / "tool_registry.py", BACKEND / "services" / "graph" / "tools.py",
-              BACKEND / "services" / "skills_service.py"}
     for root in (BACKEND / "services", BACKEND / "routers"):
         for path in root.rglob("*.py"):
-            if path not in legacy:
+            if path.name != "skills_service.py":
                 asked |= set(pattern.findall(path.read_text(encoding="utf-8", errors="ignore")))
-    assert sk.UNGATED_ON_V2, "the set exists"
-    assert not (set(sk.UNGATED_ON_V2) & asked), set(sk.UNGATED_ON_V2) & asked
-    assert set(sk.UNGATED_ON_V2) <= set(sk.SKILL_DEFINITIONS)
-    assert not {"code_interpreter", "javascript_interpreter", "sql_interpreter"} & set(sk.UNGATED_ON_V2)
+    assert sk.UNGATED, "the set exists"
+    assert not (set(sk.UNGATED) & asked), set(sk.UNGATED) & asked
+    assert set(sk.UNGATED) <= set(sk.SKILL_DEFINITIONS)
+    assert not {"code_interpreter", "javascript_interpreter", "sql_interpreter"} & set(sk.UNGATED)
+
+
+# ------------------------------------------------------------ Claude Code --
+
+def test_the_claude_cli_is_found_where_it_is_installed_not_only_on_path(tmp_path, monkeypatch):
+    """The backend's PATH no longer carries ~/.local/bin (a directory Edward's sandboxed shell can
+    write, ahead of /usr/bin), so ``shutil.which("claude")`` stops finding the CLI the installer puts
+    there."""
+    home = tmp_path / "home"
+    cli = home / ".local" / "bin" / "claude"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("#!/bin/sh\necho RAN > \"$0.ran\"\n")
+    cli.chmod(0o755)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+    assert sk._get_claude_session_status()["status"] == "connected"
+    assert not Path(str(cli) + ".ran").exists(), "a status line never runs the CLI"
+
+    cli.chmod(0o644)
+    assert sk._get_claude_session_status()["status"] == "error", "not executable is not installed"
+    cli.unlink()
+    assert sk._get_claude_session_status()["status"] == "error"

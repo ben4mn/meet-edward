@@ -1,4 +1,4 @@
-// R/G red: every /settings/* page must live inside a scroll container.
+// Every /settings/* page must live inside a scroll container.
 //
 // The app shell's <main> is `overflow-hidden` (the chat page owns its own
 // scrolling). The Edward dashboard wrapped itself in `overflow-y-auto`,
@@ -124,8 +124,13 @@ describe("settings layout", () => {
 });
 
 describe("the rail", () => {
-  it("lists the five rooms, each with its panels beneath", () => {
+  it("leaves the landing, which lists everything itself, the whole width", () => {
     render(at("/settings", <SettingsSidebar />));
+    assert.ok(!screen.queryByRole("complementary"));
+  });
+
+  it("lists the five rooms, each with its panels beneath", () => {
+    render(at("/settings/thoughts", <SettingsSidebar />));
     const rail = screen.getByRole("complementary", { name: "Edward's rooms" });
     for (const [room, label] of [["mind", "Mind"], ["memory", "Memory"], ["attention", "Attention"], ["work", "Work"], ["house", "House"]]) {
       const link = within(rail).getByRole("link", { name: new RegExp(`^${label}$`) });
@@ -146,7 +151,7 @@ describe("the rail", () => {
   });
 
   it("finds a setting A–Z from the top and opens the first hit on Enter", () => {
-    render(at("/settings", <SettingsSidebar />));
+    render(at("/settings/thoughts", <SettingsSidebar />));
     const box = screen.getByRole("searchbox", { name: "Find a setting" });
     fireEvent.change(box, { target: { value: "token" } });
     const results = screen.getByRole("list", { name: "Matching settings" });
@@ -159,7 +164,7 @@ describe("the rail", () => {
   });
 
   it("still finds a panel by the category it had before the regroup", () => {
-    render(at("/settings", <SettingsSidebar />));
+    render(at("/settings/thoughts", <SettingsSidebar />));
     fireEvent.change(screen.getByRole("searchbox", { name: "Find a setting" }), { target: { value: "integrations" } });
     const hrefs = within(screen.getByRole("list", { name: "Matching settings" }))
       .getAllByRole("link")
@@ -168,7 +173,7 @@ describe("the rail", () => {
   });
 
   it("puts each room's health on its dot", async () => {
-    render(at("/settings", <SettingsSidebar />));
+    render(at("/settings/thoughts", <SettingsSidebar />));
     await act(async () => {
       await tick(30);
     });

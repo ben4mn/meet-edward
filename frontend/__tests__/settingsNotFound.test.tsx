@@ -1,4 +1,4 @@
-// Old or unknown settings URLs (review 2026-09-26, settings-404-raw):
+// Old or unknown settings URLs:
 // /settings/evolution, /settings/dreams and /settings/wakeup showed Next's
 // bare "404 | This page could not be found." Retired panels now go to where
 // their work lives, and anything else under /settings says so in Edward's
@@ -19,9 +19,11 @@ afterEach(() => cleanup());
 
 describe("movedTo", () => {
   it("sends retired panels to where their work lives now", () => {
-    assert.equal(movedTo("dreams"), "/settings/dreaming");
+    assert.equal(movedTo("dreams"), "/settings/room/memory");
+    assert.equal(movedTo("dreaming"), "/settings/room/memory", "the memory tidy was deleted 2026-10-25");
     assert.equal(movedTo("evolution"), "/settings/wishlist");
     assert.equal(movedTo("wakeup"), "/settings/thoughts");
+    assert.equal(movedTo("orchestrator"), "/settings/sessions", "Workers retired for the sessions");
   });
   it("leaves live and unknown slugs alone", () => {
     assert.equal(movedTo("memories"), null);

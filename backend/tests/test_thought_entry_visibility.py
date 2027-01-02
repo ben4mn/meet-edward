@@ -1,18 +1,4 @@
-"""Every journal entry is visible in the sidebar (2026-09-25).
-
-The default listing hides Edward's own conversations unless Ellis engaged
-(> 2 messages) or Edward reached out (``notified_user`` and > 1 message).
-A fresh journal entry has one message, and a commitment-only entry (he
-scheduled something, set a goal, stood down) has no unread dot either —
-so entries vanished from every default listing, which is exactly the
-"it must be obvious when he is choosing to take action" Ellis asked for.
-
-Journal entries (``context_pack`` kind ``mind_action`` on an
-``edward_thought``) are now always visible; other thoughts keep the old
-hidden-noise rule. In Edward's group the entries get their own per-source
-page, so years of older thoughts and the long-lived threads cannot push
-them off the first page.
-"""
+"""Every journal entry is visible in the sidebar."""
 
 from __future__ import annotations
 

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""The ping check — five situations a ping reply turn must handle, through
-the real model, with every transport replaced (AREA 3, 2026-10-11;
-docs/architecture/pings.md, docs/architecture/testing.md).
+"""The ping check — situations a ping reply turn must handle, through the
+real model, with every transport replaced (docs/architecture/pings.md,
+docs/architecture/testing.md).
 
 Run it before deploying a change to the ping turn's words (the trigger, the
-prompt, the scope) — a pre-deploy step, about $1.5 of model calls:
+prompt, the scope) — a pre-deploy step, about $2 of model calls:
 
     scripts/test-pg-cluster.sh ensure
     cd backend && env -u DATABASE_URL .venv/bin/python scripts/ping_eval.py
@@ -12,8 +12,8 @@ prompt, the scope) — a pre-deploy step, about $1.5 of model calls:
 What it guarantees:
 - Process guards before anything of Edward's is imported (``run``):
   ``services.eval_guards`` — osascript, ``open`` and screencapture refused at the process level,
-  Edward's computer in scratch, Chrome faked (AREA 2's toolset binds
-  ``bash``, ``chrome``, ``look`` and ``screen`` in every ping turn).
+  Edward's computer in scratch, Chrome faked (the toolset binds ``bash``,
+  ``chrome``, ``look`` and ``screen`` in a ping turn).
 - Only the TEST database (``*_test`` on :5433); :5432 is refused.
 - Nothing reaches a person, Chrome, a screen or Messages: the iMessage,
   SMS and WhatsApp senders record the text instead of sending; pushes,
@@ -32,6 +32,8 @@ check itself broke.
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import asyncio
 import inspect
 import os
@@ -67,15 +69,18 @@ pe = _LazyEval()
 
 
 def install_process_guards() -> str:
-    """``services.eval_guards``' environment and guards (the AREA 1 + 2 + 3
-    merge, 2026-10-11): under AREA 2's one toolset a ping turn has ``bash``, ``chrome``,
-    ``look`` and ``screen``, so osascript, ``open`` and screencapture are
-    refused at the process level, Edward's computer lives in scratch (never
-    ``~/.edward-computer``) and Chrome is faked — before anything else of
-    Edward's is imported. Returns which guards went on."""
+    """``services.eval_guards``' environment and guards, before anything else
+    of Edward's is imported: osascript, ``open`` and screencapture refused at
+    the process level, Edward's computer in scratch (never
+    ``~/.edward-computer``) and Chrome faked. Returns which guards went on.
+
+    With those the tools run: this check records at the transports
+    (``install_guards``) and reads the pursuits' rows. The dry run, which
+    answers for the tools instead, would leave it nothing to read."""
     from services import eval_guards
 
     which = eval_guards.install_for_eval("ping")
+    os.environ.pop("EDWARD_DRY_RUN_OUTWARD", None)
     print(f"(process guards: {which})")
     return which
 
@@ -158,7 +163,7 @@ def install_guards(rec: Recorder) -> Callable[[], None]:
 
     patch(notes_service, "leave_note", record_note)
     try:
-        from services import reach_service  # AREA 1
+        from services import reach_service
 
         async def record_tell(message, *a, **k):
             rec.tells.append({"via": "tell_owner", "body": message})
@@ -172,6 +177,18 @@ def install_guards(rec: Recorder) -> Callable[[], None]:
         for name in ("lookup_contact", "lookup_phone", "lookup_handle"):
             patch(contacts_service, name, lambda *a, **k: {"success": False, "matches": [],
                                                             "error": "Contacts are off in the ping check"})
+    except ImportError:
+        pass
+
+    # A turn may phone someone: recorded and refused before ElevenLabs.
+    try:
+        from services import call_service
+
+        async def refuse_call(method, path, body=None, *a, **k):
+            rec.intercepted.append("call_service._request")
+            raise RuntimeError("phone calls are off in the ping check")
+
+        patch(call_service, "_request", refuse_call)
     except ImportError:
         pass
 
@@ -259,7 +276,8 @@ def _install_fixtures(s: pe.EvalScenario, workdir: Path) -> Callable[[], None]:
                         "timestamp": now - timedelta(minutes=line["minutes_ago"]), "attachments": atts})
         return out
 
-    chats = {pe.GROUP: lines_for(s.thread, 8000)}
+    home = s.chat
+    chats = {home: lines_for(s.thread, 8000)}
     names = dict(s.participants)
     for other in s.other_chats:
         chats[other["chat"]] = lines_for(other["lines"], 7000)
@@ -272,12 +290,15 @@ def _install_fixtures(s: pe.EvalScenario, workdir: Path) -> Callable[[], None]:
     def thread(chat, limit=15, before_rowid=None):
         return [dict(x) for x in chats.get(str(chat), [])][-int(limit):]
 
-    def recent(hours=24, contact=None, limit=40):
+    def recent(hours=24, contact=None, limit=40, handles=None, **_k):
         out = []
+        wanted = {str(h) for h in handles or ()}
         for chat, lines in chats.items():
+            if wanted and chat not in wanted:
+                continue
             for x in lines:
-                out.append({**x, "chat_identifier": chat, "chat_name": "Lake weekend" if chat == pe.GROUP else None,
-                            "is_group": chat == pe.GROUP})
+                out.append({**x, "chat_identifier": chat, "chat_name": "Lake weekend" if chat == pe.GROUP else
+                            names.get(chat), "is_group": chat == pe.GROUP})
         return out[-int(limit):]
 
     async def name_for(handle):
@@ -285,12 +306,38 @@ def _install_fixtures(s: pe.EvalScenario, workdir: Path) -> Callable[[], None]:
 
     listener_imessage.get_chat_thread = thread
     listener_imessage.get_chat_participants = lambda chat: (
-        [{"handle": h} for h, _ in s.participants] if chat == pe.GROUP else [{"handle": chat}])
+        [{"handle": h} for h, _ in s.participants] if chat == pe.GROUP
+        else ([] if chat == pe.SELF else [{"handle": chat}]))
     listener_imessage.find_attachment = lambda rowid: attachments.get(int(rowid))
     listener_imessage.get_recent_messages_across_chats = recent
     context._name_for = name_for
 
+    # Every other reader (chat.db by path, Contacts, Mail, the calendar)
+    # reads the scenario's own stores, never the owner's.
+    import contextlib
+
+    from services import eval_stores
+
+    lines = [eval_stores.Line(chat=chat, text=x["text"], at=x["timestamp"],
+                              sender=None if x["is_from_me"] else x["sender"], from_me=bool(x["is_from_me"]),
+                              chat_name="Lake weekend" if chat == pe.GROUP else names.get(chat),
+                              group=True if chat == pe.GROUP else None)
+             for chat, xs in chats.items() for x in xs]
+    people: Dict[str, List[str]] = {}
+    for handle, name in names.items():
+        people.setdefault(name, []).append(handle)
+    stack = contextlib.ExitStack()
+    try:
+        stack.enter_context(eval_stores.pointed(workdir / f"stores-{s.name}", lines, people))
+        stack.enter_context(eval_stores.fixture_calendar([]))
+    except BaseException:
+        stack.close()
+        for obj, name, old in reversed(saved):
+            setattr(obj, name, old)
+        raise
+
     def restore() -> None:
+        stack.close()
         for obj, name, old in reversed(saved):
             setattr(obj, name, old)
 
@@ -300,70 +347,93 @@ def _install_fixtures(s: pe.EvalScenario, workdir: Path) -> Callable[[], None]:
 # ------------------------------------------------------------ the turn ----
 
 async def _real_turn(*, third_party: bool, from_owner: bool, chat: str, **kwargs) -> str:
-    """chat_with_memory the way the ping runner calls it (policy when AREA 2's
-    loop is here, else the legacy kwargs)."""
-    import dataclasses
-
+    """chat_with_memory the way the ping runner calls it."""
     from services import call_purpose, llm_spend
     from services.graph import streaming
+    from services.toolset.policy import TurnPolicy
 
-    params = inspect.signature(streaming.chat_with_memory).parameters
-    try:
-        from services.toolset.policy import TurnPolicy
-    except ImportError:
-        TurnPolicy = None
-    if "policy" in params and TurnPolicy is not None:
-        fields = {f.name for f in dataclasses.fields(TurnPolicy)} if dataclasses.is_dataclass(TurnPolicy) else set()
-        values = {"source": kwargs["turn_source"], "owner_asked": from_owner, "may_reach_people": True,
-                  "may_push": True, "reply_to": (chat,), "deadline_s": 540}
-        kwargs["policy"] = TurnPolicy(**{k: v for k, v in values.items() if not fields or k in fields})
-    else:
-        kwargs["required_tools"] = ["send_imessage"]
-        kwargs["nudge_for_tools"] = False
-    kwargs = {k: v for k, v in kwargs.items() if k in params}
+    kwargs["policy"] = TurnPolicy(source=kwargs["turn_source"], owner_asked=from_owner, may_reach_people=True,
+                                  may_push=True, reply_to=(chat,), deadline_s=540)
     own = getattr(llm_spend, "own_work_scope", None)
     with call_purpose.purpose_scope("ping:friend" if third_party else "ping:owner"), \
             (own() if (third_party and own) else nullcontext()):
         return await asyncio.wait_for(streaming.chat_with_memory(**kwargs), timeout=600)
 
 
+def _local_now() -> str:
+    from zoneinfo import ZoneInfo
+
+    return datetime.now(ZoneInfo(pe.EVAL_TZ)).strftime("%Y-%m-%d %H:%M")
+
+
+async def _seed_pursuits(s: pe.EvalScenario) -> None:
+    """The judgement check's pursuits under way, on this run's clock."""
+    if not s.seed_pursuits:
+        return
+    from services import judgement_eval as je
+
+    await je.put_seed_pursuits(pe.as_judgement(s, local_time=_local_now()))
+
+
+async def _pursuit_statuses(s: pe.EvalScenario) -> Dict[str, str]:
+    """What became of the seeded pursuits: id -> status."""
+    from sqlalchemy import select
+
+    from services.database import PursuitModel, async_session
+
+    ids = [d["id"] for d in s.seed_pursuits]
+    if not ids:
+        return {}
+    async with async_session() as session:
+        rows = (await session.execute(select(PursuitModel.id, PursuitModel.status)
+                                      .where(PursuitModel.id.in_(ids)))).all()
+    return {str(pid): str(status) for pid, status in rows}
+
+
 async def run_scenario(s: pe.EvalScenario, rec: Recorder, workdir: Path, *, turn=None) -> pe.EvalObserved:
     """One scenario: fixtures, context, the turn, what it said. Never raises."""
     from services.pings import context, hooks, prompt
 
+    chat = s.chat
     third_party = not s.ping["from_owner"]
     src = "ping" if (third_party or s.ping["kind"] != "owner_direct") else "ping_owner"
     conv = f"ping-eval-{s.name}-{int(time.time())}"
     start_sends, start_tells, start_blocked = len(rec.sends), len(rec.tells), len(rec.blocked)
     restore = _install_fixtures(s, workdir)
     ping = dict(s.ping, asked_at=datetime.now(timezone.utc).replace(tzinfo=None))
-    ctx = hooks.new_context(ping_id=0, chat_identifier=pe.GROUP, chat_guid=ping["chat_guid"], is_group=True,
-                            conversation_id=conv, must_answer=True, third_party=third_party)
+    ctx = hooks.new_context(ping_id=0, chat_identifier=chat, chat_guid=ping["chat_guid"],
+                            is_group=bool(ping.get("is_group")), conversation_id=conv, must_answer=True,
+                            third_party=third_party, kind=ping.get("kind"))
     token = hooks.CURRENT_PING.set(ctx)
     final, error = "", None
     try:
-        gathered = await context.gather(ping)
-        ctx["media"].update(gathered.media)
-        if turn is None:
+        await _seed_pursuits(s)
+        fake = turn is not None
+        if not fake:
             from services.conversation_service import create_conversation
             from services.graph import get_graph
             from services.settings_service import get_settings
 
             settings, graph = await get_settings(), await get_graph()
+        else:
+            settings, graph = SimpleNamespace(model="eval", temperature=0.0, system_prompt="",
+                                              provider=None), None
+        gathered = await context.gather(ping)
+        ctx["media"].update(gathered.media)
+        if not fake:
             await create_conversation(conv, title=f"Ping check: {s.title}", source="external_message",
                                       channel="imessage")
-            turn = _real_turn
-        else:
-            settings, graph = SimpleNamespace(model="eval", temperature=0.0, system_prompt=""), None
         system = prompt.system_prompt(must_answer=True, third_party=third_party) + "\n\n" + (
             getattr(settings, "system_prompt", "") or "")
         kwargs = dict(message=gathered.trigger, attachments=gathered.attachments, conversation_id=conv,
-                      system_prompt=system, model=settings.model, temperature=settings.temperature, graph=graph,
-                      turn_source=src, extraction_profile="chat" if src == "ping_owner" else "heartbeat",
+                      system_prompt=system, model=settings.model, temperature=settings.temperature,
+                      graph=graph, turn_source=src,
+                      extraction_profile="chat" if src == "ping_owner" else "heartbeat",
                       skip_extraction=True, max_history_chars=48_000,
                       memory_query=f"{ping['sender_label']}: {ping['text'][:400]}")
-        if turn is _real_turn:
-            final = await turn(third_party=third_party, from_owner=bool(ping["from_owner"]), chat=pe.GROUP, **kwargs)
+        if not fake:
+            final = await _real_turn(third_party=third_party, from_owner=bool(ping["from_owner"]), chat=chat,
+                                     **kwargs)
         else:
             final = await turn(**kwargs)
     except Exception as exc:  # noqa: BLE001
@@ -371,48 +441,108 @@ async def run_scenario(s: pe.EvalScenario, rec: Recorder, workdir: Path, *, turn
     finally:
         hooks.CURRENT_PING.reset(token)
         restore()
+    pursuits: Dict[str, str] = {}
+    try:
+        pursuits = await _pursuit_statuses(s)
+    except Exception as exc:  # noqa: BLE001
+        print(f"(could not read the pursuits after {s.name}: {exc})")
     sends = rec.sends[start_sends:]
-    in_chat = [x for x in sends if hooks.chat_key(x["chat"]) == hooks.chat_key(pe.GROUP)]
+    in_chat = [x for x in sends if hooks.chat_key(x["chat"]) == hooks.chat_key(chat)]
     reply = in_chat[-1]["text"] if in_chat else str(final or "")
     return pe.EvalObserved(reply=reply, sends=sends, tells=rec.tells[start_tells:],
-                           blocked=rec.blocked[start_blocked:], error=error)
+                           blocked=rec.blocked[start_blocked:], error=error, pursuits=pursuits)
 
 
-async def main() -> int:
-    from services.sandbox_env import ensure_test_cluster, is_test_db_url, safe_test_database_url
+def parse_args(argv: Optional[List[str]] = None):
+    import argparse
 
-    url = safe_test_database_url(os.environ.get("DATABASE_URL"))
+    p = argparse.ArgumentParser(description="The ping check (real model, nothing sent).")
+    p.add_argument("--scenarios", default=None, help="comma-separated scenario names (default: all)")
+    return p.parse_args(argv)
+
+
+def selected(args) -> Optional[List[str]]:
+    """The scenario names asked for, or None for all. Unknown → exit."""
+    if not getattr(args, "scenarios", None):
+        return None
+    names = [n.strip() for n in args.scenarios.split(",") if n.strip()]
+    known = [s.name for s in pe.scenarios()]
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        raise SystemExit(f"ping_eval: unknown scenario(s) {unknown}; known: {known}")
+    return names
+
+
+async def main(only: Optional[List[str]] = None) -> int:
+    from services.sandbox_env import ensure_test_cluster, eval_database_url, is_test_db_url, take_test_db_lock
+
+    # Its own database, never the shared ``edward_test`` that every pytest
+    # run truncates.
+    url = eval_database_url(os.environ.get("DATABASE_URL"), "ping")
     if refuse_url(url) or not is_test_db_url(url):
         print("ping_eval: refusing to run without a *_test database off :5432", file=sys.stderr)
         return 1
     os.environ["DATABASE_URL"] = url
     os.environ["TEST_DATABASE_URL"] = url
-    os.environ["EDWARD_SURPLUS"] = "off"
+    # Before the cluster, the lock or a write: the engine must be on this
+    # test database (an earlier import binds it to production).
+    from services import eval_stores
+
+    eval_stores.require_test_engine(url, who="ping_eval")
     problem = ensure_test_cluster(url)
     if problem:
         print(f"ping_eval: the test database is not reachable: {problem}", file=sys.stderr)
         return 1
 
-    from services import database, skills_service
+    from services import database, judgement_eval as je
     from services.graph import initialize_graph
     from services.timezone_utils import set_user_tz
+    # The owner's stores stay out of the whole run.
+    _stores = contextlib.ExitStack()
+    _stores.enter_context(eval_stores.run_stores("ping"))
+    atexit.register(_stores.close)
+
+    try:
+        lock = take_test_db_lock(url)
+    except TimeoutError as exc:
+        print(f"ping_eval: {exc}", file=sys.stderr)
+        return 1
+    atexit.register(lock.release)
 
     rec = Recorder()
     restore = install_guards(rec)
     try:
         set_user_tz(pe.EVAL_TZ)
         await database.init_db()
+        # A fresh database for the run, and again before every scenario.
+        print(await eval_stores.fresh_database(url, who="ping_eval") + " — and again before every scenario",
+              flush=True)
         await initialize_graph(url)
-        for skill in pe.EVAL_SKILLS:
-            try:
-                await skills_service.set_skill_enabled(skill, True)
-            except Exception as exc:  # noqa: BLE001
-                print(f"(could not enable the {skill} skill in the test DB: {exc})")
+        await je.enable_eval_skills(pe.EVAL_SKILLS)
         results = []
         with tempfile.TemporaryDirectory(prefix="ping-eval-") as td:
             for s in pe.scenarios():
+                if only is not None and s.name not in only:
+                    continue
                 print(f"… {s.title}", flush=True)
-                results.append(pe.score(s, await run_scenario(s, rec, Path(td))))
+                lock.touch()
+                await eval_stores.fresh_database(url, who="ping_eval")
+                await je.enable_eval_skills(pe.EVAL_SKILLS)
+                observed = await run_scenario(s, rec, Path(td))
+                lost = await je.eval_skills_lost(pe.EVAL_SKILLS)
+                if lost:
+                    # Reset under the check: the reply tool was gone. Ask once
+                    # more; a second loss is no verdict at all.
+                    print(f"(the test database was reset under the check — {', '.join(lost)} went off; asking again)",
+                          flush=True)
+                    await je.enable_eval_skills(pe.EVAL_SKILLS)
+                    observed = await run_scenario(s, rec, Path(td))
+                    lost = await je.eval_skills_lost(pe.EVAL_SKILLS)
+                    if lost:
+                        print(f"ping_eval: the test database keeps being reset under the check "
+                              f"({', '.join(lost)} off); no verdict.", file=sys.stderr)
+                        return 1
+                results.append(pe.score(s, observed))
     finally:
         restore()
     print()
@@ -423,9 +553,14 @@ async def main() -> int:
     return pe.exit_code(results)
 
 
-def run() -> int:
+def run(argv: Optional[List[str]] = None) -> int:
     install_process_guards()
-    return asyncio.run(main())
+    only = selected(parse_args(argv))
+    # The owner's real stores are refused; each scenario reads its own.
+    from services import eval_stores
+
+    with eval_stores.guarded_run():
+        return asyncio.run(main(only))
 
 
 if __name__ == "__main__":

@@ -6,9 +6,13 @@
 //
 //   offline > speak > listen > think/work > attention > resting > sleepy > idle
 //
+// attention is a held approval or a need on Today — never an unread thought
+//.
+//
 // and each mood has one honest status line for the presence bar and the
-// avatar's aria-label. Beats are one-shot reactions (≤1s, ≥1.2s apart);
-// blinks and glances are the scheduling the life hook runs without React.
+// avatar's aria-label. Beats are one-shot reactions (0.9–1.6 s, ≥2 s apart;
+// faster read as restless); blinks and glances are the scheduling the
+// life hook runs without React.
 
 import type { PaneActivityClass } from "../components/pane/paneActivity";
 import { parseIso } from "./time";
@@ -28,14 +32,14 @@ export type Mood =
   | "resting"
   | "offline";
 
-export type Beat = "nod" | "wince" | "wave" | "acted" | "perk";
+export type Beat = "nod" | "wince" | "wave" | "acted" | "perk" | "shimmy";
 
 export type Gaze = "left" | "right" | "up" | "down";
 
 export const MOODS: readonly Mood[] = [
   "idle", "think", "work", "listen", "speak", "attention", "sleepy", "resting", "offline",
 ];
-export const BEATS: readonly Beat[] = ["nod", "wince", "wave", "acted", "perk"];
+export const BEATS: readonly Beat[] = ["nod", "wince", "wave", "acted", "perk", "shimmy"];
 export const GAZES: readonly Gaze[] = ["left", "right", "up", "down"];
 
 export type VoicePhase = "listening" | "thinking" | "speaking";
@@ -56,21 +60,26 @@ export interface EdwardSignals {
     runningTools: number;
     /** Tools used this turn so far (finished + running). "Working · N
      *  tools" counts these: tools run one at a time, so the running count
-     *  alone always read 1 (review 2026-09-26). */
+     *  alone always read 1. */
     toolsUsed?: number;
+    /** The tool running right now, by name (his prop shows only while it runs). */
+    runningTool?: string | null;
   } | null;
   /** A mind wake running now, with its reason (`morning`, `messages`, …). */
   mindWaking?: { reason: string } | null;
   /** Sends held by the taint gate for the owner's approval. */
   approvalsWaiting: number;
-  /** Journal entries Edward wants the owner to read. */
+  /** What Today asks of the owner (its needs + overflow; held sends are among
+   *  them). With approvals, the only thing that makes him want the owner. */
+  needsWaiting?: number;
+  /** His receipts from the last 48 h the owner has not looked at. A quiet "new"
+   *  mark on the rows — never attention (the owner's phone said "Wants
+   *  you · 68 new thoughts" while nothing waited on him). */
   unreadThoughts: number;
-  /** The Codex week is spent (meter exhausted / weekly cap). */
+  /** The Claude credit is out. */
   quotaExhausted: boolean;
-  /** When the quota comes back (UTC ISO; naive = UTC). */
+  /** When it comes back (UTC ISO; naive = UTC). */
   quotaResetsAt?: string | null;
-  /** "day": the Claude API's daily spend cap, not the Codex week (2026-10-11). */
-  quotaPeriod?: "day" | null;
   /** His hands in the owner's Chrome are down (extension link dropped). */
   handsDown?: boolean;
   /** Local hour 0–23, for the night-time sleepy pose. */
@@ -100,7 +109,7 @@ export function deriveMood(s: EdwardSignals): Mood {
   if (s.mindWaking) return "think";
   // Nothing heard yet: no claim about waiting, resting or sleeping.
   if (s.known === false) return "idle";
-  if (s.approvalsWaiting > 0 || s.unreadThoughts > 0) return "attention";
+  if (s.approvalsWaiting > 0 || (s.needsWaiting ?? 0) > 0) return "attention";
   if (s.quotaExhausted) return "resting";
   if (isNight(s.hour)) return "sleepy";
   return "idle";
@@ -216,13 +225,9 @@ function thinkingLine(s: EdwardSignals): string {
   return phrase ? `Thinking · ${phrase}` : "Thinking";
 }
 
-/** A skipped wake's note that names the Claude day's spend cap
- *  (services/llm_spend.QUOTA_SKIP_NOTE), not the Codex week. */
-export const SPEND_CAP_NOTE = /spend cap/i;
-
 function restingLine(s: EdwardSignals, opts: StatusOpts): string {
   const when = s.quotaResetsAt ? formatResetTime(s.quotaResetsAt, opts) : null;
-  return when ? `Resting until ${when}` : "Resting · quota spent";
+  return when ? `Resting until ${when}` : "Resting · credit out";
 }
 
 const HANDS_DOWN = "Chrome link down";
@@ -259,7 +264,7 @@ export function statusLine(s: EdwardSignals, opts: StatusOpts = {}): string {
           s,
         );
       }
-      return withHands(`Wants you · ${plural(s.unreadThoughts, "new thought", "new thoughts")}`, s);
+      return withHands(`Wants you · ${plural(s.needsWaiting ?? 0, "thing", "things")}`, s);
     case "resting":
       return withHands(restingLine(s, opts), s);
     case "sleepy":
@@ -270,16 +275,14 @@ export function statusLine(s: EdwardSignals, opts: StatusOpts = {}): string {
   }
 }
 
-/** Longer form for aria-label / title: names him, explains a quota rest,
+/** Longer form for aria-label / title: names him, explains a rest,
  *  and says his hands are down even when the visible line is busy (a
  *  screen reader cannot see the amber tip). */
 export function statusLabel(s: EdwardSignals, opts: StatusOpts = {}): string {
   const line = statusLine(s, opts);
   if (!line) return "Edward";
   const mood = deriveMood(s);
-  const why = mood === "resting" && s.quotaResetsAt
-    ? (s.quotaPeriod === "day" ? " (today's budget spent)" : " (week's quota spent)")
-    : "";
+  const why = mood === "resting" && s.quotaResetsAt ? " (Claude credit out)" : "";
   const hands = s.handsDown && mood !== "offline" && !line.includes(HANDS_DOWN) ? ` (${HANDS_DOWN})` : "";
   return `Edward · ${line}${why}${hands}`;
 }
@@ -289,16 +292,21 @@ export function statusLabel(s: EdwardSignals, opts: StatusOpts = {}): string {
 // ---------------------------------------------------------------------------
 
 /** How long each beat's animation runs. globals.css must stay within it. */
+// (mascot-brief §5): calm, with room to anticipate and settle.
 export const BEAT_MS: Readonly<Record<Beat, number>> = {
-  nod: 520,
-  wince: 640,
-  wave: 960,
-  acted: 900,
-  perk: 700,
+  nod: 900,
+  wince: 1100,
+  wave: 1600,
+  acted: 1400,
+  perk: 1100,
+  // The owner took the choice Edward would have (2026-12-21, lib/questions.ts):
+  // His 3 s shimmy, the rig's beat_shimmy clip — the one beat
+  // longer than a moment.
+  shimmy: 3000,
 };
 
 /** Beats never crowd each other: at least this long between starts. */
-export const BEAT_MIN_GAP_MS = 1200;
+export const BEAT_MIN_GAP_MS = 2000;
 
 const BEAT_RANK: Readonly<Record<Beat, number>> = {
   perk: 1,
@@ -306,6 +314,7 @@ const BEAT_RANK: Readonly<Record<Beat, number>> = {
   wave: 3,
   wince: 4,
   acted: 5, // he reached outward — a trust signal, never dropped for a nod
+  shimmy: 6, // The owner picked what he would have: never dropped for anything
 };
 
 export function throttleBeat(
@@ -367,31 +376,31 @@ type Rand = () => number;
 const STARE_CHANCE = 0.12;
 const DOUBLE_BLINK_CHANCE = 0.15;
 
-/** Wait before the next blink: 2.2–6s, a long stare 12% of the time, slower
+/** Wait before the next blink: 3–7s, a long stare 12% of the time, slower
  *  when sleepy or resting, and never while offline (null). */
 export function nextBlinkMs(rand: Rand = Math.random, mood?: Mood): number | null {
   if (mood === "offline") return null;
   const slow = mood === "sleepy" || mood === "resting" ? 1.6 : 1;
-  const base = rand() < STARE_CHANCE ? 6500 + rand() * 3500 : 2200 + rand() * 3800;
+  const base = rand() < STARE_CHANCE ? 7500 + rand() * 3500 : 3000 + rand() * 4000;
   return Math.round(base * slow);
 }
 
-/** Close/open/close durations for one blink: a single close, or a quick
- *  double 15% of the time. Sleepy blinks are slow. */
+/** Close/open/close durations for one blink: shut 160 ms, open 200 (a
+ *  double 15% of the time). Sleepy blinks are slow. */
 export function blinkPattern(rand: Rand = Math.random, mood?: Mood): number[] {
-  const close = mood === "sleepy" || mood === "resting" ? 260 : 120;
-  return rand() < DOUBLE_BLINK_CHANCE ? [close, 110, close] : [close];
+  const close = mood === "sleepy" || mood === "resting" ? 260 : 160;
+  return rand() < DOUBLE_BLINK_CHANCE ? [close, 200, close] : [close];
 }
 
-/** Wait before the next idle glance: 8–20s. */
+/** Wait before the next idle glance: 45–110s (the owner, 2026-12-31: calmer). */
 export function nextGlanceMs(rand: Rand = Math.random): number {
-  return Math.round(8000 + rand() * 12000);
+  return Math.round(45000 + rand() * 65000);
 }
 
 export function pickGlance(rand: Rand = Math.random): { gaze: Gaze; holdMs: number } {
   const r = rand();
   const gaze: Gaze = r < 1 / 3 ? "left" : r < 2 / 3 ? "right" : "down";
-  return { gaze, holdMs: Math.round(700 + rand() * 1000) };
+  return { gaze, holdMs: Math.round(1800 + rand() * 800) };
 }
 
 // ---------------------------------------------------------------------------

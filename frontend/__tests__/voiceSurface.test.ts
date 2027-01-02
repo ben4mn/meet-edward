@@ -45,7 +45,7 @@ describe("start_session carries the surface", () => {
 });
 
 describe("the hub's live voice declares itself", () => {
-  const hub = read("app/(display)/hub/ask/page.tsx");
+  const hub = read("app/(display)/hub/os/apps/EdwardApp.tsx");
   const view = read("components/chat/ContinuousVoiceView.tsx");
   const hook = read("hooks/useVoiceSession.ts");
 

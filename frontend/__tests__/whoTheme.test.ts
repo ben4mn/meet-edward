@@ -1,4 +1,4 @@
-// R/G red for per-person theming on the hub.
+// For per-person theming on the hub.
 //
 // Ellis and Rowan both tap the same screen, and the who-toggle is a small
 // control in a corner. Tinting the whole panel makes the active person

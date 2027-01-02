@@ -1,7 +1,7 @@
-// The level of Edward's own voice, for his mouth (2026-09-26). An
-// AnalyserNode after the PCM player's gain hands back unsigned bytes
-// centred on 128 (getByteTimeDomainData); the mouth wants 0..1. Speech sits
-// around RMS 0.1, so the curve opens the mouth well past halfway there.
+// The level of Edward's own voice, for his mouth. An AnalyserNode after the PCM
+// player's gain hands back unsigned bytes centred on 128
+// (getByteTimeDomainData); the mouth wants 0..1. Speech sits around RMS 0.1, so
+// the curve opens the mouth well past halfway there.
 
 const GAIN = 5;
 const NOISE_FLOOR = 0.01;

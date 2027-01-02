@@ -3,4 +3,5 @@
 # old hand-made .next.bad's) leftovers. Never commit them from the live checkout.
 .next-staging/
 .next-staging.lock/
+.next-gate/
 .next.*/

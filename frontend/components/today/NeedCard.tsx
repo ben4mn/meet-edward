@@ -3,8 +3,9 @@
 // One thing that needs the owner (UX pass 2026-09-26). The whole card opens where
 // the need lives (a stretched link under the title); its buttons sit above
 // that link. The owner's primary action is the neutral high-contrast button; tone
-// is a small tinted chip, not a border. A held send quotes who and what; a
-// contradiction is answered in place by tapping the memory that is right.
+// is a small tinted chip, not a border. A held send quotes who and what. A
+// question is answered on the card (components/questions), and Done, which
+// only puts it away, steps back.
 
 import React, { forwardRef, useEffect, useState } from "react";
 import Link from "next/link";
@@ -17,17 +18,18 @@ import {
   MessageCircle,
   PawPrint,
   Repeat,
-  Scale,
   ShieldCheck,
   StickyNote,
 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { TONE_CHIP } from "@/components/ui/primitives";
+import { QuestionCard } from "@/components/questions";
+import type { Answered } from "@/lib/answerQuestion";
+import { isSaidIn } from "@/lib/questions";
 import { cn } from "@/lib/utils";
 import {
   actionLabel,
   approvalFor,
-  bothFineAction,
   cardActions,
   needCountLabel,
   needDetail,
@@ -49,7 +51,6 @@ const ICONS: Record<NeedIcon, React.ComponentType<{ className?: string }>> = {
   clock: Clock,
   worker: ListChecks,
   note: StickyNote,
-  question: Scale,
   mail: Mail,
   activity: Activity,
 };
@@ -87,7 +88,7 @@ function ApprovalQuote({ need }: { need: TodayNeed }) {
   return (
     <figure className="mt-2">
       <figcaption className="text-caption text-text-muted">
-        {preview.channel} {preview.connector ?? "to"} <span className="text-text-secondary">{preview.recipient}</span>
+        {preview.channel} to <span className="text-text-secondary">{preview.recipient}</span>
       </figcaption>
       <blockquote className="mt-1 whitespace-pre-wrap break-words rounded-md border border-border bg-surface-3/70 px-3 py-2 text-body text-text-primary">
         {preview.subject ? <span className="mb-1 block font-semibold">{preview.subject}</span> : null}
@@ -97,56 +98,23 @@ function ApprovalQuote({ need }: { need: TodayNeed }) {
   );
 }
 
-function Choice({
-  need,
-  busy,
-  onAction,
-}: {
-  need: TodayNeed;
-  busy: boolean;
-  onAction: (a: TodayAction) => void;
-}) {
-  const choice = need.choice!;
-  const byId = new Map(need.actions.map((a) => [a.id, a]));
-  return (
-    <div className="relative z-[1] mt-3 space-y-2" role="group" aria-label="Which memory is right?">
-      {choice.options.map((o) => {
-        const a = byId.get(o.action_id);
-        if (!a) return null;
-        return (
-          <button
-            key={o.id}
-            type="button"
-            disabled={busy}
-            onClick={() => onAction(a)}
-            className={cn(
-              "flex min-h-[44px] w-full items-center gap-3 rounded-md border border-border bg-surface-3/60 px-3 py-2.5 text-left",
-              "transition-[transform,background-color,border-color] duration-press ease-out hover:border-text-muted/40 hover:bg-surface-3 active:scale-[.985]",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60 disabled:opacity-50",
-            )}
-          >
-            <span className="min-w-0 flex-1 text-footnote text-text-primary">“{o.text}”</span>
-            {/* Each memory is its own answer, so both say the same (review 2026-09-26). */}
-            <span className="flex-none text-caption font-semibold text-text-secondary">This one</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 export interface NeedCardProps {
   need: TodayNeed;
   /** The action in flight (a send waits for the server before it leaves). */
   busyAction: string | null;
   error: string | null;
   onAction: (need: TodayNeed, action: TodayAction) => void;
+  /** The owner answered the question it asks. */
+  onAnswered?: (need: TodayNeed, done: Answered) => void;
   now: Date;
   tz: string | undefined;
+  /** One line on the Duo's cover: the title, its time and the
+   *  primary action beside it; the whole card still opens it. */
+  compact?: boolean;
 }
 
 export const NeedCard = forwardRef<HTMLAnchorElement, NeedCardProps>(function NeedCard(
-  { need, busyAction, error, onAction, now, tz },
+  { need, busyAction, error, onAction, onAnswered, now, tz, compact = false },
   linkRef,
 ) {
   const { icon, tone } = needVisual(need);
@@ -157,7 +125,87 @@ export const NeedCard = forwardRef<HTMLAnchorElement, NeedCardProps>(function Ne
   const busy = busyAction !== null;
   const title = needTitle(need);
   const isApproval = need.kind === "approval";
+  const ask = need.ask;
   const detail = needDetail(need);
+  const buttons = (
+    <>
+      {primary ? (
+        <Button variant={ask ? "ghost" : "primary"} loading={busyAction === primary.id} disabled={busy} onClick={() => onAction(need, primary)}>
+          {actionLabel(need, primary)}
+        </Button>
+      ) : null}
+      {secondary.map((a) => (
+        <Button
+          key={a.id}
+          variant={ask ? "ghost" : "secondary"}
+          loading={busyAction === a.id}
+          disabled={busy}
+          onClick={() => onAction(need, a)}
+        >
+          {actionLabel(need, a)}
+        </Button>
+      ))}
+      {links.map((a) => (
+        <Button key={a.id} variant="ghost" href={a.url}>
+          {actionLabel(need, a)}
+        </Button>
+      ))}
+    </>
+  );
+  const hasButtons = Boolean(primary || secondary.length || links.length);
+
+  if (compact) {
+    return (
+      <article
+        data-need-id={need.id}
+        data-compact=""
+        className={cn(
+          "relative flex min-h-[56px] items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2 shadow-e1",
+          "transition-[transform,background-color] duration-press ease-out",
+          "hover:bg-surface-elevated has-[.need-link:active]:scale-[.985]",
+          "has-[.need-link:focus-visible]:ring-2 has-[.need-link:focus-visible]:ring-terminal/60",
+        )}
+      >
+        <span
+          aria-hidden
+          className={cn("flex h-8 w-8 flex-none items-center justify-center rounded-md [&_svg]:h-4 [&_svg]:w-4", TONE_CHIP[tone])}
+        >
+          <Icon />
+        </span>
+        <span className="min-w-0 flex-1">
+          <Link
+            ref={linkRef}
+            href={needHref(need)}
+            className="need-link line-clamp-1 text-callout text-text-primary after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none"
+          >
+            {title}
+          </Link>
+          {meta || count ? (
+            <span className="block truncate text-caption tabular-nums text-text-muted" suppressHydrationWarning>
+              {[count, meta].filter(Boolean).join(" · ")}
+            </span>
+          ) : null}
+          {error ? (
+            <span role="alert" className="relative z-[1] block text-caption text-bad">
+              {error}
+            </span>
+          ) : null}
+        </span>
+        {primary ? (
+          <Button
+            variant="primary"
+            size="sm"
+            className="relative z-[1] flex-none"
+            loading={busyAction === primary.id}
+            disabled={busy}
+            onClick={() => onAction(need, primary)}
+          >
+            {actionLabel(need, primary)}
+          </Button>
+        ) : null}
+      </article>
+    );
+  }
 
   return (
     <article
@@ -193,44 +241,21 @@ export const NeedCard = forwardRef<HTMLAnchorElement, NeedCardProps>(function Ne
           </div>
           {isApproval ? (
             <ApprovalQuote need={need} />
+          ) : ask ? (
+            // Whole: it is what the owner answers. Not twice, when the title is it.
+            isSaidIn(ask, title) ? null : <p className="mt-0.5 break-words text-body text-text-primary">{ask.question}</p>
           ) : detail ? (
             <p className="mt-0.5 line-clamp-3 break-words text-footnote text-text-secondary">{detail}</p>
           ) : null}
-          {need.choice ? <Choice need={need} busy={busy} onAction={(a) => onAction(need, a)} /> : null}
           {error ? (
             <p role="alert" className="relative z-[1] mt-2 text-footnote text-bad">
               {error}
             </p>
           ) : null}
-          {primary || secondary.length || links.length || need.choice ? (
-            <div className="relative z-[1] mt-3 flex flex-wrap gap-2">
-              {primary ? (
-                <Button variant="primary" loading={busyAction === primary.id} disabled={busy} onClick={() => onAction(need, primary)}>
-                  {actionLabel(need, primary)}
-                </Button>
-              ) : null}
-              {need.choice ? (
-                <Button variant="secondary" disabled={busy} onClick={() => onAction(need, bothFineAction(need.choice!))}>
-                  Both fine
-                </Button>
-              ) : null}
-              {secondary.map((a) => (
-                <Button
-                  key={a.id}
-                  variant={need.choice ? "ghost" : "secondary"}
-                  loading={busyAction === a.id}
-                  disabled={busy}
-                  onClick={() => onAction(need, a)}
-                >
-                  {actionLabel(need, a)}
-                </Button>
-              ))}
-              {links.map((a) => (
-                <Button key={a.id} variant="ghost" href={a.url}>
-                  {actionLabel(need, a)}
-                </Button>
-              ))}
-            </div>
+          {ask ? (
+            <QuestionCard question={ask} className="mt-3" onAnswered={(done) => onAnswered?.(need, done)} beside={hasButtons ? buttons : null} />
+          ) : hasButtons ? (
+            <div className="relative z-[1] mt-3 flex flex-wrap gap-2">{buttons}</div>
           ) : null}
         </div>
       </div>

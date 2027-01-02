@@ -1,11 +1,4 @@
-"""Unit tests for services/presence_logic.py — is Ellis here, and where?
-
-Why (2026-09-02): nothing in Edward knew whether Ellis was at a keyboard.
-Triage acted within 60s of a text while Ellis was typing his own reply
-(46% of actions were preempted by Ellis's reply). Presence is the fact that
-lets the settle window stretch when he is clearly on it, and lets an
-interrupt land on the screen he is actually looking at.
-"""
+"""Unit tests for services/presence_logic.py — is Ellis here, and where?"""
 
 from datetime import datetime, timedelta, timezone
 
@@ -154,28 +147,71 @@ class TestComputeAttention:
 
 
 class TestAtDevice:
-    """The stage (2026-09-28): /screen needs to know whether Ellis is at the
-    Mac mini itself — its own probe beacon, not whichever surface has the
+    """The stage: /screen needs to know whether Ellis is at the
+    Mac itself — its own probe beacon, not whichever surface has the
     lowest idle (a phone in his hand would win that)."""
 
     def test_an_active_probe_beacon_means_owner_is_at_that_device(self):
         from services.presence_logic import at_device
-        mini = _beacon(kind="mac", device_id="mac-mini-backend", idle=10)
+        mini = _beacon(kind="mac", device_id="host-mac", idle=10)
         phone = _beacon(kind="iphone-pwa", device_id="phone", idle=0)
-        assert at_device([phone, mini], "mac-mini-backend", NOW) is True
+        assert at_device([phone, mini], "host-mac", NOW) is True
 
     def test_idle_stale_or_missing_is_not_at_the_device(self):
         from services.presence_logic import at_device
-        idle = _beacon(kind="mac", device_id="mac-mini-backend", state="idle", idle=400)
-        stale = _beacon(kind="mac", device_id="mac-mini-backend", age=BEACON_TTL_SECONDS + 1)
-        long_idle = _beacon(kind="mac", device_id="mac-mini-backend", idle=ACTIVE_IDLE_MAX_SECONDS)
-        assert at_device([idle], "mac-mini-backend", NOW) is False
-        assert at_device([stale], "mac-mini-backend", NOW) is False
-        assert at_device([long_idle], "mac-mini-backend", NOW) is False
-        assert at_device([], "mac-mini-backend", NOW) is False
+        idle = _beacon(kind="mac", device_id="host-mac", state="idle", idle=400)
+        stale = _beacon(kind="mac", device_id="host-mac", age=BEACON_TTL_SECONDS + 1)
+        long_idle = _beacon(kind="mac", device_id="host-mac", idle=ACTIVE_IDLE_MAX_SECONDS)
+        assert at_device([idle], "host-mac", NOW) is False
+        assert at_device([stale], "host-mac", NOW) is False
+        assert at_device([long_idle], "host-mac", NOW) is False
+        assert at_device([], "host-mac", NOW) is False
 
     def test_a_display_beacon_never_counts(self):
         """The /screen kiosk is always 'active': it means the screen is lit."""
         from services.presence_logic import at_device
-        kiosk = _beacon(kind="display", device_id="mac-mini-backend", idle=0)
-        assert at_device([kiosk], "mac-mini-backend", NOW) is False
+        kiosk = _beacon(kind="display", device_id="host-mac", idle=0)
+        assert at_device([kiosk], "host-mac", NOW) is False
+
+
+# ---- where Ellis is working ---------------------------------
+
+from services.presence_logic import surface_label, where_line  # noqa: E402
+
+
+def _b(device_id, name, kind, *, seen_ago=10, idle=0, state="active"):
+    return Beacon(device_id=device_id, device_name=name, kind=kind, state=state, idle_seconds=idle,
+                  last_seen_at=NOW - timedelta(seconds=seen_ago))
+
+
+def test_surfaces_have_names_owner_would_use():
+    assert surface_label(_b("host-mac", "Mac (Edward)", "mac")) == "Mac"
+    assert surface_label(_b("mac-app-1", "Work MacBook Pro", "mac")) == "Work MacBook Pro"
+    assert surface_label(_b("iphone-pwa-x", "iphone-pwa · iPhone", "iphone-pwa")) == "iPhone"
+    assert surface_label(_b("mac-web-x", "mac-web · MacIntel", "mac-web")) == "a Mac browser"
+    assert surface_label(_b("pi", "Hub", "pi-hub")) is None, "the hub is not Ellis"
+    assert surface_label(_b("disp", "Screen", "display")) is None
+
+
+def test_where_line_names_the_mac_he_is_on_and_the_others_recently():
+    beacons = [
+        _b("mac-app-1", "Work MacBook Pro", "mac", idle=20),
+        _b("iphone-pwa-x", "iphone-pwa · iPhone", "iphone-pwa", seen_ago=240, state="hidden"),
+        _b("mac-app-2", "My Laptop", "mac", seen_ago=30, idle=7200, state="idle"),
+        _b("host-mac", "Mac (Edward)", "mac", seen_ago=20, idle=90000, state="idle"),
+        _b("pi", "Hub", "pi-hub", idle=0),
+    ]
+    line = where_line(beacons, NOW)
+    assert line == "Ellis looks to be on their Work MacBook Pro (in use now); also iPhone 4m ago, My Laptop 2h ago"
+
+
+def test_where_line_when_he_is_away_says_where_he_was_last():
+    beacons = [_b("mac-app-2", "My Laptop", "mac", seen_ago=30, idle=1800, state="idle")]
+    assert where_line(beacons, NOW) == "Ellis is away; last on My Laptop 30m ago"
+    assert where_line([], NOW) is None
+
+
+def test_two_browsers_on_macs_fold_into_one_line_item():
+    beacons = [_b("mac-web-a", "mac-web · MacIntel", "mac-web", idle=5),
+               _b("mac-web-b", "mac-web · MacIntel", "mac-web", seen_ago=600, state="hidden")]
+    assert where_line(beacons, NOW) == "Ellis looks to be on a Mac browser (in use now)"

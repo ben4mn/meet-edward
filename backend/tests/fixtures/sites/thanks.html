@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Order confirmed</title></head>
+<body>
+<main><h1>Order confirmed</h1><p>Order #7002. A receipt is on its way to you.</p><p>The shop got: <span id="got"></span></p></main>
+<script>document.getElementById("got").textContent = new URLSearchParams(location.search).get("got") || "nothing";</script>
+</body>
+</html>

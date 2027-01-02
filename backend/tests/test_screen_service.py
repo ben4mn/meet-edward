@@ -1,9 +1,7 @@
-"""services/screen_service.py — Edward's screen on the Mac mini.
+"""services/screen_service.py — Edward's screen on the Mac.
 
-Why (2026-09-07, Ellis): the desk monitor is Edward's when Ellis is not at it.
-Two layers: a tile grid Edward composes (his default view) and whatever
-he puts on top — a website he navigates to (YouTube, Twitch), a picture,
-a movie, an alert. All of it is his call; nothing here schedules content.
+Two layers: what Edward composes (the default view) and whatever he puts on
+top — a picture, a movie, an alert. Nothing here schedules content.
 """
 
 from datetime import datetime, timedelta, timezone

@@ -1,9 +1,8 @@
-// R/G red (2026-09-26 review, "hidden desktop sidebar re-renders every
-// token"): the shell mounts the chrome for the size it is drawn at. On the
-// phone the desktop header and the chat sidebar (30–50 rows, each calling
-// useChat) were mounted under display:none and reconciled on every streamed
-// token — about three quarters of React's work per token. Now the phone gets
-// the presence bar only; md+ gets the header and, on chat, the sidebar.
+// The shell mounts the chrome for the size it is drawn at. On the phone the
+// desktop header and the chat sidebar (30–50 rows, each calling useChat) were
+// mounted under display:none and reconciled on every streamed token — about
+// three quarters of React's work per token. Now the phone gets the presence bar
+// only; md+ gets the header and, on chat, the sidebar.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -95,15 +94,22 @@ describe("ClientLayout", () => {
     desktop(false);
     await mount("/chat");
     assert.equal(has("[data-presence-cluster]"), true, "the presence bar");
-    assert.equal(has("[data-presence-desktop]"), false, "no hidden desktop header");
-    assert.equal(has('aside[aria-label="Conversations"]'), false, "no hidden desktop sidebar");
+    assert.equal(has("[data-presence-desktop]"), false, "no hidden desktop column");
+    assert.equal(has('[role="region"][aria-label="Conversations"]'), false, "no hidden desktop sidebar");
   });
 
-  it("on md+ mounts the header and, on chat, the sidebar — not the phone bar", async () => {
+  it("on md+ mounts one column with the flow, not the phone bar", async () => {
     desktop(true);
     await mount("/chat");
-    assert.equal(has("[data-presence-desktop]"), true, "the desktop header");
-    assert.equal(has('aside[aria-label="Conversations"]'), true, "the chat sidebar");
+    assert.equal(has("[data-presence-desktop]"), true, "Edward at its head");
+    assert.equal(has('[role="region"][aria-label="Conversations"]'), true, "the chat sidebar");
     assert.equal(has("[data-presence-cluster]"), false, "no hidden phone bar");
+  });
+
+  it("settings has its own list, so the column is a rail there", async () => {
+    desktop(true);
+    await mount("/settings");
+    assert.equal(has('[data-desktop-side="rail"]'), true);
+    assert.equal(has('[role="region"][aria-label="Conversations"]'), false);
   });
 });

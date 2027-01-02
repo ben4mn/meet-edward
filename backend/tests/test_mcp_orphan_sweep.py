@@ -1,9 +1,6 @@
-"""Every backend restart through launchd (``kickstart -k``) SIGKILLs uvicorn;
-the stdio MCP servers it spawned (``uv … whatsapp-mcp-server run main.py``
-and its python child, ``bun run …/apple-mcp/index.ts``) are re-parented to
-launchd and live on. On 2026-09-21 eight whatsapp-mcp chains from Aug 22 to
-Sep 20 were still running beside the live one. Startup now sweeps them.
-"""
+"""Every backend restart through launchd (``kickstart -k``) SIGKILLs uvicorn; the stdio MCP servers it
+spawned (``uv … whatsapp-mcp-server run main.py`` and its python child, ``bun run
+…/apple-mcp/index.ts``) are re-parented to launchd and live on. Startup now sweeps them."""
 
 from __future__ import annotations
 
@@ -46,12 +43,20 @@ def test_the_backend_itself_is_never_swept_even_if_its_command_mentions_a_server
 
 
 def test_a_server_another_app_runs_is_never_swept():
-    """apple-mcp under another app (Claude Desktop, an editor) or under a
-    second Edward is someone else's, not an orphan."""
+    """The sweep SIGTERMs what it finds, so it must only find servers an earlier backend abandoned."""
     rows = parse_ps_output(PS) + [
         (3000, 1, "/Applications/Claude.app/Contents/MacOS/Claude"),
         (3001, 3000, "/Users/me/.bun/bin/bun run /Users/me/apple-mcp/index.ts"),
-        (4000, 1, "/opt/homebrew/…/Python /Users/me/other-edward/backend/.venv/bin/uvicorn main:app --port 8001"),
+        (4000, 1, "/opt/homebrew/…/Python /Users/me/edward-worktrees/x/backend/.venv/bin/uvicorn main:app --port 8002"),
         (4001, 4000, "uv --directory /Users/me/whatsapp-mcp/whatsapp-mcp-server run main.py"),
+        (4002, 4001, "/Users/me/whatsapp-mcp/whatsapp-mcp-server/.venv/bin/python3 main.py"),
     ]
     assert orphaned_mcp_server_pids(rows, own_pid=41614) == {21421, 21424, 99}
+
+
+def test_a_server_whose_parent_is_not_in_the_listing_is_spared():
+    """A parent that vanished between ``ps`` lines (or a row ``ps`` cut) is not proof of abandonment:
+    only a chain that reaches pid 1 is."""
+    rows = [(1, 0, "launchd"), (7, 1, "uvicorn main:app"),
+            (50, 49, "/Users/me/.bun/bin/bun run /Users/me/apple-mcp/index.ts")]
+    assert orphaned_mcp_server_pids(rows, own_pid=7) == set()

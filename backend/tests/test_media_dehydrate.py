@@ -1,5 +1,4 @@
-"""Images and PDFs never stay in saved history (pings-media-spec §3.5; AREA 2
-tools-spec §5.6). At checkpoint each image/PDF block becomes a text line
+"""Images and PDFs never stay in saved history. At checkpoint each image/PDF block becomes a text line
 with what it showed and the ref to look at it again, in place, on a copy.
 
 (a) HumanMessage and ToolMessage blocks; (b) in place, so the attachment
@@ -20,13 +19,13 @@ B64 = "AAAA"
 
 @pytest.fixture(autouse=True)
 def look_installed(monkeypatch):
-    """AREA 2's look is the way back to a dehydrated image."""
+    """the look is the way back to a dehydrated image."""
     monkeypatch.setattr(dehydrate, "_look_available", lambda: True)
 
 
 def _ping_message():
     return _build_human_message("[PING] can you see that?", [
-        {"filename": "attachment:449321 · IMG_3533.heic · from Parker 7:20 pm", "mime_type": "image/jpeg", "data": B64},
+        {"filename": "attachment:449321 · IMG_1.heic · from Parker 7:20 pm", "mime_type": "image/jpeg", "data": B64},
         {"filename": "attachment:449400 · menu.pdf", "mime_type": "application/pdf", "data": B64},
     ])
 
@@ -63,7 +62,7 @@ class TestHuman:
         assert out.additional_kwargs["attachments"][0]["file_id"] == "f-123"
 
     def test_without_a_ref_a_persons_image_is_kept_whole(self):
-        """AREA 2's review fix (2026-10-11), kept at the merge: nothing could
+        """The review fix, kept at the merge: nothing could
         open it again, so something a person sent is kept rather than lost
         to every later turn."""
         msg = HumanMessage(content=[{"type": "text", "text": "hi"},
@@ -78,8 +77,7 @@ class TestHuman:
         assert out.content[0] == {"type": "text", "text": "[image — not kept in this history]"}
 
     def test_one_label_names_every_image_in_its_run(self):
-        """A look result names its target once, then its pages (AREA 2's
-        history_window rule, kept at the merge)."""
+        """A look result names its target once, then its pages."""
         img = {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": B64}}
         msg = ToolMessage(tool_call_id="c2", content=[{"type": "text", "text": "media:12 · 2 pages"}, img, dict(img)])
         [out] = dehydrate.strip_media_blocks([msg])
@@ -133,9 +131,9 @@ class TestCheckpoint:
         assert _checkpoint_messages(msgs)[0].content[2]["type"] == "image"
 
     def test_media_off_still_strips_a_look_result(self, monkeypatch):
-        """``EDWARD_MEDIA=off`` rolls back AREA 3's ping media; a ``look``
-        result is AREA 2's, and its base64 never stays in history
-        (tools-spec §5.6)."""
+        """``EDWARD_MEDIA=off`` rolls back the ping media; a ``look``
+        result is no ping's media, and its base64 never stays in history
+       ."""
         monkeypatch.setenv("EDWARD_MEDIA", "off")
         tm = ToolMessage(tool_call_id="c1", content=[
             {"type": "text", "text": "attachment:77 · image"},
@@ -144,7 +142,7 @@ class TestCheckpoint:
         assert out.content[1]["type"] == "text"
 
     def test_stripped_exactly_once_through_the_history_window(self, monkeypatch):
-        """The merge (2026-10-11): ``_checkpoint_messages`` strips media once,
+        """The merge: ``_checkpoint_messages`` strips media once,
         through ``history_window.strip_media_blocks``, which calls this module."""
         from services.graph import history_window
 

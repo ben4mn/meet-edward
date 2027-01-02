@@ -1,7 +1,6 @@
-"""Edward's hands in Ellis's own Chrome (2026-09-07, Ellis: "he can do anything
-on the machine I can do — I open a tab and log in for him, he takes over").
-A small extension in Chrome keeps a WebSocket to the backend and relays
-tabs + DevTools commands; the protocol and the routing decisions are pure."""
+"""Edward's hands in Ellis's own Chrome: a small extension keeps a WebSocket to
+the backend and relays tabs and DevTools commands; the protocol and the routing
+decisions are pure."""
 
 import asyncio
 import json
@@ -73,15 +72,15 @@ class TestLink:
             await task
 
 
-class TestTools:
-    def test_chrome_tools_are_always_available(self):
-        from services.graph.tools import BROWSER_TOOLS
-        names = {t.name for t in BROWSER_TOOLS}
-        assert {"browser_tabs", "browser_open", "browser_use_tab", "browser_find", "browser_done"} <= names
+async def test_what_he_types_is_not_in_the_log(monkeypatch, capsys):
+    """It may be a login Ellis gave him, or a message to somebody."""
+    class Link:
+        async def call(self, method, params=None, *, timeout=None):
+            return params
 
-    async def test_browser_tabs_explains_when_the_extension_is_not_connected(self, monkeypatch):
-        from services.graph import tools
-        monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
-        monkeypatch.setattr(bx, "connected", lambda: False)
-        out = await tools.browser_tabs.ainvoke({})
-        assert "extension" in out.lower() and "chrome" in out.lower() and "not connected" in out.lower()
+    monkeypatch.setenv("EDWARD_CHROME_HANDS", "on")
+    monkeypatch.setattr(bx, "_link", Link())
+    said = await bx.call("cdp", {"tabId": 7, "method": "Input.insertText", "params": {"text": "fixture-pass-1"}})
+    assert said["params"]["text"] == "fixture-pass-1"
+    log = capsys.readouterr().out
+    assert "fixture-pass-1" not in log and "tab 7: Input.insertText (redacted)" in log

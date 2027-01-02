@@ -1,26 +1,4 @@
-"""ChatClaude — Edward's LangChain adapter over the Anthropic Messages API.
-
-It has to fit the contract ``ChatCodexResponses`` set and the tool loops
-read (``services/graph/streaming.py``):
-
-* text deltas are ``AIMessageChunk.content``; thinking summaries are
-  ``additional_kwargs["reasoning_delta"]`` (the work rail's ``reasoning``
-  event); partial tool-call JSON is ``additional_kwargs["tool_args_delta"]``
-  (the ``tool_args_delta`` event); complete tool calls arrive once, on the
-  final chunk, as ``tool_call_chunks`` with the block index — the loop
-  collects ``chunk.tool_calls`` from every chunk, so a partial call on a
-  delta chunk would be executed;
-* the raw Anthropic content blocks of a response ride
-  ``additional_kwargs["claude_content"]`` and are replayed verbatim within
-  the turn that produced them (thinking signatures included), never after
-  it; ``strip_claude_thinking`` keeps checkpoints from growing with them;
-* thinking summaries also ride ``additional_kwargs["reasoning_items"]`` in
-  the Codex shape, so the trace, the journal and the screen read them;
-* ``usage_metadata`` is LangChain-standard with cache reads and writes.
-
-Every test drives a fake ``AsyncAnthropic`` (tests/fixtures/fake_anthropic);
-nothing reaches anthropic.com.
-"""
+"""ChatClaude — Edward's LangChain adapter over the Anthropic Messages API."""
 
 from __future__ import annotations
 
@@ -115,6 +93,13 @@ class TestSystemPrompt:
         assert system[1] == {"type": "text", "text": "DYN"}
         assert [m["role"] for m in msgs] == ["user"]
 
+    @pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-haiku-5-5",
+                                       "claude-fable-5-2"])
+    def test_every_routed_model_gets_the_dynamic_part_after_the_human(self, model):
+        """In the system prompt it would change the cached prefix every turn."""
+        system, msgs = _convert([_system("DYN"), HumanMessage(content="hi")], model=model)
+        assert len(system) == 1 and msgs[-1] == {"role": "system", "content": "DYN"}
+
     def test_the_last_human_message_carries_the_tail_cache_breakpoint(self):
         _, out = _convert([_system(), HumanMessage(content="older"), AIMessage(content="ok"),
                            HumanMessage(content="newest")])
@@ -197,7 +182,7 @@ class TestAssistantTurns:
         check) are scaffolding, not Ellis speaking: the turn's thinking and
         server-tool blocks still replay, the note rides in the tool-result
         turn, and the tail breakpoint and per-turn context stay on Ellis's
-        message (review 2026-10-11)."""
+        message."""
         from services.graph.history_window import scaffolding_note
 
         tc = {"id": "toolu_1", "name": "bash", "args": {"command": "ls"}, "type": "tool_call"}
@@ -219,6 +204,26 @@ class TestAssistantTurns:
         assert out[0]["content"][-1]["text"] == "research this" and "cache_control" in out[0]["content"][-1]
         assert out[1] == {"role": "system", "content": "DYN"}
         assert not any("cache_control" in b for b in out[-1]["content"])
+
+    @pytest.mark.parametrize("result", ["a b c", [{"type": "text", "text": "a b c"}]])
+    def test_a_note_goes_inside_the_result_while_a_server_tool_waits(self, result):
+        """The model called web_search and bash together: Anthropic runs the search only when bash's
+        result is back, and the message that brings it may hold nothing but results."""
+        from services.graph.history_window import scaffolding_note
+
+        tc = {"id": "toolu_1", "name": "bash", "args": {"command": "ls"}, "type": "tool_call"}
+        blocks = [{"type": "thinking", "thinking": "", "signature": "sig-1"},
+                  {"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x"}},
+                  {"type": "tool_use", "id": "toolu_1", "name": "bash", "input": {"command": "ls"}}]
+        msgs = [_system("DYN"), HumanMessage(content="research this"), _ai_with_blocks(blocks, tool_calls=[tc]),
+                ToolMessage(content=result, tool_call_id="toolu_1"),
+                scaffolding_note("[SYSTEM] Stop here: you are out of time.")]
+        _, out = _convert(msgs)
+        assert [m for m in out if m["role"] == "assistant"][-1]["content"] == blocks
+        assert out[-1] == {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "text", "text": "a b c"},
+                {"type": "text", "text": "[SYSTEM] Stop here: you are out of time."}]}]}
 
     def test_owners_own_next_message_still_closes_the_turn(self):
         tc = {"id": "toolu_2", "name": "bash", "args": {}, "type": "tool_call"}
@@ -415,9 +420,10 @@ class TestToolChoice:
         await llm.ainvoke([_system(), HumanMessage(content="hi")])
         return client.calls[0].get("tool_choice")
 
-    @pytest.mark.parametrize("model", ["claude-opus-5-5", "claude-sonnet-5-5"])
+    @pytest.mark.parametrize("model", ["claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+                                       "claude-fable-5-2"])
     @pytest.mark.parametrize("choice", ["required", "any", "zeta_tool", {"type": "function", "name": "zeta_tool"}])
-    async def test_forced_choices_become_auto_on_opus_and_sonnet_5_5(self, model, choice, caplog):
+    async def test_forced_choices_become_auto_where_the_model_rejects_them(self, model, choice, caplog):
         caplog.set_level(logging.INFO)
         sent = await self._sent(model, choice)
         assert sent["type"] == "auto"
@@ -462,9 +468,10 @@ class TestRequestShape:
         await _model(client, thinking_display="omitted").ainvoke([HumanMessage(content="hi")])
         assert client.calls[0]["extra_body"]["thinking"]["display"] == "omitted"
 
-    @pytest.mark.parametrize("model,expected", [("claude-opus-5-5", True), ("claude-sonnet-5-5", True),
+    @pytest.mark.parametrize("model,expected", [("claude-opus-5-6", True), ("claude-sonnet-5-6", True),
+                                                ("claude-opus-5-5", True), ("claude-sonnet-5-5", True),
                                                 ("claude-haiku-5-5", False)])
-    async def test_server_side_fallbacks_only_for_opus_and_sonnet_5_5(self, model, expected):
+    async def test_server_side_fallbacks_only_for_opus_and_sonnet(self, model, expected):
         client = FakeAnthropic([message([text("ok")], model=model)])
         await _model(client, model=model).ainvoke([HumanMessage(content="hi")])
         sent = client.calls[0]
@@ -539,7 +546,7 @@ class TestResponses:
         assert msg.response_metadata["stop_reason"] == "tool_use"
 
     async def test_unparseable_tool_input_is_marked_not_run_blind(self):
-        from services.codex_chat_model import INVALID_JSON_KEY
+        from services.claude_chat_model import INVALID_JSON_KEY
 
         client = FakeAnthropic([message([tool_use("toolu_1", "save_document", None, raw_json='{"title": "x", ')],
                                         stop_reason="tool_use")])
@@ -590,6 +597,24 @@ class TestResponses:
         assert msg.usage_metadata["input_tokens"] == 30
         assert msg.usage_metadata["output_tokens"] == 12
         assert msg.response_metadata["stop_reason"] == "end_turn"
+
+    async def test_what_he_wrote_before_a_search_is_handed_over_as_it_starts(self):
+        """A search runs inside the response, so the caller cannot see the line before it until the
+        whole answer is in."""
+        from services.claude_chat_model import ON_SERVER_TOOL
+
+        srv = tool_use("srvtoolu_1", "web_search", {"query": "x"}, server=True)
+        broken = message([text("Looking it up.")], error={"type": "overloaded_error", "message": "busy"})
+        whole = message([thinking("Plan."), text("Looking it up."), srv, text("Found it."), srv, text("Done.")])
+        got = []
+        token = ON_SERVER_TOOL.set(got.append)
+        try:
+            msg = await _model(FakeAnthropic([broken, whole]), retry_backoff=(0.0, 0.0)).ainvoke(
+                [HumanMessage(content="?")])
+        finally:
+            ON_SERVER_TOOL.reset(token)
+        assert got == ["Looking it up.", "Looking it up.Found it."]
+        assert msg.content == "Looking it up.Found it.Done."
 
     async def test_pause_turn_is_resumed_at_most_three_times(self):
         srv = lambda i: tool_use(f"srvtoolu_{i}", "web_search", {"query": "x"}, server=True)  # noqa: E731
@@ -794,7 +819,30 @@ class TestCheckpoint:
         assert out[4].additional_kwargs[CLAUDE_CONTENT_KEY][0]["thinking"] == "cur"
         assert old.additional_kwargs[CLAUDE_CONTENT_KEY]  # not mutated
 
-    def test_the_checkpoint_path_strips_both_providers(self):
+    def test_a_thread_from_the_gpt_days_still_loads_and_replays(self):
+        from langchain_core.load import dumps, loads
+        from services.graph.streaming import _checkpoint_messages
+
+        blob = {"type": "reasoning", "id": "rs_1", "encrypted_content": "gAAAAA-secret-blob",
+                "summary": [{"type": "summary_text", "text": "**Checking** the calendar."}]}
+        call = {"id": "call_abc|fc_123", "name": "schedule", "args": {"action": "calendar"}, "type": "tool_call"}
+        old = [HumanMessage(content="what's on today?"),
+               AIMessage(content="", tool_calls=[call], additional_kwargs={"reasoning_items": [blob]},
+                         response_metadata={"model": "gpt-6-astra", "usage": {"input_tokens_details": {}}}),
+               ToolMessage(content="Dentist at 3", tool_call_id="call_abc|fc_123"),
+               AIMessage(content="The dentist, at 3.", additional_kwargs={"reasoning_items": [blob]},
+                         response_metadata={"model": "gpt-6-astra"})]
+        loaded = [loads(dumps(m)) for m in old]
+        _, out = _convert([_system(), *loaded, HumanMessage(content="and tomorrow?")])
+        assert "gAAAAA" not in repr(out) and "reasoning" not in repr(out)
+        used, result = out[1]["content"][-1], out[2]["content"][0]
+        assert (used["type"], used["name"], used["input"]) == ("tool_use", "schedule", {"action": "calendar"})
+        assert result["tool_use_id"] == used["id"] and "Dentist at 3" in repr(result["content"])
+        assert out[3]["content"] == "The dentist, at 3." or out[3]["content"][0]["text"] == "The dentist, at 3."
+        saved = _checkpoint_messages([*loaded, HumanMessage(content="and tomorrow?"), AIMessage(content="Nothing.")])
+        assert "gAAAAA" not in repr(saved) and saved[3].content == "The dentist, at 3."
+
+    def test_the_checkpoint_path_strips_both(self):
         from services.claude_chat_model import CLAUDE_CONTENT_KEY
         from services.graph.streaming import _checkpoint_messages
 
@@ -830,7 +878,7 @@ class TestFallbackSpend:
     the attempt that produced the message; ``usage.iterations`` itemizes
     every attempt, and a mid-stream decline bills at normal rates. The
     fallback model (Opus 5, sticky for about an hour) bills at its own
-    rates. Until 2026-10-11 the declined attempt's tokens never reached the
+    rates. the declined attempt's tokens never reached the
     ledger, the cache line priced the fallback's tokens at Opus 5.5 rates,
     and the metadata had no cost at all (Opus 5 had no price)."""
 
@@ -878,9 +926,8 @@ class TestFallbackSpend:
         assert estimate_cost_usd("claude-opus-5-5", usage) == pytest.approx((100 * 4 + 10 * 20) / 1e6)
 
     def _capture(self, monkeypatch, caplog):
-        """The ``llm_calls`` rows the requests write — the only ledger a
-        Claude call reaches (``self.codex_rows`` must stay empty)."""
-        from services import codex_call_ledger, llm_spend
+        """The ``llm_calls`` rows the requests write."""
+        from services import llm_spend
 
         rows = []
 
@@ -888,10 +935,8 @@ class TestFallbackSpend:
             rows.append(dict(row))
             return True
 
-        self.codex_rows = []
         monkeypatch.setattr(llm_spend, "_insert", _insert)
         monkeypatch.setattr(llm_spend, "WRITES_ENABLED", True)
-        monkeypatch.setattr(codex_call_ledger, "schedule_call", lambda **row: self.codex_rows.append(row))
         caplog.set_level(logging.INFO, logger="services.claude_chat_model")
         return rows
 
@@ -932,7 +977,6 @@ class TestFallbackSpend:
         assert "model=claude-opus-5 " in line and "requested=claude-opus-5-5" in line
         assert "out=800" in line and "in=4100" in line
         assert f"usd={self._expected_cost():.4f}" in line
-        assert self.codex_rows == []
 
     async def test_a_sticky_fallback_without_iterations_is_priced_at_the_served_model(self, monkeypatch, caplog):
         from services import llm_spend
@@ -948,7 +992,6 @@ class TestFallbackSpend:
         assert rows[0]["model"] == "claude-opus-5"
         assert rows[0]["cost_usd"] == pytest.approx(opus_5)
         assert f"usd={opus_5:.4f}" in self._cache_line(caplog)
-        assert self.codex_rows == []
 
     async def test_a_normal_answer_keeps_the_requested_model(self, monkeypatch, caplog):
         from services import llm_spend
@@ -961,7 +1004,6 @@ class TestFallbackSpend:
         assert "requested_model" not in msg.response_metadata
         line = self._cache_line(caplog)
         assert "model=claude-opus-5-5 " in line and "requested=" not in line
-        assert self.codex_rows == []
 
 
 class TestNoToolsBound:
@@ -994,8 +1036,8 @@ class TestSseFraming:
     U+0085 unescaped inside a string, and httpx's ``aiter_lines`` splits on
     them too (``str.splitlines``): the cut ``data:`` line no longer parsed and
     its delta was dropped without a word — a piece of the answer, a tool's
-    arguments, a thinking block that then no longer matched its signature
-    (review 2026-10-11). The adapter splits the raw bytes, as the SDK's own
+    arguments, a thinking block that then no longer matched its signature.
+    The adapter splits the raw bytes, as the SDK's own
     decoder does."""
 
     ODD = "one\u2028two\u2029three\u0085four"

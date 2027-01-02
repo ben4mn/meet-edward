@@ -35,8 +35,8 @@ describe("PWA runtime caching", () => {
     assert.equal(handlerFor("/api/hub/photos/kitchen.jpg"), "NetworkOnly");
   });
 
-  // H3 (2026-09-27): every tab asks /build-id which build the server runs
-  // and reloads onto a new deploy; a cached answer would pin the old one.
+  // every tab asks /build-id which build the server runs and reloads onto a
+  // new deploy; a cached answer would pin the old one.
   it("never answers the build id from cache", () => {
     assert.equal(handlerFor("/build-id"), "NetworkOnly");
     assert.equal(handlerFor("/build-id?t=1727440000000"), "NetworkOnly");

@@ -1,4 +1,4 @@
-// Today's two requests (review 2026-09-26): an action hands back what the
+// Today's two requests: an action hands back what the
 // server said (a held send's `delivered`, its result text), and the feed
 // request gives up rather than hang with a stale, tappable feed on screen.
 

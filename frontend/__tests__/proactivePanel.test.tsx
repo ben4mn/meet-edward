@@ -1,6 +1,6 @@
-// Settings → Attention → Proactive (2026-09-26): the wakes he takes on his
-// own, the open loops (Done / Snooze, undoable), and the people and things
-// he tracks — on the design system, no raw colours.
+// Settings → Attention → Proactive: the wakes he takes on his own, the open
+// loops (Done / Snooze, undoable), and the people and things he tracks — on the
+// design system, no raw colours.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

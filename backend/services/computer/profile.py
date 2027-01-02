@@ -8,7 +8,7 @@ of Chrome's binary (exit 126), ``(deny lsopen)`` (``open -a`` fails -54),
 ``(deny appleevent-send)`` (Finder AE -600), ``(deny signal (target
 others))`` (kill of another session's process EPERM; own children still
 killable), and the TCP/unix denies on the database port. Verified on
-macOS 15 (2026-10-12): the read-deny on a literal holds through a symlink,
+macOS 15: the read-deny on a literal holds through a symlink,
 a relative or ``..`` path, ``cp -c`` (clone) and ``ln`` (hard link), and
 with ``file-write*`` on the same literal the file can't be moved away;
 ``(remote tcp "*:PORT")`` refuses IPv4 and IPv6 loopback alike.
@@ -18,7 +18,7 @@ path protects what sits there only while nothing above it can be renamed
 (review 2026-10-12: ``mv ~/code ~/code2`` carried the live repo and its
 key out from under both rules). Every directory above a write-denied root
 or a credential, up to ``/``, gets ``(deny file-write* (literal A))``:
-verified on macOS 15 (2026-10-12) that it refuses renaming or removing
+verified on macOS 15 that it refuses renaming or removing
 the directory itself while creating, renaming and removing files *inside*
 it still works. A ``subpath`` on a link's own path keeps the link from
 being removed or repointed (writes through it are matched where it
@@ -54,12 +54,16 @@ def render_profile(
     test_pg_socket: str = f"/private/tmp/.s.PGSQL.{TEST_PG_PORT}",
     app_ports: Optional[Sequence[int]] = None,
     chrome_glob: str = "/Applications/Google Chrome",
+    own: bool = False,
 ) -> str:
     """The profile text. Parameters exist so the sandbox test can render it
     against scratch paths and throwaway ports, never the live ones.
     ``app_ports`` defaults to ``rails.denied_ports()`` (Edward's API and the
     WhatsApp bridge); the directories above ``write_deny`` and
-    ``read_deny`` are pinned whatever is passed."""
+    ``read_deny`` are pinned whatever is passed. ``own``: the profile of the
+    owner's and Edward's own turns while ``EDWARD_OWN_INITIATIVE=free`` — app
+    launches allowed and AppleScript to every app but Google Chrome; every
+    other shell keeps both denies."""
     deny = write_deny if write_deny is not None else rails.write_deny_roots()
     secrets = read_deny if read_deny is not None else rails.read_deny_files()
     ports = list(app_ports) if app_ports is not None else list(rails.denied_ports())
@@ -100,16 +104,30 @@ def render_profile(
         ";; ------------------------------------------------------------- processes",
         ";; Never launch or script Google Chrome: a second instance hijacks",
         ";; `open -a` and `tell application \"Google Chrome\"`. The rail is the",
-        ";; bundle, not its path (review 2026-10-11): its executable is refused",
+        ";; bundle, not its path: its executable is refused",
         ";; wherever it sits (a download, a copy, a renamed bundle), and the",
         ";; installed bundle can't be read (copied), moved, linked or changed.",
         f'(deny process-exec (regex #"^{_scheme_str(chrome_glob)}[^/]*\\.app/") '
         f'(regex #"/{name}( Beta| Canary| Dev)?\\.app/Contents/MacOS/") '
         f'(regex #"/Contents/MacOS/{name}( Beta| Canary| Dev)?$"))',
         f'(deny file-read-data file-write* file-link (regex #"{bundle_re}"))',
-        "(deny lsopen)                 ;; no app launches via LaunchServices (open -a, open URL)",
-        "(deny appleevent-send)        ;; no AppleScript control of Messages, Mail, Chrome, …",
+    ]
+    if own:
+        lines += [
+            ";; His own shell: apps are his to launch and script — never Google",
+            ";; Chrome.",
+            '(deny appleevent-send (appleevent-destination "com.google.Chrome"))',
+        ]
+    else:
+        lines += [
+            "(deny lsopen)                 ;; no app launches via LaunchServices (open -a, open URL)",
+            "(deny appleevent-send)        ;; no AppleScript control of Messages, Mail, Chrome, …",
+        ]
+    lines += [
         "(deny signal (target others)) ;; signal only processes he started in this session",
+        ";; No mounts: `hdiutil attach -mountpoint <a protected dir>` put an image's",
+        ";; files in place of what the write-denies protect.",
+        "(deny file-mount)",
         ";; --------------------------------------------------------------- network",
         ";; Never a database of Edward's: production, nor the test cluster (its",
         ";; OS-user superuser trusts loopback; a superuser's server-side file reads and",
@@ -140,13 +158,15 @@ def _socket_paths(path: str) -> List[str]:
     return out
 
 
-def profile_path() -> Path:
-    return home.computer_dir() / "profile.sb"
+def profile_path(own: bool = False) -> Path:
+    return home.computer_dir() / ("profile-own.sb" if own else "profile.sb")
 
 
 def write_profile() -> Path:
-    """Write the live profile to ``~/.edward-computer/profile.sb``."""
-    path = profile_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_profile(), encoding="utf-8")
-    return path
+    """Write both live profiles to ``~/.edward-computer/`` (``profile.sb``
+    and ``profile-own.sb``); returns the full one's path."""
+    for own in (True, False):
+        path = profile_path(own)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(render_profile(own=own), encoding="utf-8")
+    return profile_path()

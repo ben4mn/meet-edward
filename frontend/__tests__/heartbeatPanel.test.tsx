@@ -7,7 +7,7 @@
 // - "Show message text" governs the full log and the event detail too.
 // - The full log and the configuration are sub-views (?view=log|config).
 
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -39,7 +39,13 @@ function ev(id: string, over: Record<string, unknown>) {
   };
 }
 
+// The digest is today's (in Ellis's zone), so an event "10 min ago" fell on
+// yesterday for the first ten minutes after midnight and the digest tests
+// failed then. The clock is pinned to a local noon (B7, 2026-12-20).
+const NOON = new Date(2026, 11, 16, 12, 0, 0).getTime();
+
 beforeEach(() => {
+  mock.timers.enable({ apis: ["Date"], now: NOON });
   storage.clear();
   mindEnabled = true;
   urls.length = 0;
@@ -65,11 +71,6 @@ beforeEach(() => {
       ];
       return json(url.includes("source=calendar") ? all.filter((e) => e.source === "calendar") : all);
     }
-    if (url.includes("/api/heartbeat/triage")) {
-      return json([{ id: "tc", cycle_number: 500, events_total: 3, layer_reached: 2, duration_ms: 1200,
-        haiku_input_tokens: 100, haiku_output_tokens: 10, created_at: new Date().toISOString() }]);
-    }
-    if (url.includes("/api/heartbeat/feedback")) return json([]);
     return new Response("[]", { status: 200 });
   }) as typeof fetch;
 });
@@ -77,6 +78,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   globalThis.fetch = originalFetch;
+  mock.timers.reset();
 });
 
 const present = (el: Element | null) => el !== null;
@@ -90,11 +92,12 @@ describe("HeartbeatPanel — the digest", () => {
     assert.equal(present(screen.queryByText("I looked at this on my next wake.")), true);
   });
 
-  it("keeps the old words and the cycle card with the mind off", async () => {
+  it("keeps the old words with the mind off, and never asks for a triage cycle", async () => {
     mindEnabled = false;
     render(<HeartbeatPanel />);
     await screen.findByText("Told you");
-    await screen.findByText(/last look at new messages/i);
+    assert.equal(present(screen.queryByText(/last look at new messages/i)), false);
+    assert.ok(urls.every((u) => !u.includes("/api/heartbeat/triage")), "the triage-cycle route is gone");
   });
 
   it("names a calendar event by its title and states status in one sentence", async () => {
@@ -136,9 +139,9 @@ describe("HeartbeatPanel — the full log", () => {
 });
 
 describe("HeartbeatPanel — the configuration", () => {
-  // The calendar listener is gone (2026-10-11): Edward reads the calendar
-  // from Calendar's own database whenever he needs it, so there is no
-  // Calendar track to switch on — only messages and email.
+  // The calendar listener is gone: Edward reads the calendar from Calendar's own
+  // database whenever he needs it, so there is no Calendar track to switch on —
+  // only messages and email.
   it("lists messages and email, and no Calendar track", async () => {
     render(<HeartbeatPanel view="config" />);
     await screen.findByText("Messages");

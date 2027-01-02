@@ -1,20 +1,11 @@
-"""The screen tools are always bound (Session H); the stage's tools
-(2026-09-28): compose_screen, say_on_screen, and Ellis's hold on the screen."""
+"""The screen tools are always bound (Session H); the stage's tools: compose_screen, say_on_screen, and
+Ellis's hold on the screen."""
 
 from datetime import datetime, timezone
 
 import pytest
 
 pytestmark = pytest.mark.unit
-
-
-def test_screen_tools_exist_and_are_always_available():
-    from services.graph.tools import SCREEN_TOOLS
-    names = {t.name for t in SCREEN_TOOLS}
-    assert names == {"show_on_screen", "clear_screen", "compose_screen", "say_on_screen", "reset_screen_layout",
-                     "look_at_screen", "bring_up_screen"}
-    src = open("services/tool_registry.py").read()
-    assert "SCREEN_TOOLS" in src, "screen tools must be in the always-available set"
 
 
 async def test_show_on_screen_tool_validates_and_calls_service(monkeypatch):
@@ -77,7 +68,7 @@ async def test_clear_screen_takes_a_screen_argument(monkeypatch):
     assert [c[0] for c in calls] == ["mini", "house"]
 
 
-# ---- the stage (2026-09-28) ------------------------------------------------------------
+# ---- the stage ------------------------------------------------------------
 
 UNTIL = datetime(2026, 9, 8, 1, 10, tzinfo=timezone.utc)  # 8:10 pm in Springfield
 
@@ -156,7 +147,7 @@ async def test_compose_screen_says_what_is_where(stage):
 async def test_compose_screen_reports_notes_and_refuses_an_empty_scene(stage):
     from services.graph import tools
     out = await tools.compose_screen.ainvoke({"pieces": [{"kind": "clock"}, {"kind": "weather"}]})
-    assert out.startswith("Your screen now: clock center; you stand on the floor.") and " Notes: " in out
+    assert out.startswith("Your screen now: clock center (drawn xl); you stand on the floor.") and " Notes: " in out
     assert "weather" in out
     out = await tools.compose_screen.ainvoke({"pieces": [{"kind": "weather"}]})
     assert out.startswith("Not changed:") and "weather" in out

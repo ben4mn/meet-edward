@@ -1,21 +1,7 @@
-"""Edward persona prompt contract (2026-07-07 prompt overhaul).
+"""Edward persona prompt contract."""
 
-Audit finding: Edward's live voice was his blandest prompt — the corporate
-"Enhanced Digital Workflow Assistant for Routine Decisions" DB default —
-while a genuinely Jarvis-grade prompt sat dead-shadowed in models/schemas.py
-and a well-written persona_service.py had zero callers. The triage
-classifier pulled hard toward passivity ("Be conservative: most messages
-should be DISMISS or NOTE", stated twice, no counterweight), the heartbeat
-inner mind had no persona at all, and the briefing voice differed by
-surface.
+import pytest
 
-Direction from Ellis: Jarvis to Iron Man — initiative with purpose, dry
-competence, anticipation, silence over filler.
-
-The legacy triage classifier and the heartbeat inner mind have since been
-removed (the heartbeat now hands each batch to the mind), so their prompt
-contracts went with them.
-"""
 
 # ---------------------------------------------------------------------------
 # S1 — system prompt code default (live DB row is patched separately)
@@ -34,13 +20,32 @@ def test_system_prompt_default_is_the_generic_owner_voice():
     assert "{OWNER}" in default
     assert "dry, warm, first person, brief" in default
     assert "act first" in default.lower()
-    assert "schedule it yourself without being asked" in default
+    # No tool it does not have.
+    from models.schemas import Settings
+
+    for text in (default, Settings.model_fields["system_prompt"].default):
+        assert "schedule_event" not in text
     # persona_service's best line is absorbed here
     assert "fawn" in default or "moralize" in default
 
 
+@pytest.mark.integration
+async def test_a_saved_identity_prompt_names_the_tool_he_has(clean_db):
+    """The live row is Ellis's own text: only the retired tool's name changes."""
+    from services.database import SettingsModel, async_session, init_db
+
+    async with async_session() as s:
+        s.add(SettingsModel(id="default", system_prompt="Mine. Book it yourself via schedule_event, always."))
+        await s.commit()
+    await init_db()
+    await init_db()
+    async with async_session() as s:
+        row = await s.get(SettingsModel, "default")
+    assert row.system_prompt == "Mine. Book it yourself via schedule, always."
+
+
 # ---------------------------------------------------------------------------
-# S4 — the morning is a wake, not a briefing template (Phase 7)
+# S4 — the morning is a wake, not a briefing template
 # ---------------------------------------------------------------------------
 
 
@@ -61,10 +66,12 @@ def test_morning_briefing_template_is_gone():
 def test_mind_prompt_encourages_quiet_initiative():
     from services.mind_service import MIND_SYSTEM_PROMPT
 
+    # His job, not triage — doing nothing is a choice, not the default; he picks his next look.
     low = MIND_SYSTEM_PROMPT.lower()
-    assert "silence is a feature" in low  # keep
-    assert "leave it" in low and "real outcome" in low
-    assert "wake_me" in low and "intention" in low
+    assert "## your job" in low
+    assert "a choice, not the default" in low
+    # He closes on a loop of his own — his choice of kind — not a bare wake_me.
+    assert "loop of your own" in low and "your choice" in low and "intentions" in low
 
 
 # ---------------------------------------------------------------------------

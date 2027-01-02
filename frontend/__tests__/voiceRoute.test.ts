@@ -1,7 +1,6 @@
-// R/G red (2026-09-26 review, "Listening after unmount"): leaving /chat
-// while live voice is on (a push tap, ⌘-shortcuts, back) left isVoiceMode
-// on — Today then read "Listening" with no mic open, queued messages held,
-// and /chat reopened the mic unasked. ChatContext ends voice on the route
+// Leaving /chat while live voice is on (a push tap, ⌘-shortcuts, back) left
+// isVoiceMode on — Today then read "Listening" with no mic open, queued messages
+// held, and /chat reopened the mic unasked. ChatContext ends voice on the route
 // change *away* from chat — never on "not on chat", which would break the
 // palette's Talk live (push /chat, then enter voice 60 ms later).
 

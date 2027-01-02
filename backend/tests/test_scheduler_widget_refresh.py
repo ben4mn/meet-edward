@@ -41,7 +41,7 @@ async def test_leftover_widget_refresh_event_runs_a_pulse(monkeypatch):
 
 
 async def test_the_nightly_tick_pulses_the_surfaces_afterwards(monkeypatch):
-    """Since the proactivity rebuild (2026-10-11) the only tick is the
+    """Since the proactivity rebuild the only tick is the
     nightly; it pulses the surfaces afterwards to set the morning scene.
     A retired tick (morning, a pre-mind kind) is cancelled, not run."""
     from services import expression_service, mind_service
@@ -77,11 +77,3 @@ async def test_the_nightly_tick_pulses_the_surfaces_afterwards(monkeypatch):
 def test_expression_pulse_cron_is_seeded():
     assert ("expression_pulse", scheduler_service.PULSE_CRON) in scheduler_service.EXTRA_CRON_EVENTS
     assert scheduler_service.PULSE_CRON == "*/15 * * * *"  # the tick is cheap; the pulse decides
-
-
-def test_a_pulse_seed_with_an_old_schedule_is_retired():
-    """Changing the cadence must not leave the old 30-minute row firing
-    next to the new one."""
-    assert scheduler_service.is_stale_pulse_seed("expression_pulse", "*/30 * * * *") is True
-    assert scheduler_service.is_stale_pulse_seed("expression_pulse", scheduler_service.PULSE_CRON) is False
-    assert scheduler_service.is_stale_pulse_seed("wakeup_tick", "*/30 * * * *") is False

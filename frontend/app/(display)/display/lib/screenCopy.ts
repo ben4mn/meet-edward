@@ -12,12 +12,6 @@ export function alertTimeLabel(t: string | null | undefined, now: Date = new Dat
   return t;
 }
 
-export function workersLabel(n: number | null | undefined): string {
-  if (n === null || n === undefined) return "—";
-  if (n <= 0) return "no workers";
-  return n === 1 ? "1 worker" : `${n} workers`;
-}
-
 const TRACK_WORDS: Readonly<Record<string, string>> = {
   imessage: "messages",
   calendar: "calendar",

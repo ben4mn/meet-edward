@@ -1,4 +1,4 @@
-"""The owner's calendar, read from Calendar's own database (2026-10-11).
+"""The owner's calendar, read from Calendar's own database.
 
 Why: apple-mcp's calendar call — a bun process driving Calendar over
 AppleScript — timed out 201 times in 8.4 days, and each timeout made a
@@ -29,7 +29,7 @@ good list. ``status()`` says which source served last (the health report's
 only; ``EDWARD_CALENDAR_DB`` points elsewhere (tests).
 
 Read-only: this module never writes the owner's calendar. Changes the owner asks for go
-through the EventKit helper (``eventkit_service``, 2026-10-11); ``event_by_id``
+through the EventKit helper (``eventkit_service``); ``event_by_id``
 re-reads the event a ``cal-<UUID>-<occurrence>`` id names, so the helper gets
 its title and occurrence as hints.
 """
@@ -125,7 +125,10 @@ def _user_tz():
 
 
 def _now() -> datetime:
-    return datetime.now(_user_tz())
+    # The one clock (an eval runs on its scenario's day; ).
+    from services import timezone_utils
+
+    return timezone_utils.now_utc().astimezone(_user_tz())
 
 
 def enabled() -> bool:
@@ -250,7 +253,7 @@ async def read_between(start: datetime, end: datetime, query: Optional[str] = No
     return events, stale
 
 
-_BY_ID_SQL = f"""
+_BY_ID_SQL = """
 SELECT o.event_id,
        COALESCE(o.occurrence_start_date, o.occurrence_date) AS s,
        MAX(o.occurrence_end_date) AS e,
@@ -320,11 +323,6 @@ def day_bounds(now: Optional[datetime] = None) -> Tuple[datetime, datetime]:
     start = datetime(local.year, local.month, local.day, tzinfo=tz)
     nxt = start.date() + timedelta(days=1)
     return start, datetime(nxt.year, nxt.month, nxt.day, tzinfo=tz)
-
-
-async def today_events() -> List[CalEvent]:
-    start, end = day_bounds()
-    return await events_between(start, end)
 
 
 async def today_display_events() -> Tuple[List[Dict[str, Any]], bool]:

@@ -1,17 +1,4 @@
-"""Pre-deploy review of the mind (2026-09-25), before ``mind_enabled`` runs
-this code unattended.
-
-* A wake that does not answer escalations (since 2026-10-11 every reason
-  but a mention: the nightly, a self wake, a manual one) is not shown the
-  escalations waiting on Ellis and does not stamp them: they wait for the
-  wake that can answer. It used to see them, be told not to push or message
-  anyone, and stamp them considered — so a message that arrived in that
-  window was swallowed.
-* A wake cancelled from outside (the scheduler's ``wait_for`` ran out while
-  it waited for the thread behind a long reflection, or mid-turn) still
-  leaves one ledger row saying so, counts an attempt on the escalations its
-  turn was served — none when no turn ran — and re-raises the cancellation.
-"""
+"""What must hold before ``mind_enabled`` runs this code unattended."""
 
 from __future__ import annotations
 
@@ -239,7 +226,7 @@ async def test_a_cancelled_pulse_writes_no_mind_row(monkeypatch):
     books = _stub(monkeypatch, ms, chat)
     with pytest.raises(asyncio.TimeoutError):
         await asyncio.wait_for(
-            ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces", tools=("update_widget",),
+            ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces",
                     turn_source="pulse", skip_extraction=True, record=False),
             timeout=0.2)
     assert books["rows"] == []
@@ -286,7 +273,7 @@ async def test_a_cancelled_wake_settles_its_books_in_the_database(clean_db, monk
 
 
 def test_there_is_no_morning_family_brief_any_more():
-    """The morning tick is gone (2026-10-11), and with it the family brief
+    """The morning tick is gone, and with it the family brief
     on the shared house screen."""
     import services.mind_service as ms
 

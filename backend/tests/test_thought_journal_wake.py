@@ -1,13 +1,4 @@
-"""A wake that acts writes one journal entry; Ellis reads it, judges it, and
-finds it on Today (2026-09-25).
-
-The wake still writes its ledger row and still runs in its own thread; the
-entry is an extra ``edward_thought`` conversation built from the turn's
-record (``TurnRecord.actions`` / ``reasoning``) and his closing sentences.
-Its id rides on the ledger row (``detail.thought_id``), the conversations
-API marks it with a ``thought`` field (with Ellis's verdict), the mind's log
-carries ``thought_id``, and Today's digest links to it.
-"""
+"""A wake that acts writes one journal entry; Ellis reads it, judges it, and finds it on Today."""
 
 from __future__ import annotations
 
@@ -38,7 +29,7 @@ def _pack(**kw):
         now=NOW, reason="mention", last_wake_at=None, attention={"owner_present": False},
         messages=[{"sender": "+15550001", "chat_identifier": "chat123", "chat_name": "Family",
                    "text": "@edward is Ellis free at 3?", "is_from_me": False}],
-        calendar=["14:00 1:1 with Dana"], board="", notes="", pushes="", verdicts=[], thoughts=[], actions=[],
+        calendar=["14:00 1:1 with Dana"], board="", notes="", pushes="", thoughts=[], actions=[],
         surfaces={}, escalations=[{"id": "ev-1", "sender": "Parker", "chat": "Family",
                                    "text": "@edward is Ellis free at 3?", "at": NOW.isoformat()}],
         state_document=None, extra=None,
@@ -76,7 +67,7 @@ def _fake_chat(actions, text=CLOSING, reasoning=("**Reading**\n\nParker asked wh
 
         calls.append(kw)
         rec = turn_ledger.begin_turn(conversation_id=kw["conversation_id"], source=kw["turn_source"],
-                                     model="m", provider="openai", message=kw["message"])
+                                     model="m", message=kw["message"])
         for i, r in enumerate(reasoning):
             rec.note_reasoning(_reasoning(r, f"r{i}"))
         for a in actions:
@@ -146,7 +137,7 @@ def test_the_prompt_asks_for_a_why_owner_can_read():
     assert "End with one line saying what you did and why." not in MIND_SYSTEM_PROMPT
     assert "two or three plain sentences for Ellis" in MIND_SYSTEM_PROMPT
     assert "what you noticed, what you decided, and why" in MIND_SYSTEM_PROMPT
-    assert "When you leave it alone, one line is enough." in MIND_SYSTEM_PROMPT
+    assert "If nothing would help right now, say so in a line" in MIND_SYSTEM_PROMPT
     assert "Then one line on what you did and why." not in render_pack(_pack())
 
 
@@ -237,7 +228,7 @@ async def test_the_pulse_never_writes_an_entry(clean_db, monkeypatch):
     ms = _stub(monkeypatch, _fake_chat([PUSH, {"name": "update_widget", "args": {"sections": []},
                                                "result": "Widget updated with 1 section(s)."}]))
     out = await ms.wake("surfaces", message="[PULSE] tick", conversation_id="edward-surfaces",
-                        tools=["update_widget", "send_push_notification"], turn_source="pulse",
+                        turn_source="pulse",
                         skip_extraction=True, record=False)
     assert out["ok"] is True and not out.get("thought_id")
     assert await _entries() == []
@@ -248,7 +239,7 @@ async def test_a_wake_with_its_own_trigger_that_leaves_a_note_is_journaled_witho
                                                                                                    monkeypatch):
     ms = _stub(monkeypatch, _fake_chat([NOTE], text="Quinn asked for the link at 2:10 pm; I left Ellis a note."))
     out = await ms.wake("speak", message="[SPEAK] Quinn asked for your referral link at 2:10 pm",
-                        conversation_id=ms.SPEAK_CONVERSATION_ID, tools=list(ms.legacy_speak_tools("note")),
+                        conversation_id=ms.SPEAK_CONVERSATION_ID,
                         turn_source="mind", record=False)
     tid = out["thought_id"]
     entries = await _entries()
@@ -270,7 +261,7 @@ async def test_a_wake_that_sent_then_timed_out_is_still_journaled(clean_db, monk
         from services import turn_ledger
 
         rec = turn_ledger.begin_turn(conversation_id=kw["conversation_id"], source=kw["turn_source"],
-                                     model="m", provider="openai", message=kw["message"])
+                                     model="m", message=kw["message"])
         rec.note_tool(SEND["name"], SEND["result"])
         rec.note_action(SEND["name"], SEND["args"], SEND["result"])
         try:
@@ -320,7 +311,7 @@ async def test_the_journal_never_fails_or_holds_up_a_wake(clean_db, monkeypatch)
 # ------------------------------------------------------------ Ellis's side --
 
 @pytest.mark.integration
-async def test_conversations_api_marks_entries_with_their_verdict(clean_db, monkeypatch):
+async def test_conversations_api_marks_entries(clean_db, monkeypatch):
     from services.conversation_service import create_conversation
 
     ms = _stub(monkeypatch, _fake_chat([SEND]))
@@ -336,25 +327,15 @@ async def test_conversations_api_marks_entries_with_their_verdict(clean_db, monk
         by_id = {x["id"]: x for x in r.json()["conversations"]}
         thought = by_id[tid]["thought"]
         assert thought == {"kind": "mind_action", "ledger_id": lid, "reason": "mention",
-                           "acted_at": thought["acted_at"], "outward": True, "verdict": None, "reached": True}
+                           "acted_at": thought["acted_at"], "outward": True, "reached": True, "rested": None}
         assert thought["acted_at"].endswith("Z")
         assert by_id["edward-mind"]["thought"] is None
         assert by_id["broken"]["thought"] is None
 
-        r = await c.post("/api/mind/verdict", json={"ledger_id": lid, "verdict": "right_call"})
-        assert r.status_code == 200, r.text
-        r = await c.post("/api/mind/verdict", json={"ledger_id": lid, "verdict": "wrong_call",
-                                                    "note": "don't answer for me"})
-        assert r.status_code == 200, r.text
-
-        r = await c.get("/api/conversations?group=edwards")
-        by_id = {x["id"]: x for x in r.json()["conversations"]}
-        assert by_id[tid]["thought"]["verdict"] == "wrong_call"
-
         r = await c.get(f"/api/conversations/{tid}")
         assert r.status_code == 200, r.text
         body = r.json()
-        assert body["thought"]["verdict"] == "wrong_call" and body["thought"]["ledger_id"] == lid
+        assert body["thought"]["ledger_id"] == lid
         assert body["messages"][0]["role"] == "assistant"
         assert body["messages"][0]["content"].startswith("**Why I looked**")
 
@@ -364,7 +345,7 @@ async def test_conversations_api_marks_entries_with_their_verdict(clean_db, monk
 
 @pytest.mark.integration
 async def test_the_api_says_whether_an_entry_reached_someone(clean_db):
-    """``thought.reached`` (followups L3, 2026-09-27): a note or a held send
+    """``thought.reached``: a note or a held send
     is outward but reached nobody, and the "reached out" chip reads this,
     not ``outward``. An entry written before the field says ``null`` —
     unknown, never a guess from ``outward``."""
@@ -388,17 +369,6 @@ async def test_the_api_says_whether_an_entry_reached_someone(clean_db):
         r = await c.get("/api/conversations/note-only")
         assert r.status_code == 200, r.text
         assert r.json()["thought"]["reached"] is False
-
-
-@pytest.mark.integration
-async def test_a_verdict_on_an_entry_reaches_the_next_pack(clean_db, monkeypatch):
-    ms = _stub(monkeypatch, _fake_chat([SEND]))
-    out = await ms.wake("mention")
-    await ms.record_verdict(out["ledger_id"], "wrong_call", "don't answer for me")
-    verdicts = await ms._verdicts_source(None)
-    v = next(v for v in verdicts if v["kind"] == "mind_verdict")
-    assert v["verdict"] == "wrong_call" and v["note"] == "don't answer for me"
-    assert v["about"].startswith("mention: acted — Parker asked me directly")
 
 
 # ------------------------------------------------------------------ Today --

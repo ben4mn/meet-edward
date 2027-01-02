@@ -1,8 +1,8 @@
-// A table still being written (2026-09-26 review): while Edward streams, a
-// table's header row arrives before its separator, and until the separator
-// is complete GFM renders the row as literal pipes ("| Week | Miles | Long").
-// A stopped answer kept them forever. The half-built table is held back
-// while live and dropped once he was stopped.
+// A table still being written: while Edward streams, a table's header row
+// arrives before its separator, and until the separator is complete GFM renders
+// the row as literal pipes ("| Week | Miles | Long"). A stopped answer kept them
+// forever. The half-built table is held back while live and dropped once he was
+// stopped.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

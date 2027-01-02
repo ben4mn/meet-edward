@@ -1,6 +1,6 @@
 """Provenance — "how do you know that?" answered from records, never narration.
 
-Why (2026-09-24): another assistant, asked how it knew something
+Why: another assistant, asked how it knew something
 from a user's texts, said it only saw "the incoming notification stream".
 It had synced their whole chat.db. It described its own plumbing from
 nothing, and that one false sentence cost more trust than any capability
@@ -22,7 +22,7 @@ say, ending with the rule that the answer comes from them.
 * ``also`` — later sources that reinforced the same memory (the first
   source stays on top; at most ``MAX_ALSO``).
 
-Folded engine rows (Phase 8a) keep ``source_conversation_id="fold:<table>:<id>"``
+Folded engine rows keep ``source_conversation_id="fold:<table>:<id>"``
 and are named as such.
 """
 
@@ -131,8 +131,8 @@ def merge_source_ref(existing: Optional[str], new: Optional[str]) -> Optional[st
     """A reinforced memory keeps where it first came from; the new source
     joins ``also`` (newest last, at most ``MAX_ALSO``).
 
-    A row with no readable provenance (stored before 2026-09-24) keeps
-    ``unrecorded`` on top (2026-09-27): returning ``new`` made the first
+    A row with no readable provenance (stored before this was kept) keeps
+    ``unrecorded`` on top: returning ``new`` made the first
     source to repeat it its origin — a row from the owner's chat came to
     read as a wake's, and a wake's ref decides whose instruction a row is."""
     if not new:
@@ -159,7 +159,7 @@ def describe_origin(origin: Optional[str], about: Optional[str]) -> str:
 
 def fold_source(source_conversation_id: Optional[str]) -> Optional[Tuple[str, str]]:
     """``fold:<table>:<id>`` → (table, id): a row folded from a retired
-    engine table in Phase 8a."""
+    engine table."""
     s = source_conversation_id or ""
     if not s.startswith("fold:"):
         return None
@@ -173,7 +173,7 @@ def _fmt_time(value: Any) -> str:
     """A stored time (UTC; naive is UTC) as the owner's clock, named: "Wed
     2026-10-07 6:58 pm CDT". The old cut at 20 characters dropped the
     " UTC", so an evening find read as a time five hours later — the next
-    day's after 7 pm in US Central time (judgement check, 2026-10-11)."""
+    day's after 7 pm in US Central time (judgement check)."""
     if not value:
         return "not recorded"
     try:
@@ -195,7 +195,7 @@ def format_record(i: int, r: Dict[str, Any]) -> List[str]:
         f"{i}. memory {m.get('id')} — \"{m.get('content')}\"",
         f"   origin/about: {m.get('origin') or 'heard'}/{m.get('about') or 'owner'} "
         f"({describe_origin(m.get('origin'), m.get('about'))}) · source_type: {m.get('source_type') or '?'} "
-        f"· confidence {conf_s} · tier {m.get('tier') or 'observation'} "
+        f"· confidence {conf_s} "
         f"(reinforced {int(m.get('reinforcement_count') or 0)}×)",
         f"   stored: {_fmt_time(m.get('created_at'))}",
     ]
@@ -224,7 +224,7 @@ def format_record(i: int, r: Dict[str, Any]) -> List[str]:
     if ref:
         lines.append(f"   source_ref: {json.dumps(ref, separators=(', ', ': '), default=str)}")
     else:
-        lines.append("   source_ref: not recorded (stored before 2026-09-24, or by a path that does not record one)")
+        lines.append("   source_ref: not recorded (stored before this was kept, or by a path that does not record one)")
     return lines
 
 
@@ -323,8 +323,11 @@ def wake_source_fields(reason: str, escalations: Optional[List[Dict[str, Any]]] 
 def turn_source_ref(kind: str, *, conversation_id: Optional[str] = None,
                     profile: Optional[str] = None) -> Optional[str]:
     """The ``source_ref`` JSON for a memory written now: the current turn
-    (if any), the caller's ``source_context``, and what was passed in."""
+    (if any), the errand it is on (``errands.source_fields``, so a stop finds
+    what was promised for it), the caller's ``source_context``, and what was
+    passed in."""
     turn_id = turn_source = None
+    extra = current_source_context()
     try:
         from services.turn_ledger import current_turn
 
@@ -332,11 +335,13 @@ def turn_source_ref(kind: str, *, conversation_id: Optional[str] = None,
         if rec is not None:
             turn_id, turn_source = rec.id, rec.source
             conversation_id = conversation_id or rec.conversation_id
+        from services import errands
+
+        extra = {**errands.source_fields(), **extra}
     except Exception:  # noqa: BLE001 — provenance never breaks a write
         pass
     return dump_source_ref(build_source_ref(kind, conversation_id=conversation_id, turn_id=turn_id,
-                                            turn_source=turn_source, profile=profile,
-                                            extra=current_source_context()))
+                                            turn_source=turn_source, profile=profile, extra=extra))
 
 
 # ------------------------------------------------------------------ I/O --

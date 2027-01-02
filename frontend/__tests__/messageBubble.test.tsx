@@ -1,7 +1,7 @@
-// A chat message as Ellis sees it (2026-09-26): his own words in a neutral,
-// high-contrast bubble (emerald is Edward's); Edward's answer without a
-// bubble, its work rail above it, and — once finished — Copy, Retry and Read
-// aloud underneath. Links into the app stay in the app.
+// A chat message as Ellis sees it: his own words in a neutral, high-contrast
+// bubble (emerald is Edward's); Edward's answer without a bubble, its work rail
+// above it, and — once finished — Copy, Retry and Read aloud underneath. Links
+// into the app stay in the app.
 
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -78,9 +78,40 @@ describe("MessageBubble", () => {
   });
 });
 
-// 2026-09-26 review: Read aloud cancelled while the voice was still being
-// made — or the thread left — still played a moment later, with no Stop on
-// screen. The request is aborted and a late clip is never played.
+// Read aloud cancelled while the voice was still being made — or the thread left
+// — still played a moment later, with no Stop on screen. The request is aborted
+// and a late clip is never played. 2026-12-21: what he asked is answered under
+// the message he asked it in.
+describe("a question under his message", () => {
+  const ask = {
+    id: "n-fence", question: "Cedar or pine?", pick: 0, why: "it lasts twice as long", answer: null,
+    choices: [{ label: "Cedar", fact: "$3,900" }, { label: "Pine", fact: "$2,700" }],
+  };
+
+  it("asks it with its choices; of two cards, the box of each says which one his words answer", async () => {
+    const paint = { ...ask, id: "n-paint", question: "Which paint?", choices: [{ label: "White", fact: null }, { label: "Sand", fact: null }] };
+    render(<MessageBubble message={{ ...ANSWER, content: "Both bids are in.", asks: [ask, paint] }} />);
+    await screen.findByRole("button", { name: /^Cedar/ });
+    assert.equal(present(screen.queryByText("Cedar or pine?")), true);
+    fireEvent.click(screen.getAllByRole("button", { name: "Something else…" })[1]);
+    const box = screen.getByRole("textbox", { name: "Your answer" });
+    assert.equal(document.activeElement === box, true);
+    assert.equal(present(box.closest("div.max-w-xl")!.textContent!.match(/Which paint\?/)), true);
+  });
+
+  it("does not ask twice what the message already asks", async () => {
+    render(<MessageBubble message={{ ...ANSWER, content: "Both bids are in. Cedar or pine?", asks: [ask] }} />);
+    await screen.findByRole("button", { name: /^Cedar/ });
+    assert.equal(screen.getAllByText(/Cedar or pine\?/).length, 1);
+  });
+
+  it("answered, it says what he picked", async () => {
+    render(<MessageBubble message={{ ...ANSWER, asks: [{ ...ask, id: "n-fence-2", answer: { text: "Pine", choice: 1, thread: "t" } }] }} />);
+    assert.equal(present(await screen.findByText("You picked Pine.")), true);
+    assert.equal(present(screen.queryByRole("button", { name: /^Cedar/ })), false);
+  });
+});
+
 describe("Read aloud, cancelled while loading", () => {
   const originalFetch = globalThis.fetch;
   const g = globalThis as unknown as { Audio?: unknown };
@@ -153,8 +184,8 @@ describe("Read aloud, cancelled while loading", () => {
   });
 });
 
-// 2026-09-26 review: a turn stopped before any answer text had no Retry —
-// only "You stopped me here." — so Ellis retyped the question on his phone.
+// A turn stopped before any answer text had no Retry — only "You stopped me
+// here." — so Ellis retyped the question on his phone.
 describe("a turn stopped before it answered", () => {
   it("offers Try again beside 'You stopped me here.'", () => {
     let retried = "";
@@ -186,9 +217,9 @@ describe("a table still being written", () => {
   });
 });
 
-// 2026-09-26 review: a voice memo was the browser's native <audio controls>
-// — a grey system pill squeezed into the bubble. It is a small player now:
-// play / pause, progress, and the length in tabular numbers.
+// A voice memo was the browser's native <audio controls> — a grey system pill
+// squeezed into the bubble. It is a small player now: play / pause, progress,
+// and the length in tabular numbers.
 describe("a voice memo", () => {
   const memo: Message = {
     id: "u-memo",

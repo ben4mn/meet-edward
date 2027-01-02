@@ -7,8 +7,8 @@ export interface WakeInfo {
 }
 
 const LABELS: Record<string, string> = {
-  // The one tick since the proactivity rebuild (2026-10-11); the rest stay
-  // so an old payload still reads.
+  // The one tick since the proactivity rebuild; the rest stay so an old payload
+  // still reads.
   nightly: "Nightly reflection",
   morning: "Morning wake",
   evening: "Evening wake",

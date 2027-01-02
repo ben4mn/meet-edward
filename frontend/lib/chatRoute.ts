@@ -34,3 +34,17 @@ export function withoutVoiceParam(search: string): string {
   const rest = params.toString();
   return rest ? `?${rest}` : "";
 }
+
+/**
+ * Where the composer sits: under the hero, as one centred group,
+ * on a new and empty chat; at the bottom once there is anything to read.
+ */
+export function chatLayout(s: {
+  messages: number;
+  conversationId: string | undefined | null;
+  isVoiceMode: boolean;
+  isLoadingConversation: boolean;
+}): "centered" | "docked" {
+  if (s.messages > 0 || s.conversationId || s.isVoiceMode || s.isLoadingConversation) return "docked";
+  return "centered";
+}

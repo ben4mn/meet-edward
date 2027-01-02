@@ -12,8 +12,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, List, Sequence, Set
 
 MENTION_WAKE_DELAY_S = 0.0
 MESSAGES_WAKE_DELAY_S = 60.0
@@ -40,8 +39,8 @@ def _text(event) -> str:
     return str(getattr(event, "summary", "") or "")
 
 
-# Only an iMessage can ask Edward anything (2026-10-11, the integrations
-# audit): an email's subject, a Gmail message or a shared calendar title is
+# Only an iMessage can ask Edward anything:
+# an email's subject, a Gmail message or a shared calendar title is
 # anyone's text, and an @edward there bought an immediate, paid mention wake
 # that had to reply, for an event with no chat. Such a row is an ordinary
 # event, kept for the noticer.
@@ -54,7 +53,7 @@ def _can_ping(event) -> bool:
 
 def _is_mention(event, mention_re) -> bool:
     """On the whole message: the summary is cut at 200 characters, and an
-    ask past that was not seen (2026-10-11). iMessage only."""
+    ask past that was not seen. iMessage only."""
     return _can_ping(event) and bool(mention_re.search(_full_text(event)))
 
 
@@ -85,9 +84,9 @@ def _raw(event) -> dict:
 
 def _is_edwards_echo(event) -> bool:
     """Edward's own send echoed back by iCloud — not the owner writing. The
-    listener says so structurally (``raw_data.edward_echo``, 2026-10-11:
+    listener says so structurally (``raw_data.edward_echo``:
     the ROWID the transport read back, an in-flight send, the ledger); a
-    from-me message that carries Edward's signature is his too (2026-09-24)."""
+    from-me message that carries Edward's signature is his too."""
     if not getattr(event, "is_from_user", False):
         return False
     if _raw(event).get("edward_echo"):
@@ -113,7 +112,7 @@ def identity_filter(events: Sequence[Any], *, mention_re) -> IdentityVerdict:
 
     * ``is_from_user`` → dismissed, unless it is the owner pinging Edward: in
       their self-chat (``raw_data.owner_direct``) or with an ``@edward``
-      anywhere (2026-10-11: their own @edward used to be dropped here). Both
+      anywhere (their own @edward used to be dropped here). Both
       are mentions.
     * Edward's own send echoed back (``raw_data.edward_echo``, or from-me
       and signed) → dismissed, never a ping, and never taken for the owner
@@ -121,7 +120,7 @@ def identity_filter(events: Sequence[Any], *, mention_re) -> IdentityVerdict:
     * a row the ping runner already owns (``raw_data.ping``) → dismissed.
     * a chat the owner replied in during this batch → its inbound messages
       are dismissed (they are already there). The owner pinging Edward is
-      not the owner replying (2026-10-11): their mention or self-chat line
+      not the owner replying: their mention or self-chat line
       never silences a friend in the same batch.
     * one mention per chat survives; the rest of that chat's mentions are
       dismissed as duplicates.
@@ -179,15 +178,12 @@ async def _release_standdowns_for(mentions: Sequence[Any]) -> None:
     chats.discard(None)
     if not chats:
         return
-    try:
-        from services.heartbeat.triage_service import _get_active_standdown, _release_standdown
-    except Exception as exc:  # noqa: BLE001
-        print(f"[Heartbeat] mind cycle: stand-down helpers unavailable: {exc}")
-        return
+    from services.heartbeat.standdown import get_active_standdown, release_standdown
+
     for chat in chats:
         try:
-            if await _get_active_standdown(chat) is not None:
-                await _release_standdown(chat)
+            if await get_active_standdown(chat) is not None:
+                await release_standdown(chat)
         except Exception as exc:  # noqa: BLE001
             print(f"[Heartbeat] mind cycle: could not release the stand-down on {chat}: {exc}")
 
@@ -197,7 +193,6 @@ async def run_mind_cycle(pending_events: Sequence[Any], *, session, cycle_number
     from services import mind_service
 
     verdict = identity_filter(pending_events, mention_re=mention_re)
-    now = datetime.utcnow()
     for event in verdict.dismissed:
         event.triage_status = "dismissed"
     for event in verdict.keep + verdict.mentions:
@@ -215,11 +210,11 @@ async def run_mind_cycle(pending_events: Sequence[Any], *, session, cycle_number
     }
     # A fresh @edward mention is a re-invitation into a chat that told Edward
     # to stand down — the old path released it the same way. The send
-    # tools refuse a stood-down chat in autonomous turns (2026-09-24), so
+    # tools refuse a stood-down chat in autonomous turns, so
     # without this the mention wake could not answer.
     await _release_standdowns_for(verdict.mentions)
     if verdict.mentions:
-        # The mentions' own ids ride along (2026-09-26): a retry or a
+        # The mentions' own ids ride along: a retry or a
         # follow-up whose mention is gone (Done on Today, answered, given
         # up) must not be forced to reply into that thread.
         mind_service.request_wake("mention", delay_s=MENTION_WAKE_DELAY_S, required_tools=["send_imessage"],

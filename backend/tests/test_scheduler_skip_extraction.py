@@ -1,12 +1,4 @@
-"""A scheduled event can opt its turn out of memory extraction.
-
-The daily memory-health report runs as a scheduled event so Ellis lands in a
-readable conversation when he taps the push. Its trigger is a wall of
-figures about the memory store itself; extracting memories from that would
-add a row like "Edward's store has 1,522 live memories" every morning.
-``event_metadata`` ``{"skip_extraction": true}`` turns extraction off for
-that turn only.
-"""
+"""A scheduled event can opt its turn out of memory extraction."""
 
 from __future__ import annotations
 

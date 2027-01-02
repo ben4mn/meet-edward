@@ -1,11 +1,12 @@
 "use client";
 
-// Edward's answers, rendered (2026-09-26). The components map is hoisted and
-// the whole component memoised, so only the message that is streaming
-// re-parses. One body size (text-body, 15/22) in Inter; headings on the type
-// scale; tables and code may run wider than the reading column on desktop.
-// Links: into the app → next/link, same tab; off the app → new tab with ↗;
-// a stored file → a download chip (lib/answerText.ts classifyLink).
+// Edward's answers, rendered. The components map is hoisted and the whole
+// component memoised, so only the message that is streaming re-parses. One body
+// size (text-body, 15/22) in Inter; headings on the type scale; tables and code
+// may run wider than the reading column on desktop. Links: into the app →
+// next/link, same tab; off the app → new tab with ↗; a stored file → a download
+// chip (lib/answerText.ts classifyLink). A ```ui block is an interface he wrote,
+// drawn live (AnswerUi).
 
 import React, { memo, useCallback, useState, type ReactNode } from "react";
 import Link from "next/link";
@@ -15,6 +16,8 @@ import { PrismAsync as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { ArrowUpRight, Check, Copy, Download } from "lucide-react";
 import { classifyLink } from "@/lib/answerText";
+import { UI_LANG, remarkUiBlocks } from "@/lib/answerUi";
+import { AnswerUi } from "./AnswerUi";
 
 // Prism with every language (refractor) is ~200 kB gzipped, most of /chat's
 // first load, and no first paint needs it (2026-09-26 perf pass). PrismAsync
@@ -115,6 +118,9 @@ const COMPONENTS: Components = {
     const isBlock = Boolean(match) || raw.endsWith("\n") || codeString.includes("\n");
     if (isBlock) {
       const language = match?.[1] || "text";
+      if (language === UI_LANG) {
+        return <AnswerUi html={codeString} closed={(props as Record<string, unknown>)["data-closed"] === "yes"} />;
+      }
       return (
         <div className={`my-4 overflow-hidden rounded-md border border-white/[.06] bg-[#0f141b] shadow-e1 ${BREAKOUT}`}>
           <div className="flex h-9 items-center justify-between pl-3.5 pr-1">
@@ -211,7 +217,7 @@ const COMPONENTS: Components = {
   },
 };
 
-const REMARK = [remarkGfm];
+const REMARK = [remarkGfm, remarkUiBlocks];
 
 function MarkdownContentImpl({ content }: { content: string }) {
   return (

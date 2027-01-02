@@ -1,17 +1,4 @@
-"""``messages(mail_search | mail_read)`` — Ellis's email, in every turn (2026-10-11).
-
-Few restrictions on Edward, by design: mail reads have no gate — every
-surface and every turn may search and read iCloud mail (Mail on the Mac,
-its Envelope Index and ``.emlx`` files) and Gmail (the API).
-What the reads must be is honest: a query matches the sender (address or
-name) or the subject, in every mailbox unless one is named, read and unread
-alike unless asked; Gmail's search operators work there and are cut down
-for iCloud; a stale index or a stopped Mail.app is said, never passed off
-as an empty inbox; Gmail not connected or signed out is said in Ellis's
-words. ``mail_read`` prints the headers, a reply hint, the attachments and
-the body as text (HTML converted, capped). Nothing here reads Ellis's mail or
-reaches Google.
-"""
+"""``messages(mail_search | mail_read)`` — Ellis's email, in every turn."""
 
 from __future__ import annotations
 
@@ -55,7 +42,7 @@ def ids(text):
 
 def test_the_actions_and_the_signature():
     assert M.MESSAGES_ACTIONS == ("recent", "thread", "participants", "who", "stand_down", "mail_search",
-                                  "mail_read")
+                                  "mail_read", "calls")
     schema = M.messages.args
     for arg in ("id", "account", "mailbox", "unread_only"):
         assert arg in schema
@@ -173,7 +160,7 @@ async def test_an_unreadable_index(store, monkeypatch, tmp_path):
 
 
 async def test_an_unknown_account_is_refused(store):
-    with pytest.raises(ToolFailure, match="icloud, gmail or both"):
+    with pytest.raises(ToolFailure, match="icloud, gmail, both"):
         await search(query="parker", account="yahoo")
 
 
@@ -205,7 +192,7 @@ async def test_gmails_query_carries_the_filters(store, monkeypatch):
 
 @pytest.mark.parametrize("mailbox", ["Travel Plans", "sent"])
 async def test_a_mailbox_only_gmail_has_still_lists_the_gmail_hits(store, monkeypatch, mailbox):
-    """2026-10-11 review: with account=both, a mailbox Mail.app doesn't have
+    """With account=both, a mailbox Mail.app doesn't have
     (a Gmail label, "sent") threw the Gmail results away."""
     store.add("parker@example.com", "Parker", "Dinner", received=hours_ago(1))
     g = FakeGmail("owner@gmail.example").install(monkeypatch)
@@ -370,7 +357,7 @@ def _listed(out):
 
 
 async def test_an_html_only_icloud_email_lists_its_links(store):
-    """2026-10-11 review: HTML-only mail (receipts, tracking) listed no
+    """HTML-only mail (receipts, tracking) listed no
     links — html_to_text threw the hrefs away with the tags."""
     rowid = store.add("ship@shop.example", "Shop", "Shipped", received=hours_ago(1), body=None, html=TRACKING_HTML)
     links = _listed(await read(f"icloud:{rowid}"))

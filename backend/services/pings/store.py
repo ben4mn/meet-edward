@@ -1,5 +1,5 @@
 """The ping store: every read and write the runner, the report and the
-mind's pack make on ``pings`` and the send ledger (AREA 3, 2026-10-11).
+mind's pack make on ``pings`` and the send ledger.
 
 ``pings`` times are naive UTC (``hooks.utcnow``). The send ledger
 (``imessage_outgoing_sends``) is timestamptz: every value bound there is
@@ -21,7 +21,6 @@ from services.pings.hooks import chat_key, utcnow
 
 STATUSES = ("open", "running", "answered", "fallback", "declined", "failed", "held", "limited", "expired",
             "legacy")
-TERMINAL = ("answered", "fallback", "declined", "failed", "held", "limited", "expired", "legacy")
 RETENTION_DAYS = 90
 OPEN_TOO_LONG_S = 600  # a ping still open or running this long after it was asked shows in open_now
 _MARKABLE = {"status", "attempts", "next_attempt_at", "started_at", "first_send_at", "answered_at",
@@ -139,8 +138,7 @@ async def recent_ok_send(chat: str, norm_hash: str, since: datetime, *,
     """An ok send of the same normalised text into this chat (any spelling)
     since ``since`` — aware UTC (a naive one is taken as UTC). With
     ``ping_id``, only that ping's own sends count: two friends' asks that
-    both end in the same template are two replies, not one (review
-    2026-10-11)."""
+    both end in the same template are two replies, not one."""
     if since.tzinfo is None:
         since = since.replace(tzinfo=timezone.utc)
     key = chat_key(chat)

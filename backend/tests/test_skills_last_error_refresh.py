@@ -1,15 +1,4 @@
-"""R/G TDD for Task #22 — skill last_error must clear on successful connect.
-
-5 skills in prod show errors from 2026-05-09 — env vars that ARE set in
-``.env`` now (VAPID, BRAVE_SEARCH_API_KEY, MCP_APPLE_ENABLED, etc.).
-The settings UI claims they're broken; they aren't. Settings is lying
-because ``_update_skill_db`` treats ``last_error=None`` as "don't
-touch" while ``get_all_skills`` passes that exact value to mean "clear
-the error." Result: stale errors never get wiped.
-
-Fix: callers asking to clear pass an explicit empty string (or the
-helper learns to distinguish "no update" from "clear").
-"""
+"""A skill's ``last_error`` clears on a successful connect."""
 
 from __future__ import annotations
 

@@ -3,14 +3,17 @@
 //
 // Not /api/presence: that is the owner's device beacons. This is Edward: a mind
 // wake or surfaces turn running right now, his last few wakes, when he wakes
-// next, what waits on the owner (held approvals, unread thoughts), the Codex
-// quota and his hands in the owner's Chrome. The backend (services/wake_state.py) reads
+// next, what waits on the owner (held approvals, Today's needs; unread thoughts are
+// only a quiet "new" mark , the Claude credit
+// and his hands in the owner's Chrome. The backend (services/wake_state.py) reads
 // every source on its own bound and degrades it to null/0; the client
 // normalises again so a partial or odd body can never throw in a poller.
 // Timestamps are Z-suffixed UTC (read them with lib/time.ts parseIso).
 
 import { API_URL } from "./api";
 import { redirectToLogin } from "./authSession";
+import { setMoving } from "./clay/moves";
+import { setWorn } from "./clay/worn";
 
 export type WakeOutcome = "acted" | "left_alone" | "failed" | "skipped";
 
@@ -34,12 +37,9 @@ export interface MindWakeRow {
 }
 
 export interface MindNowQuota {
-  used_percent: number | null;
+  /** The Claude credit is out. */
   exhausted: boolean;
   resets_at: string | null;
-  /** "day" on the Claude API (the daily spend cap, back at the owner's midnight);
-   *  absent on Codex (the week's quota). */
-  period?: "day";
 }
 
 export interface MindNowHands {
@@ -58,8 +58,15 @@ export interface MindNow {
   next_wake_at: string | null;
   /** Sends held by the taint gate for the owner's approval. */
   approvals_waiting: number;
-  /** Edward-initiated conversations the owner has not opened (the sidebar's unread dot). */
+  /** What Today asks of the owner: its needs plus the cards past its caps (the
+   *  native app icon's count). null when Today could not be read, or the
+   *  backend is older. With approvals, the only demand on the owner. */
+  needs_waiting: number | null;
+  /** His receipts from the last 48 h the owner has not looked at — a quiet "new"
+   *  mark, never a badge or "Wants you" (the false 68). */
   unread_thoughts: number;
+  /** The newest of them (conversation ids), so the rows on screen can wear the mark. */
+  unread_thought_ids: string[];
   quota: MindNowQuota;
   hands: MindNowHands;
 }
@@ -73,8 +80,10 @@ export const EMPTY_MIND_NOW: MindNow = Object.freeze({
   recent: [],
   next_wake_at: null,
   approvals_waiting: 0,
+  needs_waiting: null,
   unread_thoughts: 0,
-  quota: { used_percent: null, exhausted: false, resets_at: null },
+  unread_thought_ids: [],
+  quota: { exhausted: false, resets_at: null },
   hands: { connected: null, down_for_s: null },
 }) as MindNow;
 
@@ -136,12 +145,14 @@ export function normalizeMindNow(raw: unknown): MindNow {
     recent,
     next_wake_at: str(raw.next_wake_at),
     approvals_waiting: count(raw.approvals_waiting),
+    needs_waiting: num(raw.needs_waiting) === null ? null : count(raw.needs_waiting),
     unread_thoughts: count(raw.unread_thoughts),
+    unread_thought_ids: Array.isArray(raw.unread_thought_ids)
+      ? raw.unread_thought_ids.filter((i): i is string => typeof i === "string" && i.trim() !== "").slice(0, 40)
+      : [],
     quota: {
-      used_percent: num(quota.used_percent),
       exhausted: quota.exhausted === true,
       resets_at: str(quota.resets_at),
-      ...(quota.period === "day" ? { period: "day" as const } : {}),
     },
     hands: { connected: bool(hands.connected), down_for_s: num(hands.down_for_s) },
   };
@@ -195,5 +206,7 @@ export async function fetchMindNow(opts: { signal?: AbortSignal } = {}): Promise
     if (opts.signal?.aborted) return { status: "aborted" };
     body = null;
   }
+  setWorn(isObj(body) && isObj(body.wearing) ? body.wearing.shape : null);
+  setMoving(isObj(body) ? body.moving : null);
   return { status: "ok", data: normalizeMindNow(body) };
 }

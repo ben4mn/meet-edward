@@ -1,12 +1,12 @@
-// H3 (2026-09-27 follow-ups): always-on displays never picked up a frontend
-// deploy. The /screen tab in Ellis's Chrome kept running the pre-deploy
-// bundle (36,694 GET /api/display/signals at the old 2 s cadence the day
-// after the deploy, the new code's /api/mind/now almost never), and so
-// would the Pi kiosk. Every tab now compares the build it was built from
-// with the one the server serves (/build-id) and reloads when they differ:
-// on display and hub routes whenever nobody is touching the screen, on the
-// app only when Ellis is not in the middle of something — never mid chat
-// turn, never with live voice on, never with anything in the composer.
+// always-on displays never picked up a frontend deploy. The /screen tab in
+// Ellis's Chrome kept running the pre-deploy bundle (36,694 GET
+// /api/display/signals at the old 2 s cadence the day after the deploy, the new
+// code's /api/mind/now almost never), and so would the Pi kiosk. Every tab now
+// compares the build it was built from with the one the server serves
+// (/build-id) and reloads when they differ: on display and hub routes whenever
+// nobody is touching the screen, on the app only when Ellis is not in the middle
+// of something — never mid chat turn, never with live voice on, never with
+// anything in the composer.
 //
 // This file pins the pure decision; buildReloadWiring.test.tsx the hook,
 // the layouts, the route and the service worker rule.
@@ -82,11 +82,10 @@ describe("buildReloadDecision", () => {
   });
 });
 
-// 2026-09-27 review: the composer was the only thing that held a reload,
-// so text written anywhere else (a new document, a goal, a wish), a video
-// on /screen or the hub, or a stream embedded there was lost or restarted
-// once nobody had touched the page for a while. The page's own state now
-// counts on every surface.
+// The composer was the only thing that held a reload, so text written anywhere
+// else (a new document, a goal, a wish), a video on /screen or the hub, or a
+// stream embedded there was lost or restarted once nobody had touched the page
+// for a while. The page's own state now counts on every surface.
 describe("the page's own work holds a reload", () => {
   it("on every surface", () => {
     assert.equal(buildReloadDecision(base({ busy: { page: true } })), "busy");
@@ -157,12 +156,12 @@ describe("pageHoldsWork", () => {
     assert.equal(pageHoldsWork(document), true);
   });
 
-  // Pre-deploy review (2026-09-27): a /screen or hub video show stays up
-  // until cleared. Once it had ended (or someone paused it) it no longer
-  // held a reload, the page reloaded after 30 s idle, GET /api/screen
-  // returned the same show and autoPlay started the clip over, with sound
-  // in Ellis's Chrome (--autoplay-policy=no-user-gesture-required). A media
-  // element that plays by itself holds a reload for as long as it is there.
+  // Pre-deploy review: a /screen or hub video show stays up until cleared. Once
+  // it had ended (or someone paused it) it no longer held a reload, the page
+  // reloaded after 30 s idle, GET /api/screen returned the same show and
+  // autoPlay started the clip over, with sound in Ellis's Chrome
+  // (--autoplay-policy=no-user-gesture-required). A media element that plays by
+  // itself holds a reload for as long as it is there.
   it("an autoplay video or audio holds even paused or finished: a reload would start it again", () => {
     const v = add("video", { autoplay: "" });
     Object.defineProperty(v, "ended", { configurable: true, value: true });

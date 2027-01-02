@@ -8,11 +8,11 @@
 // turns the attributes into motion. Scheduling decisions are pure and
 // tested in lib/edwardMood.ts; this hook only owns timers and the DOM.
 //
-//   * Blinks at random (2.2–6s, doubles, long stares); glances left/right/
-//     down every 8–20s while idle — unless an explicit data-gaze is set.
+//   * Blinks at random (3–7s, doubles, long stares); glances left/right/
+//     down every 45–110s while idle — unless an explicit data-gaze is set.
 //   * Everything pauses while the tab is hidden (no work nobody sees), and
 //     blinks/glances never run under prefers-reduced-motion.
-//   * fire(beat) plays a beat now, or holds it behind the ≥1.2s throttle;
+//   * fire(beat) plays a beat now, or holds it behind the ≥2s throttle;
 //     of two held beats the more important one plays (acted > wince > …).
 //     A beat clears on its own animationend (`ed-beat-<beat>`) or, as a
 //     backstop that also covers reduced motion, after BEAT_MS.
@@ -67,7 +67,7 @@ const OFFLINE_RECHECK_MS = 5_000;
 
 type Timer = ReturnType<typeof setTimeout>;
 
-function prefersReducedMotion(): boolean {
+export function prefersReducedMotion(): boolean {
   try {
     return (
       typeof window !== "undefined" &&
@@ -168,7 +168,7 @@ function createMachine(
       }
       return false;
     },
-    glance(gaze, holdMs = 1200) {
+    glance(gaze, holdMs = 2200) {
       const el = ref.current;
       if (!el || !on()) return;
       el.setAttribute("data-glance", gaze);

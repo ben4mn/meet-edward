@@ -16,6 +16,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from services import session_briefing_service
 from services.voice.scribe_protocol import ScribeEvent
 from routers import voice_ws
 
@@ -113,13 +114,14 @@ class FakeVoiceService:
 
 def make_fake_llm(script, calls):
     async def fake_stream(message, conversation_id, system_prompt, model, temperature, graph,
-                          attachments=None, provider="anthropic", debug_streaming=False,
+                          attachments=None, debug_streaming=False,
                           fast_context=False, **kw):
         from services import llm_spend
 
         call = dict(message=message, conversation_id=conversation_id, model=model,
-                    system_prompt=system_prompt, fast_context=fast_context, provider=provider,
-                    turn_source=kw.get("turn_source"), own_work=llm_spend.in_own_work())
+                    system_prompt=system_prompt, fast_context=fast_context,
+                    turn_source=kw.get("turn_source"), own_work=llm_spend.in_own_work(),
+                    briefing=session_briefing_service.ready(conversation_id))
         calls.append(call)
         for kind, val in script:
             if kind == "sleep":
@@ -174,6 +176,10 @@ def harness(monkeypatch):
     async def _graph():
         return object()
 
+    async def _briefing(cid):
+        return f"what he did lately, for {cid}"
+
+    monkeypatch.setattr(session_briefing_service, "generate_briefing", _briefing)
     monkeypatch.setattr(voice_ws, "is_skill_enabled", _skill)
     monkeypatch.setattr(voice_ws, "conversation_exists", _exists)
     monkeypatch.setattr(voice_ws, "create_conversation", _create)
@@ -228,22 +234,34 @@ def test_password_configured_and_no_cookie_closes_4001(harness):
     assert exc.value.code == 4001
 
 
-def test_no_password_yet_and_no_cookie_closes_4001(harness):
-    """Before setup the socket used to be open to anyone on the LAN."""
-    harness.state["configured"] = False
-    harness.client.cookies.clear()
-    with pytest.raises(WebSocketDisconnect) as exc:
-        with harness.client.websocket_connect("/api/voice/ws") as ws:
-            ws.receive_text()
-    assert exc.value.code == 4001
-    assert harness.calls == []
-
-
 def test_a_bad_cookie_closes_4001(harness):
     harness.client.cookies.set("edward_token", "forged")
     with pytest.raises(WebSocketDisconnect) as exc:
         with harness.client.websocket_connect("/api/voice/ws") as ws:
             ws.receive_text()
+    assert exc.value.code == 4001
+
+
+def test_no_password_yet_and_no_cookie_closes_4001(harness):
+    """Before setup the socket was open to anyone on the LAN or behind the tunnel (Next proxies the
+    upgrade); now it wants a session like every other route."""
+    harness.state["configured"] = False
+    harness.client.cookies.clear()
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with harness.client.websocket_connect("/api/voice/ws") as ws:
+            ws.send_json({"type": "start_session"})
+            _recv(ws)
+    assert exc.value.code == 4001
+    assert harness.calls == []
+
+
+def test_a_bad_cookie_closes_4001_before_setup_too(harness):
+    harness.state["configured"] = False
+    harness.client.cookies.set("edward_token", "forged")
+    with pytest.raises(WebSocketDisconnect) as exc:
+        with harness.client.websocket_connect("/api/voice/ws") as ws:
+            ws.send_json({"type": "start_session"})
+            _recv(ws)
     assert exc.value.code == 4001
 
 
@@ -294,7 +312,7 @@ def test_full_turn_streams_transcript_text_and_pcm(harness):
     # The LLM got the spoken-style prompt, the fast tier, and the fast context plan.
     call = harness.calls[0]
     assert call["message"] == "what time is it"
-    assert call["model"] == "gpt-5.6-luna"
+    assert call["model"] == "claude-sonnet-5-6"
     assert "VOICE MODE" in call["system_prompt"]
     assert call["fast_context"] is True
     # New conversation was created on the voice channel.
@@ -483,7 +501,7 @@ def test_session_end_records_a_voice_session_summary(harness, monkeypatch):
 
 # --------------------------------------------------------------------------
 # voice keeps working: a tool-heavy spoken turn hands off and reports back
-# (plan Phase 5, 2026-09-24)
+#
 # --------------------------------------------------------------------------
 
 import time as _time
@@ -758,7 +776,7 @@ def test_a_new_question_waits_for_the_handed_off_turn(harness, monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# the household hub's voice is not Ellis (security fix, 2026-10-11)
+# The household hub's voice is not Ellis
 # --------------------------------------------------------------------------
 
 def _one_turn(harness, start):
@@ -780,6 +798,25 @@ def test_the_apps_live_voice_is_owner(harness, start):
     assert [c["turn_source"] for c in harness.calls] == ["voice"]
 
 
+def test_what_he_did_lately_is_ready_before_owner_has_finished_talking(harness):
+    """Made while the microphone opens, so the turn never waits for it."""
+    started = _one_turn(harness, {"type": "start_session"})
+    assert harness.calls[0]["briefing"] == f"what he did lately, for {started['conversation_id']}"
+
+
+@pytest.mark.parametrize("surface", ["app", "hub"])
+def test_it_is_made_again_as_he_talks_and_never_for_the_hub(harness, monkeypatch, surface):
+    warmed = []
+    monkeypatch.setattr(session_briefing_service, "warm", warmed.append)
+    with harness.client.websocket_connect("/api/voice/ws") as ws:
+        ws.send_json({"type": "start_session", "surface": surface})
+        cid = _drain_until(ws, _is("session_started"))[-1][1]["conversation_id"]
+        ws.send_bytes(b"\x01" + b"P:did you call")
+        _drain_until(ws, _is("partial_transcript"))
+        ws.send_json({"type": "end_session"})
+    assert warmed == ([cid, cid] if surface == "app" else [])
+
+
 def test_a_hub_session_runs_its_turns_as_hub_voice(harness):
     """``/hub/ask`` declares ``surface: "hub"``: whoever is at the panel is
     someone in Ellis's home, not necessarily Ellis (``toolset.policy``) — and
@@ -788,7 +825,7 @@ def test_a_hub_session_runs_its_turns_as_hub_voice(harness):
     assert started["surface"] == "hub"
     call = harness.calls[0]
     assert call["turn_source"] == "hub_voice"
-    assert call["model"] == "gpt-5.6-luna"
+    assert call["model"] == "claude-sonnet-5-6"
     assert "VOICE MODE" in call["system_prompt"]
     assert call["fast_context"] is True
 
@@ -849,7 +886,7 @@ def test_an_app_turn_handed_off_is_still_owners_voice(harness, monkeypatch):
 def test_the_hub_spends_edwards_own_share_never_owners_reserve(harness, start, own):
     """Someone at the hub is not Ellis: like a friend's ping, the hub's turns
     run in Edward's own share (``llm_spend.own_work_scope``), which stops at
-    the daily cap. Ellis's own voice keeps his reserve."""
+    the daily cap. Ellis's own voice keeps their reserve."""
     _one_turn(harness, start)
     assert (harness.calls[0]["own_work"], harness.calls[0]["own_work_at_end"]) == (own, own)
 

@@ -136,7 +136,7 @@ async def test_clear_cache_drops_entry(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# ?fresh=1 (review 2026-09-26, greeting-stale-after-action): Today asks for a
+# ?fresh=1: Today asks for a
 # fresh line about 800 ms after Ellis resolves a need. A cached line older
 # than ~20 s is rebuilt instead of served from the 60 s soft cache; at most
 # one forced rebuild per 20 s, so a run of taps costs one LLM call.

@@ -2,8 +2,8 @@
 Custom MCP Server service for Edward.
 
 Manages lifecycle of MCP servers that Edward adds at runtime.
-Servers run as subprocesses via npx/uvx and their tools become
-available to Edward immediately.
+Servers run as subprocesses via npx/uvx (one that is a folder on this Mac:
+via node) and their tools become available to Edward immediately.
 """
 
 import asyncio
@@ -13,6 +13,7 @@ import shlex
 import shutil
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -29,6 +30,7 @@ class ServerInstance:
     tools: List[Any] = field(default_factory=list)
     status: str = "stopped"  # stopped, starting, connected, error
     error: Optional[str] = None
+    failed_at: Optional[datetime] = None  # aware UTC: the first of the failed starts in a row
 
 
 # In-memory registry of running servers
@@ -45,11 +47,9 @@ MCP_RUNTIME_ROOT = Path(
 )
 
 
-# What a custom server inherits from the backend (Evolution v2 Phase 0,
-# 2026-09-27). It used to be all of ``os.environ`` — the live
-# DATABASE_URL, Twilio, VAPID, the JWT secret, the Cloudflare API tokens,
-# every model key — handed to code chosen by a package name and restarted
-# on every boot. A package runner needs PATH (to find node / uv), HOME
+# What a custom server inherits from the backend: never all of
+# ``os.environ``, which holds the live DATABASE_URL and every key, and would
+# be handed to code chosen by a package name. A package runner needs PATH (to find node / uv), HOME
 # (npm's and uv's own config and tool installs), the user and the shell,
 # TMPDIR, the locale and TERM. No NODE_* or npm_config_* is passed: the
 # backend's launchd environment sets none, npx starts from PATH and HOME,
@@ -63,9 +63,9 @@ def inherited_env(base: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """The allowlisted part of ``base`` (default: ``os.environ``).
 
     It stops a server inheriting the backend's secrets by accident; it
-    cannot stop one reading them (review 2026-09-27). A custom server runs
-    unsandboxed as the owner's macOS user, so it can still read the live ``.env``,
-    ``~/.codex/auth.json`` and ``backend/.jwt_secret`` by path — installing
+    cannot stop one reading them. A custom server runs
+    unsandboxed as the owner's macOS user, so it can still read the live ``.env``
+    and ``backend/.jwt_secret`` by path — installing
     one is taint-gated and journaled for that reason."""
     source = os.environ if base is None else base
     return {
@@ -204,6 +204,25 @@ def _format_startup_failure(
     return message
 
 
+def _local_program(package_name: str) -> Optional[Path]:
+    """The program of a server that is a folder on this Mac, or None.
+
+    npx installs such a folder into its cache as a link, and npm 11 crashes
+    on the link it made ("Cannot read properties of null (reading 'name')"):"""
+    folder = Path(package_name).expanduser()
+    if not folder.is_absolute():
+        return None
+    try:
+        about = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        entry = about.get("bin") or about.get("main")
+        if isinstance(entry, dict):
+            entry = entry.get(about.get("name")) or next(iter(entry.values()), None)
+        program = folder / entry
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+    return program if program.is_file() else None
+
+
 def _build_server_launch_spec(server: CustomMCPServerModel) -> ServerLaunchSpec:
     """Resolve runtime, args, and writable cache locations for an MCP server."""
     args_list = _parse_args_json(server.args)
@@ -215,8 +234,9 @@ def _build_server_launch_spec(server: CustomMCPServerModel) -> ServerLaunchSpec:
     env.setdefault("XDG_CACHE_HOME", str(runtime_paths["xdg_cache"]))
 
     if server.runtime == "npx":
-        runtime_label = "npx"
-        args = ["-y", server.package_name, *args_list]
+        program = _local_program(server.package_name)
+        runtime_label = "node" if program else "npx"
+        args = [str(program), *args_list] if program else ["-y", server.package_name, *args_list]
         env.setdefault("NPM_CONFIG_CACHE", str(runtime_paths["npm_cache"]))
         env.setdefault("npm_config_cache", str(runtime_paths["npm_cache"]))
         env.setdefault("COREPACK_HOME", str(runtime_paths["corepack_home"]))
@@ -382,79 +402,9 @@ async def _start_server_process(server: CustomMCPServerModel) -> ServerInstance:
             error_msg = all_errors or primary_error
         instance.status = "error"
         instance.error = f"[{error_type}] {error_msg}"
+        instance.failed_at = datetime.now(timezone.utc)
         print(f"[Custom MCP] Failed to start '{server.name}' [{error_type}]: {error_msg}")
         return instance
-
-
-async def add_server(
-    name: str,
-    package_name: str,
-    runtime: str,
-    args: Optional[List[str]] = None,
-    env_vars: Optional[Dict[str, str]] = None,
-    description: Optional[str] = None,
-    source_url: Optional[str] = None,
-) -> dict:
-    """
-    Add and start a new custom MCP server.
-
-    Returns dict with server info and tool list.
-    """
-    # Validate runtime
-    if runtime not in ("npx", "uvx"):
-        raise ValueError(f"runtime must be 'npx' or 'uvx', got '{runtime}'")
-
-    # Generate tool prefix from name (lowercase, underscores)
-    tool_prefix = name.lower().replace("-", "_").replace(" ", "_")
-
-    # Check for duplicate name
-    async with async_session() as session:
-        existing = await session.execute(
-            select(CustomMCPServerModel).where(CustomMCPServerModel.name == name)
-        )
-        if existing.scalar_one_or_none():
-            raise ValueError(f"Server '{name}' already exists")
-
-    # Create DB record
-    server_id = str(uuid.uuid4())
-    server = CustomMCPServerModel(
-        id=server_id,
-        name=name,
-        description=description,
-        package_name=package_name,
-        runtime=runtime,
-        args=json.dumps(args) if args else None,
-        env_vars=json.dumps(env_vars) if env_vars else None,
-        tool_prefix=tool_prefix,
-        enabled=True,
-        source_url=source_url,
-    )
-
-    async with async_session() as session:
-        session.add(server)
-        await session.commit()
-        await session.refresh(server)
-
-    # Start the server
-    instance = await _start_server_process(server)
-    _servers[server_id] = instance
-
-    # Refresh tool registry
-    from services.tool_registry import refresh_registry
-    await refresh_registry()
-
-    return {
-        "id": server_id,
-        "name": name,
-        "description": description,
-        "package_name": package_name,
-        "runtime": runtime,
-        "tool_prefix": tool_prefix,
-        "status": instance.status,
-        "error": instance.error,
-        "tools": [t.name for t in instance.tools],
-        "tool_count": len(instance.tools),
-    }
 
 
 async def remove_server(server_id: str) -> bool:
@@ -577,23 +527,6 @@ async def restart_server(server_id: str) -> Optional[dict]:
         return _server_to_dict(server)
 
 
-async def start_server(server_id: str) -> Optional[ServerInstance]:
-    """Start a stopped server."""
-    async with async_session() as session:
-        server = await session.get(CustomMCPServerModel, server_id)
-        if not server:
-            return None
-
-        instance = await _start_server_process(server)
-        _servers[server_id] = instance
-
-        # Refresh tool registry
-        from services.tool_registry import refresh_registry
-        await refresh_registry()
-
-        return instance
-
-
 async def stop_server(server_id: str) -> bool:
     """Stop a running server."""
     if server_id not in _servers:
@@ -650,23 +583,6 @@ async def get_all_servers() -> List[dict]:
     return [_server_to_dict(s) for s in servers]
 
 
-def get_server_tools(server_id: str) -> List[Any]:
-    """Get tools for a specific running server."""
-    instance = _servers.get(server_id)
-    if not instance:
-        return []
-    return instance.tools
-
-
-def get_all_custom_tools() -> List[Any]:
-    """Get all tools from all running custom servers."""
-    tools = []
-    for instance in _servers.values():
-        if instance.status == "connected":
-            tools.extend(instance.tools)
-    return tools
-
-
 def get_all_custom_tools_by_server() -> List[Tuple[str, Any]]:
     """``(server name, tool)`` for every tool of every running custom server
     (the registry tags each with its server)."""
@@ -693,10 +609,57 @@ async def initialize_custom_servers() -> None:
             _servers[server.id] = instance
         except Exception as e:
             print(f"Failed to initialize custom MCP server '{server.name}': {e}")
+    if _failed_ids():
+        global _retrying
+        _retrying = asyncio.create_task(_try_again())
+
+
+# A server that did not start is tried again after these waits, then hourly.
+# It used to stay down until the next deploy, and nothing told Edward.
+RETRY_WAITS_S = (60, 300, 900, 3600)
+_retrying: Optional["asyncio.Task"] = None
+
+
+def _failed_ids() -> List[str]:
+    return [server_id for server_id, s in _servers.items() if s.status == "error"]
+
+
+async def _try_again() -> None:
+    tries = 0
+    while failed := _failed_ids():
+        await asyncio.sleep(RETRY_WAITS_S[min(tries, len(RETRY_WAITS_S) - 1)])
+        tries += 1
+        for server_id in failed:
+            before = _servers.get(server_id)
+            if before is None or before.status != "error":
+                continue  # removed, switched off or restarted by hand meanwhile
+            try:
+                await restart_server(server_id)
+            except Exception as e:  # noqa: BLE001
+                print(f"[Custom MCP] could not try '{before.name}' again: {e}")
+                _servers.setdefault(server_id, before)
+            now = _servers.get(server_id)
+            if now is not None and now.status == "error":
+                now.failed_at = before.failed_at
+
+
+def not_connected() -> List[Dict[str, Any]]:
+    """The servers he should have and doesn't: name, since when, and why in
+    a line — the server's own last words, or npm's."""
+    out = []
+    for s in _servers.values():
+        if s.status != "error":
+            continue
+        said = [line.strip() for line in str(s.error or "").splitlines()
+                if line.strip() and "complete log of this run" not in line.lower()]
+        out.append({"name": s.name, "since": s.failed_at, "why": said[-1][:200] if said else "no reason given"})
+    return out
 
 
 async def shutdown_custom_servers() -> None:
     """Stop all running custom servers. Called at shutdown."""
+    if _retrying is not None:
+        _retrying.cancel()
     for server_id in list(_servers.keys()):
         instance = _servers[server_id]
         print(f"Stopping custom MCP server '{instance.name}'...")

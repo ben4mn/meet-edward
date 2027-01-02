@@ -1,10 +1,7 @@
-"""Tests for services/hub_canvas_service.py — the pet-station screen as
-Edward's universal expression surface.
+"""services/hub_canvas_service.py — the household screen as a generic canvas.
 
-Why (2026-09-02, Ellis): Biscuit is out of recovery. The 7" screen that was
-built for her doses becomes a generic canvas Edward uses at will: show a
-movie, render an image, put up an alert, write a note, or run a small
-HTML scene. Pure validation lives here; the DB row and the tool are thin.
+Edward shows a movie, an image, an alert, a note or a small HTML scene. Pure
+validation lives here; the DB row and the tool are thin.
 """
 
 from datetime import datetime, timedelta, timezone
@@ -37,7 +34,7 @@ class TestMakeContent:
 
     def test_video_accepts_youtube_and_direct_files(self):
         yt = make_content(kind="video", source="https://www.youtube.com/watch?v=dQw4w9WgXcQ", title="movie", seconds=0, now=NOW)
-        assert yt.embed_url == "https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&mute=0"
+        assert yt.embed_url.startswith("https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&mute=0")
         mp4 = make_content(kind="video", source="https://example.com/clip.mp4", title=None, seconds=0, now=NOW)
         assert mp4.embed_url is None and mp4.source.endswith(".mp4")
 
@@ -55,7 +52,7 @@ class TestMakeContent:
     def test_unknown_kind_rejected(self):
         with pytest.raises(ValueError):
             make_content(kind="hologram", body="x", title=None, seconds=1, now=NOW)
-        assert set(KINDS) == {"image", "video", "alert", "text", "html"}
+        assert set(KINDS) == {"image", "video", "alert", "text", "html", "web"}
 
     def test_seconds_zero_means_until_cleared_and_is_clamped(self):
         forever = make_content(kind="text", body="hi", title=None, seconds=0, now=NOW)

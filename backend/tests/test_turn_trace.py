@@ -1,8 +1,6 @@
-"""A chat turn's thinking and tool use survive a reload (UX pass 2026-09-25).
+"""A chat turn's thinking and tool use survive a reload.
 
-Ellis insists the work stays visible (CLAUDE.md, "Chat work rail"), but the
-reasoning summary, the tool calls and the memory count lived only in the
-SSE stream: reload the conversation and the answer stood alone. The
+The
 streaming loop now keeps a compact trace on the turn's final AIMessage
 (``additional_kwargs["trace"]``) and ``GET /api/conversations/{id}``
 returns it as ``message.trace``:
@@ -33,14 +31,15 @@ def _reasoning(*texts):
 def test_a_turn_with_two_tools_is_traced():
     b = tt.TraceBuilder()
     b.note_response(AIMessage(content="", additional_kwargs=_reasoning("Looking for quiet ones.")))
-    b.note_tool("web_search", {"query": "quiet dishwasher"}, "1. Bosch 800\n2. Miele G7000", 412)
+    b.note_tool("web_search", {"query": "quiet fan"}, "1. Model A\n2. Model B", 412)
     b.note_tool("remember_search", {"query": "kitchen"}, "Tool error: database unavailable", 9)
     trace = b.build(memory_hits=3)
     assert trace["reasoning"] == "Looking for quiet ones."
     assert trace["memory_hits"] == 3
     web, mem = trace["tools"]
-    assert web == {"name": "web_search", "args_summary": '"quiet dishwasher"', "status": "ok",
-                   "duration_ms": 412, "result_preview": "1. Bosch 800 2. Miele G7000"}
+    assert web == {"name": "web_search", "args_summary": '"quiet fan"', "status": "ok",
+                   "duration_ms": 412, "result_preview": "1. Model A 2. Model B",
+                   "result_detail": "1. Model A\n2. Model B"}
     assert mem["status"] == "error" and mem["result_preview"].startswith("Tool error:")
 
 
@@ -90,7 +89,7 @@ def test_a_send_body_or_a_typed_field_is_never_summarised():
 
 
 def test_closing_an_intention_is_summarised_by_its_outcome_never_its_id():
-    """close_intention (2026-09-27): the rail reads "Closed an intention" with
+    """close_intention: the rail reads "Closed an intention" with
     what came of it beside it. The default summary took the first string
     argument — the memory id, a UUID chip nobody can read."""
     from services.graph.streaming import _summarize_tool_args
@@ -113,15 +112,15 @@ def test_a_bare_turn_carries_no_trace():
 async def test_the_streaming_turn_keeps_its_trace_on_the_final_message(monkeypatch):
     from tests.fixtures.tool_loop import FakeGraph, FakeTool, ai, base_kwargs, call, patch_loop_io, run_stream
 
-    patch_loop_io(monkeypatch, tools=[FakeTool("web_search", "1. Bosch 800"),
+    patch_loop_io(monkeypatch, tools=[FakeTool("web_search", "1. Model A"),
                                       FakeTool("remember_search", "Tool error: boom")],
-                  script=[ai("", call("web_search", query="quiet dishwasher"), call("remember_search", query="kitchen"),
+                  script=[ai("", call("web_search", query="quiet fan"), call("remember_search", query="kitchen"),
                              additional_kwargs=_reasoning("Checking what's quiet.")),
-                          ai("The Bosch 800 is the quiet one.")])
+                          ai("The Model A is the quiet one.")])
     graph = FakeGraph()
-    await run_stream(message="find me a quiet dishwasher", **base_kwargs(graph))
+    await run_stream(message="find me a quiet fan", **base_kwargs(graph))
     final = [m for m in graph.messages if isinstance(m, AIMessage)][-1]
-    assert final.content == "The Bosch 800 is the quiet one."
+    assert final.content == "The Model A is the quiet one."
     trace = final.additional_kwargs.get("trace")
     assert trace is not None, final.additional_kwargs
     assert trace["reasoning"] == "Checking what's quiet."

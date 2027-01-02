@@ -1,7 +1,6 @@
 """Voice keeps working: the pure decisions behind a handed-off spoken turn.
 
-Muse's headline voice feature is that it keeps working while you talk
-(plan Phase 5, 2026-09-24). Edward's spoken turns used to be one turn per
+Muse's headline voice feature is that it keeps working while you talk. Edward's spoken turns used to be one turn per
 commit: a tool-heavy answer kept Ellis waiting in silence, and a barge-in or
 closing the voice view threw the work away. Now a turn that is still
 running tools after ``DEFAULT_HANDOFF_SECONDS`` or at its third tool call

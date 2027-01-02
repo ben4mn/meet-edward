@@ -1,6 +1,6 @@
-// A line he says aloud plays once through the Mac mini's speakers
-// (2026-09-28): POST /api/voice/synthesize, once per line id (remembered for
-// the tab's session), never when Ellis turned it off, never a stale line.
+// A line he says aloud plays once through the Mac's speakers: POST
+// /api/voice/synthesize, once per line id (remembered for the tab's session),
+// never when Ellis turned it off, never a stale line.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

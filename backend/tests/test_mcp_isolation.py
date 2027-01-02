@@ -200,7 +200,7 @@ async def test_wrap_chat_stream_handles_cancelled_error(monkeypatch):
     try:
         async for ev in _wrap_chat_stream(
             message="x", conversation_id="c1", system_prompt="", model="m",
-            temperature=0.7, graph=None, attachments=None, provider="codex",
+            temperature=0.7, graph=None, attachments=None,
         ):
             events.append(ev)
     except asyncio.CancelledError:
@@ -236,7 +236,7 @@ async def test_wrap_chat_stream_passes_through_normal_events(monkeypatch):
     events = []
     async for ev in _wrap_chat_stream(
         message="x", conversation_id="c1", system_prompt="", model="m",
-        temperature=0.7, graph=None, attachments=None, provider="codex",
+        temperature=0.7, graph=None, attachments=None,
     ):
         events.append(ev)
 

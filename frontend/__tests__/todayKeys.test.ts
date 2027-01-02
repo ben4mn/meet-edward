@@ -95,6 +95,16 @@ describe("keyAction", () => {
     assert.equal(keyAction(held, "primary"), null);
     assert.equal(keyAction(held, "dismiss"), null);
   });
+  it("never answers a question: e picks nothing and does not put it away, x is its Done", () => {
+    const done = { id: "done", label: "Done", method: "POST", url: "/api/notes/n/dismiss", primary: true };
+    const asks = need({
+      kind: "note",
+      ask: { id: "n", question: "Which one?", choices: [{ label: "This", fact: null }], pick: 0, why: null, answer: null },
+      actions: [done],
+    });
+    assert.equal(keyAction(asks, "primary"), null);
+    assert.equal(keyAction(asks, "dismiss")?.id, "done");
+  });
   it("a navigation is not an action", () => {
     const open = { id: "open", label: "Open", method: "GET", url: "/chat", primary: true };
     assert.equal(keyAction(need({ actions: [open] }), "primary"), null);

@@ -1,5 +1,4 @@
-"""Only Ellis's own turn may rewrite what Ellis said (H1 second path, review
-of batch A1, 2026-09-27).
+"""Only Ellis's own turn may rewrite what Ellis said.
 
 Between 0.75 and 0.92 similarity the conflict resolver can answer UPDATE
 or MERGE, and ``store_memories_with_conflict_detection`` then wrote the
@@ -17,7 +16,7 @@ reply to Parker in Spanish" Ellis's instruction (and reinforced it).
 Contract pinned here: a ``heard``/``owner`` row changes its words or type
 only from a turn in which Ellis speaks. From any other turn an UPDATE or
 MERGE keeps the incoming row beside it, as its own row with its own origin
-and about; Ellis's row is left exactly as he said it.
+and about; Ellis's row is left exactly as they said it.
 """
 
 from __future__ import annotations
@@ -85,7 +84,7 @@ def _resolver_says(monkeypatch, action, seed_id, similarity=0.85):
 @pytest.mark.parametrize("action", ["UPDATE", "MERGE"])
 async def test_a_wake_never_rewrites_owners_heard_row(clean_db, monkeypatch, action):
     """The review's probe: a wake's instruction resolved as UPDATE onto
-    Ellis's preference turned it into his standing instruction."""
+    Ellis's preference turned it into their standing instruction."""
     from services import mind_service
     from services.memory_service import Memory, store_memories_with_conflict_detection
 
@@ -132,7 +131,7 @@ async def test_a_contacts_instruction_from_a_heartbeat_turn_never_lands_in_owner
 
 @pytest.mark.integration
 async def test_owners_own_chat_still_updates_his_row(clean_db, monkeypatch):
-    """Ellis correcting himself is still an UPDATE, and still a restatement."""
+    """Ellis correcting themselves is still an UPDATE, and still a restatement."""
     from services.memory_service import Memory, store_memories_with_conflict_detection
 
     seed = await _seed_owners()
@@ -186,7 +185,7 @@ def test_who_may_rewrite_what_owner_said(ref, turn_source, expected):
 
 # ---- the rules Ellis pinned, and what a chat turn may write into his rows ----
 #
-# Integration review of the memory audit (2026-09-27). The UPDATE branch
+# The UPDATE branch
 # now writes the incoming words' lifetime too (``_update_lifetime``), and
 # the guard above asked only whose *turn* it was. Two ways through:
 #   1. Ellis's own "Until Friday, don't reply to @edward mentions…" resolved
@@ -199,7 +198,7 @@ def test_who_may_rewrite_what_owner_said(ref, turn_source, expected):
 #      read ``heard owner temporary <+30 days> … owner_confirmed``.
 # Contract: a ``owner_confirmed`` row is never rewritten by conflict
 # detection — the exception is kept beside the rule and lapses on its own;
-# a ``heard``/``owner`` row is rewritten only by what Ellis himself said
+# a ``heard``/``owner`` row is rewritten only by what Ellis said themselves
 # (``heard``) in his own turn; and ``_update_lifetime`` never gives one of
 # Ellis's rows a horizon or a new nature on anyone else's word.
 
@@ -237,7 +236,7 @@ class _Turn:
         from services import turn_ledger
 
         rec = turn_ledger.TurnRecord.start(conversation_id=self.conversation_id, source=self.source,
-                                           model=None, provider=None)
+                                           model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 
@@ -286,7 +285,7 @@ async def test_owners_own_exception_is_kept_beside_his_pin(clean_db, monkeypatch
 @pytest.mark.parametrize("seed", ["pin", "heard"])
 async def test_edwards_own_thought_in_owners_turn_never_rewrites_his_row(clean_db, monkeypatch, action, seed):
     """The finding's probe: ``remember`` (origin thought, about self) of an
-    instruction in Ellis's chat turn, resolved as UPDATE over his row."""
+    instruction in Ellis's chat turn, resolved as UPDATE over their row."""
     from services.memory_service import Memory, store_memories_with_conflict_detection
 
     if seed == "pin":
@@ -340,9 +339,9 @@ async def test_update_lifetime_never_changes_owners_row_on_anyone_elses_word():
         assert (await _update_lifetime(theirs, thought))["valid_until"] is not None
 
 
-# ---- Ellis's own one-off beside a lasting rule of his ------------------------
+# ---- Ellis's own one-off beside a lasting rule of theirs ------------------------
 #
-# Verification of the integration fixes (2026-09-27). ``_lifetimes_apart``
+# Verification of the integration fixes. ``_lifetimes_apart``
 # let any of Ellis's own heard words through, so above 0.92 — where no
 # resolver runs and the pin guard never looks — his "until Friday"
 # exception simply reinforced the pin (real all-MiniLM cosine for the
@@ -350,7 +349,7 @@ async def test_update_lifetime_never_changes_owners_row_on_anyone_elses_word():
 # stored nowhere. Merged into a lasting heard/owner row, his one-off's
 # words became permanent. And his lasting word reinforcing one of
 # Edward's one-offs lapsed with it. The only exemption is the one
-# ``_owners_lasting_word`` itself carries out: Ellis, in his own turn, saying
+# ``_owners_lasting_word`` itself carries out: Ellis, in their own turn, saying
 # a one-off taste lasts. Every other pair of lifetimes is kept apart.
 
 MENTIONS_PIN = "Edward should reply to @edward mentions in group chats"

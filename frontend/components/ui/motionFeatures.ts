@@ -1,10 +1,9 @@
-// The framer-motion features the app loads (2026-09-26). LazyMotion
-// registers features in one global registry; `domAnimation` has no drag and
-// no layout, so while the shell loaded it, sheets could not be swiped down
-// and the dock/header pills snapped — until /chat's sidebar happened to load
-// `domMax`. Every LazyMotion in the app loads this instead. It lives apart
-// from motion.ts so a leaf import of the motion tokens never pulls
-// framer-motion in.
+// The framer-motion features the app loads. LazyMotion registers features in one
+// global registry; `domAnimation` has no drag and no layout, so while the shell
+// loaded it, sheets could not be swiped down and the dock/header pills snapped —
+// until /chat's sidebar happened to load `domMax`. Every LazyMotion in the app
+// loads this instead. It lives apart from motion.ts so a leaf import of the
+// motion tokens never pulls framer-motion in.
 //
 // Loaded lazily (2026-09-26 perf pass): `domMax` is ~35 kB gzipped that no
 // first paint needs, so it is an async chunk — `MOTION_FEATURES` is

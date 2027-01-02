@@ -14,3 +14,6 @@ import "global-jsdom/register";
 import { setOwnerName } from "../lib/owner.ts";
 
 setOwnerName("Ellis");
+
+// Clock times in the tests are this zone's, whatever machine runs them.
+process.env.TZ = "America/Chicago";

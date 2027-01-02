@@ -1,9 +1,9 @@
-// R/G red (2026-09-26 review): framer-motion's LazyMotion registers its
-// features in one global registry. The shell loaded `domAnimation` (no drag,
-// no layout), so until /chat's sidebar happened to load `domMax`, sheets
-// could not be swiped down and the dock/header pills snapped instead of
-// sliding — on every cold open of the PWA (start_url /today). The shell's
-// motion components load MOTION_FEATURES (domMax) themselves.
+// Framer-motion's LazyMotion registers its features in one global registry. The
+// shell loaded `domAnimation` (no drag, no layout), so until /chat's sidebar
+// happened to load `domMax`, sheets could not be swiped down and the dock/header
+// pills snapped instead of sliding — on every cold open of the PWA (start_url
+// /today). The shell's motion components load MOTION_FEATURES (domMax)
+// themselves.
 //
 // This file renders only the Sheet, in its own process (node --test runs
 // each file separately), so nothing else can have loaded the features.
@@ -40,7 +40,6 @@ describe("motion features", () => {
       "components/ui/Sheet.tsx",
       "components/ui/Switch.tsx",
       "components/chat/ThumbDock.tsx",
-      "components/layout/DesktopHeader.tsx",
       "components/layout/AvatarMenu.tsx",
       // Integration pass: one source for every LazyMotion in the app.
       "components/chat/InputBar.tsx",
@@ -58,7 +57,6 @@ describe("motion features", () => {
   it("with reduced motion the tab pills fade in place (no shared layoutId slide)", () => {
     for (const [file, id] of [
       ["components/chat/ThumbDock.tsx", "dock-pill"],
-      ["components/layout/DesktopHeader.tsx", "nav-desktop-pill"],
     ]) {
       const src = fs.readFileSync(path.join(ROOT, file), "utf8");
       assert.match(src, new RegExp(`layoutId=\\{reduced \\? undefined : "${id}"\\}`), `${file}: no slide when reduced`);
@@ -66,10 +64,3 @@ describe("motion features", () => {
   });
 });
 
-describe("reduced motion in the chat sidebar", () => {
-  it("the sidebar's width change does not animate with reduced motion", () => {
-    const src = fs.readFileSync(path.join(ROOT, "components/chat/ChatSidebar.tsx"), "utf8");
-    const aside = src.match(/"hidden flex-none overflow-hidden border-r[^"]*"/)?.[0] ?? "";
-    assert.match(aside, /motion-reduce:transition-none/);
-  });
-});

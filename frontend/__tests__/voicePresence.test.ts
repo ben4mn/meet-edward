@@ -1,4 +1,4 @@
-// R/G red: Edward in the live voice view (lib/voice/voicePresence.ts).
+// Edward in the live voice view (lib/voice/voicePresence.ts).
 //
 // His mood follows the voice phase — listening → listen, thinking →
 // think, speaking → speak (playback outliving the server's "listening" is
@@ -57,8 +57,8 @@ describe("voiceBeat", () => {
   });
   it("a handoff finishing is an act", () => {
     assert.equal(voiceBeat(s({ backgroundWork: "Booking it.", handoffsDone: 0 }), s({ backgroundWork: null, handoffsDone: 1 })), "acted");
-    // 2026-09-26 review: a reconnect clearing the line is not an act — no
-    // "reached outward" sonar for something that did not happen.
+    // A reconnect clearing the line is not an act — no "reached outward" sonar
+    // for something that did not happen.
     assert.equal(voiceBeat(s({ backgroundWork: "Booking it." }), s({ backgroundWork: null })), null);
   });
   it("a failed tool winces; a tool that went well nods", () => {
@@ -101,9 +101,9 @@ describe("voiceStatus", () => {
   it("errors say what happened", () => {
     assert.equal(voiceStatus(s({ phase: "error", lostConnection: true })), "I lost the connection");
   });
-  // L14 (2026-09-27 follow-ups): the headline was "Something went wrong" —
-  // not his voice and not what happened. A mic that failed is "I can't hear
-  // you"; anything else on the voice link says so and what to do.
+  // The headline was "Something went wrong" — not his voice and not what
+  // happened. A mic that failed is "I can't hear you"; anything else on the
+  // voice link says so and what to do.
   it("errors are first person and specific, never 'Something went wrong'", () => {
     assert.equal(voiceStatus(s({ phase: "error", errorMessage: "I can't find a microphone." })), "I can't hear you");
     assert.equal(voiceStatus(s({ phase: "error", errorMessage: "Mic blocked" })), "I can't hear you");

@@ -1,6 +1,6 @@
 """``noticing_service`` in ``off`` mode: store and stamp, never a model call.
 
-Why (proactivity-spec §2.3(f), §1.4, 2026-10-11): the ``messages`` wake used
+The ``messages`` wake used
 to stamp every escalated event it was shown; with it retired, nothing would
 stamp them and Today would flood with every inbound message. In ``off`` mode
 ``request_notice`` stamps each non-ping event ``stored:<pass>`` and writes one
@@ -61,16 +61,6 @@ def test_mode_reads_the_env_and_unknown_means_off(monkeypatch, value, expected):
     else:
         monkeypatch.setenv("EDWARD_PROACTIVITY", value)
     assert noticing_service.mode() == expected
-
-
-@pytest.mark.unit
-def test_push_scope_defaults_to_floor(monkeypatch):
-    monkeypatch.delenv("EDWARD_NOTICE_PUSH", raising=False)
-    assert noticing_service.push_scope() == "floor"
-    monkeypatch.setenv("EDWARD_NOTICE_PUSH", "gate")
-    assert noticing_service.push_scope() == "gate"
-    monkeypatch.setenv("EDWARD_NOTICE_PUSH", "everything")
-    assert noticing_service.push_scope() == "floor"
 
 
 # ---------------------------------------------------------------- stub --
@@ -160,12 +150,19 @@ async def test_request_notice_returns_at_once_and_the_pass_runs_in_the_backgroun
 
 
 async def test_request_notice_never_raises(clean_db, monkeypatch):
-    async def boom(*a, **k):
+    # Off, or the mode a live .env left behind sends the id to the real noticer, whose timer holds the test
+    # for 60 s.
+    monkeypatch.setenv("EDWARD_PROACTIVITY", "off")
+    asked = []
+
+    async def boom(ids, *a, **k):
+        asked.append(ids)
         raise RuntimeError("db down")
 
     monkeypatch.setattr(noticing_service, "stub_pass", boom)
     assert noticing_service.request_notice(["x"]) in (True, False)
     await noticing_service.drain()
+    assert asked == [["x"]], "the pass that fails was never reached"
 
 
 def test_request_notice_without_a_loop_returns_false():

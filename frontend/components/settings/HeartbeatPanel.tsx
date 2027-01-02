@@ -8,7 +8,8 @@
 //                                   cannot @mention him
 // Message text is hidden everywhere until the one "Show message text"
 // switch says otherwise (lib/showMessageText.ts). With the mind on, an
-// escalation is "handed to his mind" and there is no triage-cycle card.
+// escalation is "handed to his mind". (The triage-cycle card went with the
+// old classifier, .)
 // Wording and "today" live in heartbeatDigestModel.ts.
 
 import { setVisibleInterval } from "@/lib/visibleInterval";
@@ -19,15 +20,13 @@ import {
   getHeartbeatEvents,
   getHeartbeatStatus,
   getRecentSenders,
-  getTriageCycles,
   updateHeartbeatConfig,
   type AllowedSender,
   type HeartbeatConfig,
   type HeartbeatEvent,
   type HeartbeatStatus,
-  type TriageCycle,
 } from "@/lib/api";
-import { formatClock, formatDateTime, formatRelative } from "@/lib/time";
+import { formatClock, formatDateTime } from "@/lib/time";
 import { useUserTimezone } from "@/lib/useTimezone";
 import { useShowMessageText } from "@/lib/showMessageText";
 import {
@@ -146,17 +145,9 @@ function DigestView({
   opts: DigestOpts;
   onRetry: () => void;
 }) {
-  const [cycle, setCycle] = useState<TriageCycle | null>(null);
   const [todayCount, setTodayCount] = useState<number | null>(null);
   const tz = useUserTimezone();
   const mind = Boolean(opts.mindEnabled);
-
-  useEffect(() => {
-    if (!status || mind) return;
-    getTriageCycles(1)
-      .then((rows) => setCycle(rows[0] ?? null))
-      .catch(() => {});
-  }, [status, mind]);
 
   useEffect(() => {
     getHeartbeatEvents(500, 0)
@@ -186,14 +177,6 @@ function DigestView({
 
       {status ? <HeartbeatDigest mindEnabled={mind} waitingCount={status.pending_count} /> : null}
 
-      {!mind && cycle ? (
-        <Card className="px-3 py-0">
-          <Row
-            title="Last look at new messages"
-            detail={`${cycle.events_total} ${cycle.events_total === 1 ? "message" : "messages"} · took ${(cycle.duration_ms / 1000).toFixed(1)}s · ${formatRelative(cycle.created_at)}`}
-          />
-        </Card>
-      ) : null}
 
       <Card className="px-3 py-0">
         <Row
@@ -366,7 +349,9 @@ function EventDetail({ event: e, opts, showText }: { event: HeartbeatEvent; opts
 
 // ---- configuration -----------------------------------------------------------------
 
-function configFrom(s: HeartbeatStatus): HeartbeatConfig {
+// A field the status leaves out reads as its safe default: reading the owner's
+// messages is opt-in, so a missing imessage_enabled is off.
+export function configFrom(s: HeartbeatStatus): HeartbeatConfig {
   return {
     enabled: s.enabled,
     triage_interval_seconds: s.triage_interval_seconds,

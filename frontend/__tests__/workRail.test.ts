@@ -1,4 +1,4 @@
-// R/G red for the chat work rail.
+// For the chat work rail.
 //
 // Ellis is particular about seeing Edward's thinking, tool calls and code
 // while a turn runs. The rail streams everything open, then folds to one
@@ -109,11 +109,11 @@ describe("isRailOpen", () => {
   });
 });
 
-// 2026-09-26 review: the timeline stayed open through the whole answer and
-// folded at `done`, yanking the text Ellis was reading up 200–330px at the
-// last token. It folds when the answer starts instead — above empty space,
-// before there is anything to read — and stays folded for the rest of the
-// turn (a preamble followed by more tools must not make it flap).
+// The timeline stayed open through the whole answer and folded at `done`,
+// yanking the text Ellis was reading up 200–330px at the last token. It folds
+// when the answer starts instead — above empty space, before there is anything
+// to read — and stays folded for the rest of the turn (a preamble followed by
+// more tools must not make it flap).
 describe("isRailOpen once the answer has begun", () => {
   it("collapse: folds as soon as the answer starts, while still live", () => {
     assert.equal(isRailOpen("collapse", true, null, false), true);
@@ -181,26 +181,37 @@ describe("liveStatus with the turn", () => {
   });
 });
 
-// 2026-09-26 review: with the timeline open, the running node already says
-// what he is doing ("Searching memory…", "Running Python…"); the header
-// saying it again was two identical lines for the whole turn. Beside an
-// open timeline the header says what he is thinking about instead; folded,
-// it still names the step.
+// With the timeline open, the running node already says what he is doing; the
+// header saying it again was two identical lines. the header names what is
+// running now by its kind ("Searching the web…"), never the node's own words
+// ("Searching “Pine Lake…”…"); the reasoning heading is the node's muted
+// sub-line.
 describe("liveStatus beside an open timeline", () => {
   const t0 = startTurn("a1", "c1", 0);
-  const running = { ...base, toolActivities: [{ id: "a", tool_name: "web_search", status: "running" as const, timestamp: 1 }] };
+  const running = {
+    ...base,
+    toolActivities: [{ id: "a", tool_name: "web_search", status: "running" as const, args_summary: '"Pine Lake forecast"', timestamp: 1 }],
+  };
 
-  it("working: never the running node's own label", () => {
+  it("working: the kind of step, never the running node's own label", () => {
     const t = reduceTurn(t0, { type: "tool_start", tool_name: "web_search" }, 1);
-    assert.equal(liveStatus(running, t, { timelineOpen: true }), "Working…");
-    assert.equal(liveStatus(running, t, { timelineOpen: false }), "Searching the web…");
-    assert.equal(liveStatus(running, t), "Searching the web…", "folded is the default");
+    assert.equal(liveStatus(running, t, { timelineOpen: true }), "Searching the web…");
+    assert.equal(liveStatus(running, t, { timelineOpen: false }), "Searching “Pine Lake forecast”…");
+    assert.equal(liveStatus(running, t), "Searching “Pine Lake forecast”…", "folded is the default");
   });
 
-  it("working after a reasoning heading: the heading", () => {
+  it("working after a reasoning heading: still what is running, not the heading", () => {
     let t = reduceTurn(t0, { type: "reasoning", content: "**Checking the forecast**\n\nx" }, 1);
     t = reduceTurn(t, { type: "tool_start", tool_name: "web_search" }, 2);
-    assert.equal(liveStatus(running, t, { timelineOpen: true }), "Checking the forecast…");
+    assert.equal(liveStatus(running, t, { timelineOpen: true }), "Searching the web…");
+  });
+
+  it("working with nothing running yet: the heading, else Working", () => {
+    let t = reduceTurn(t0, { type: "reasoning", content: "**Checking the forecast**\n\nx" }, 1);
+    t = reduceTurn(t, { type: "tool_start", tool_name: "web_search" }, 2);
+    assert.equal(liveStatus(base, t, { timelineOpen: true }), "Checking the forecast…");
+    const bare = reduceTurn(t0, { type: "tool_start", tool_name: "web_search" }, 1);
+    assert.equal(liveStatus(base, bare, { timelineOpen: true }), "Working…");
   });
 
   it("recalling: not 'Searching memory…' above 'Searching memory…'", () => {
@@ -285,12 +296,14 @@ describe("buildTimeline", () => {
         { kind: "text", text: "answer" },
       ],
     });
+    // each reasoning step rides on the step it led to; the
+    // automatic recall folds into his own memory search (one row, not two).
     assert.deepEqual(
-      nodes.map((n) => (n.kind === "reasoning" ? `r:${n.title}` : n.kind === "tool" ? `t:${n.activity.tool_name}` : n.kind)),
-      ["memory", "r:One", "t:remember_search", "r:Two", "t:browser_open"],
+      nodes.map((n) => (n.kind === "tool" ? `t:${n.activity.tool_name}${n.lead ? `<${n.lead.title}` : ""}` : n.kind)),
+      ["t:remember_search<One", "t:browser_open<Two"],
     );
-    const last = nodes.filter((n) => n.kind === "reasoning").pop();
-    assert.equal(last?.kind === "reasoning" && last.latest, true);
+    const first = nodes[0];
+    assert.equal(first.kind === "tool" && first.recalled, 3);
   });
 
   it("without a trace: memory, reasoning, tools, code, sessions", () => {
@@ -301,8 +314,9 @@ describe("buildTimeline", () => {
       codeBlocks: [{ id: "c1", code: "print(1)", language: "python", isExecuting: false, success: true }],
       progressSteps: [{ id: "memory_search-main", step: "memory_search", status: "started", message: "…", timestamp: 1 }],
     });
-    assert.deepEqual(nodes.map((n) => n.kind), ["memory", "reasoning", "tool", "code"]);
+    assert.deepEqual(nodes.map((n) => n.kind), ["memory", "tool", "code"]);
     assert.equal(nodes[0].kind === "memory" && nodes[0].status, "running");
+    assert.equal(nodes[1].kind === "tool" && nodes[1].lead?.body, "Just thinking.");
   });
 
   it("a plan replaces its plan tools with one plan node", () => {
@@ -394,9 +408,9 @@ describe("workReceipt", () => {
   });
 });
 
-// 2026-09-26 review: a turn with no reasoning read "searched memory · ran
-// Python" — a lowercase first word that looks like a truncation. The first
-// part is capitalised when nothing leads it.
+// A turn with no reasoning read "searched memory · ran Python" — a lowercase
+// first word that looks like a truncation. The first part is capitalised when
+// nothing leads it.
 describe("workReceipt without a lead", () => {
   it("starts with a capital, whatever comes first", () => {
     const parts = workReceipt({
@@ -434,5 +448,154 @@ describe("workReceipt failures", () => {
     });
     assert.equal(receiptText(parts), "Couldn't search the web ×2");
     assert.deepEqual(parts.map((p) => p.tone), ["bad"]);
+  });
+});
+
+// the same memory
+// search showed three times — "Searched memory · 7 found", a reasoning step
+// "Checking what I already know", then "Searched memory for …". One row per
+// step: the recall folds into his own memory search, and a reasoning step
+// is a muted sub-line of the step it led to. Nothing is dropped.
+describe("buildTimeline: one row per step", () => {
+  const MEM = { id: "memory_search-main", step: "memory_search", status: "completed", message: "Found 7", timestamp: 1, count: 7 } as const;
+  const slow: WorkMessage = {
+    ...base,
+    reasoningContent:
+      "**Checking what I already know**\n\nEllis's asking about something I've seen before.\n\n**Looking it up**\n\nMemory helps, but I want a current source.",
+    progressSteps: [MEM],
+    toolActivities: [
+      { id: "m1", tool_name: "memory", status: "completed", args_summary: 'search: "kayaks saturday"', timestamp: 2, duration_ms: 2000 },
+      { id: "w1", tool_name: "web_search", status: "running", args_summary: '"Pine Lake hourly forecast Saturday"', timestamp: 3 },
+    ],
+    trace: [
+      { kind: "memory", status: "completed", count: 7 },
+      { kind: "reasoning", text: "**Checking what I already know**\n\nEllis's asking about something I've seen before." },
+      { kind: "tool", id: "m1" },
+      { kind: "reasoning", text: "**Looking it up**\n\nMemory helps, but I want a current source." },
+      { kind: "tool", id: "w1" },
+    ],
+  };
+
+  it("the recall and his memory search are one row; each thought rides on its step", () => {
+    const nodes = buildTimeline(slow);
+    assert.deepEqual(nodes.map((n) => n.kind), ["tool", "tool"]);
+    const [mem, web] = nodes;
+    assert.equal(mem.kind === "tool" && mem.recalled, 7);
+    assert.equal(mem.kind === "tool" && mem.lead?.title, "Checking what I already know");
+    assert.equal(mem.kind === "tool" && mem.lead?.body, "Ellis's asking about something I've seen before.");
+    assert.equal(web.kind === "tool" && web.lead?.title, "Looking it up");
+    assert.equal(web.kind === "tool" && web.recalled, undefined);
+  });
+
+  it("a recall with no memory search of his own stays its own row", () => {
+    const nodes = buildTimeline({ ...slow, toolActivities: [slow.toolActivities![1]], trace: slow.trace!.filter((t) => !(t.kind === "tool" && t.id === "m1")) });
+    assert.deepEqual(nodes.map((n) => n.kind), ["memory", "tool"]);
+  });
+
+  it("thinking after the last step (before the answer) stays a thought of its own", () => {
+    const nodes = buildTimeline({
+      ...slow,
+      reasoningContent: `${slow.reasoningContent}\n\n**Writing it up**\n\nTwo windows.`,
+      trace: [...slow.trace!, { kind: "reasoning", text: "**Writing it up**\n\nTwo windows." }],
+    });
+    assert.deepEqual(nodes.map((n) => n.kind), ["tool", "tool", "reasoning"]);
+    const last = nodes[2];
+    assert.equal(last.kind === "reasoning" && last.latest, true);
+  });
+
+  it("two thoughts before one step both ride on it, in order", () => {
+    const nodes = buildTimeline({
+      ...base,
+      toolActivities: [slow.toolActivities![1]],
+      trace: [
+        { kind: "reasoning", text: "**One**\n\nfirst" },
+        { kind: "reasoning", text: "**Two**\n\nsecond" },
+        { kind: "tool", id: "w1" },
+      ],
+    });
+    assert.equal(nodes.length, 1);
+    const n = nodes[0];
+    assert.equal(n.kind === "tool" && n.lead?.title, "One · Two");
+    assert.equal(n.kind === "tool" && n.lead?.body, "first\n\nsecond");
+  });
+
+  it("a thought rides on code and on a tool call still being written", () => {
+    const nodes = buildTimeline({
+      ...base,
+      codeBlocks: [{ id: "c1", code: "print(1)", language: "python", isExecuting: false, success: true }],
+      pendingToolArgs: { k: { name: "web_search", args: '{"query": "x' } },
+      trace: [
+        { kind: "reasoning", text: "**Count it**\n\nquick sum" },
+        { kind: "code", id: "c1" },
+        { kind: "reasoning", text: "**Then look**" },
+      ],
+    });
+    assert.deepEqual(nodes.map((n) => n.kind), ["code", "pending"]);
+    assert.equal(nodes[0].kind === "code" && nodes[0].lead?.title, "Count it");
+    assert.equal(nodes[1].kind === "pending" && nodes[1].lead?.title, "Then look");
+  });
+});
+
+// the folded
+// receipt was a sentence of tool names that wrapped to three lines on the
+// phone and orphaned "couldn't read a page". Folded it is one line now:
+// the lead, what went out (never hidden), "N steps", and failures as a
+// count with a red dot; the full list is the unfolded timeline (and the
+// button's accessible name).
+import { compactReceipt } from "../lib/workRail.ts";
+
+describe("compactReceipt", () => {
+  it("lead · what went out · steps", () => {
+    const parts = compactReceipt(
+      {
+        ...base,
+        content: "done",
+        reasoningContent: "**x**",
+        progressSteps: [{ id: "memory_search-main", step: "memory_search", status: "completed", message: "", timestamp: 1, count: 3 }],
+        toolActivities: [...TOOLS, { id: "t4", tool_name: "browser_open", status: "completed", args_summary: "b.com", timestamp: 4 }],
+      },
+      { elapsedMs: 14_200 },
+    );
+    assert.equal(receiptText(parts), "Thought for 14s · texted Parker · 4 steps");
+    assert.deepEqual(parts.map((p) => p.tone), ["lead", "outward", "plain"]);
+  });
+
+  it("failures are a count in the bad tone, never a phrase that wraps", () => {
+    const parts = compactReceipt({
+      ...base,
+      reasoningContent: "**Checking the calendar**",
+      toolActivities: [
+        { id: "c", tool_name: "apple_calendar_list_events", status: "error", result: "Tool error: timed out", timestamp: 1 },
+        { id: "w", tool_name: "web_search", status: "completed", timestamp: 2 },
+        { id: "o", tool_name: "browser_open", status: "error", result: "Tool error: 404", timestamp: 3 },
+      ],
+    });
+    assert.equal(receiptText(parts), "Thought · 3 steps · 2 failed");
+    assert.equal(parts[parts.length - 1].tone, "fail");
+  });
+
+  it("one step, no lead: starts with a capital", () => {
+    assert.equal(receiptText(compactReceipt({ ...base, codeBlocks: [{ id: "c", code: "", language: "python", isExecuting: false, success: true }] })), "1 step");
+    assert.equal(
+      receiptText(compactReceipt({ ...base, codeBlocks: [{ id: "c", code: "", language: "python", isExecuting: false, success: true }] }, { elapsedMs: 65_000 })),
+      "Worked for 1m 5s · 1 step",
+    );
+  });
+
+  it("a held send still says so; a failed send is a failure, not 'texted'", () => {
+    const held = compactReceipt({
+      ...base,
+      toolActivities: [{ id: "s", tool_name: "send_imessage", status: "completed", args_summary: "to: Parker", result: "Waiting for Ellis's approval (#4)", timestamp: 1 }],
+    });
+    assert.equal(receiptText(held), "Held a send for your approval · 1 step");
+    const failed = compactReceipt({
+      ...base,
+      toolActivities: [{ id: "s", tool_name: "send_imessage", status: "error", args_summary: "to: Parker", result: "Tool error: no", timestamp: 1 }],
+    });
+    assert.equal(receiptText(failed), "1 step · 1 failed");
+  });
+
+  it("only thinking: just the lead", () => {
+    assert.equal(receiptText(compactReceipt({ ...base, reasoningContent: "**x**" }, { elapsedMs: 3000 })), "Thought for 3s");
   });
 });

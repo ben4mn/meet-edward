@@ -1,13 +1,4 @@
-"""Regression test for the triage-loop error handler.
-
-Production logs once showed thousands of:
-    [Heartbeat] Triage loop error: Object of type datetime is not JSON serializable
-
-Root cause: the legacy engine's end-of-cycle ``json.dumps(classifications)``
-had no ``default=str``. That serializer left with the legacy engine (no
-triage results are written any more), but the loop's error handler also
-logged no traceback, hiding the offending line for weeks — that part stays.
-"""
+"""A heartbeat cycle serialises rows that hold datetimes."""
 
 import io
 import traceback

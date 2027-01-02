@@ -13,7 +13,6 @@ is injectable so the whole thing runs against fake local servers in tests.
 
 from __future__ import annotations
 
-import asyncio
 import io
 import logging
 import os

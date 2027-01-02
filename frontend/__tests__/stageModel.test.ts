@@ -1,4 +1,4 @@
-// The stage on /screen (2026-09-28): the pure half of the page.
+// The stage on /screen: the pure half of the page.
 //
 // The backend places every piece and Edward on a 24×12 stage
 // (services/screen_service.py::place_scene); this side only turns cells into
@@ -128,7 +128,7 @@ describe("speechView", () => {
 });
 
 describe("stageMode", () => {
-  it("Ellis at the mini gets the normal stage: nothing dims or shrinks (he often watches it)", () => {
+  it("Ellis at the Mac gets the normal stage: nothing dims or shrinks (he often watches it)", () => {
     assert.equal(stageMode({ ownerAtMini: true, hour: 14, show: null }), "stage");
     assert.equal(stageMode({ ownerAtMini: true, hour: 2, show: null }), "stage", "at the desk at night it is not an unattended screen");
     assert.equal(stageMode({ ownerAtMini: true, hour: 14, show: null, timeOfDay: "night" }), "night", "the gear panel's pin still holds");
@@ -227,8 +227,8 @@ describe("stageStatusLine — the one line under him", () => {
 });
 
 describe("FALLBACK_SCENE", () => {
-  it("mirrors the stock scene: clock, calendar, pets, and Edward on the floor", () => {
-    assert.deepEqual(FALLBACK_SCENE.pieces.map((p) => p.kind), ["clock", "calendar", "pets"]);
+  it("mirrors the stock scene: clock, calendar, what he is working on, and Edward on the floor", () => {
+    assert.deepEqual(FALLBACK_SCENE.pieces.map((p) => p.kind), ["clock", "calendar", "working_on"]);
     assert.equal(FALLBACK_SCENE.me.at, "floor");
     assert.equal(FALLBACK_SCENE.source, "default");
     assert.deepEqual(FALLBACK_STAGE, STAGE);

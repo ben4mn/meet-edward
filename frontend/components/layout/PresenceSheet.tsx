@@ -8,12 +8,12 @@
 //   Right now      — the wake running (reason, how long) or nothing
 //   Waiting on you — sends held for approval → Today (plain, neutral)
 //   What I did     — his last five wakes: outcome, closing line, "Read my thinking →"
-//   Running on     — next wake, the week's quota, his link to your Chrome
+//   Running on     — next wake, his link to the owner's Chrome
 //   Wake him now · Open Thoughts
 //
-// Offline (the host Mac unreachable) it claims only what is known: "I can't
+// Offline (the Mac unreachable) it claims only what is known: "I can't
 // reach the Mac", when it last answered, and what he did before — no
-// "nothing running", no next wake, no quota or Chrome link, no Wake.
+// "nothing running", no next wake, no Chrome link, no Wake.
 //
 // Everything comes from GET /api/mind/now through useEdwardPresence; the
 // sheet refreshes it when it opens. "Wake him now" posts a manual wake (the
@@ -39,7 +39,6 @@ import {
   nextWakeLine,
   offlineNow,
   outcomePill,
-  quotaText,
   wakeButton,
   wakeRowMeta,
   wakeRowText,
@@ -126,7 +125,6 @@ export function PresenceSheet() {
   const next = nextWakeLine(mind, online, { now });
   const spent = mind?.quota?.exhausted === true;
   const spentUntil = spent ? (mind?.quota.resets_at ? formatResetTime(mind.quota.resets_at, { now }) ?? "" : "") : null;
-  const quota = online ? quotaText(mind?.quota, { now }) : null;
   const hands = online ? handsText(mind?.hands) : null;
   const approvals = approvalsText(mind?.approvals_waiting ?? 0);
   const recent = mind?.recent ?? [];
@@ -281,7 +279,7 @@ export function PresenceSheet() {
         </section>
 
         {/* Running on */}
-        {next || quota || hands ? (
+        {next || hands ? (
           <section className="space-y-2">
             <SectionLabel>Running on</SectionLabel>
             <Card className="divide-y divide-border p-0">
@@ -290,22 +288,6 @@ export function PresenceSheet() {
                   <Clock className="h-4 w-4 flex-none text-text-muted" aria-hidden />
                   <span className="flex-1 text-footnote text-text-secondary">Next wake</span>
                   <span className="text-footnote tabular-nums text-text-primary">{next}</span>
-                </div>
-              ) : null}
-              {quota ? (
-                <div className="px-3.5 py-3">
-                  <div className="flex items-center gap-3">
-                    <Gauge className="h-4 w-4 flex-none text-text-muted" aria-hidden />
-                    <span className={cn("flex-1 text-footnote", quota.tone === "warn" ? "text-warn" : "text-text-secondary")}>
-                      {quota.text}
-                    </span>
-                  </div>
-                  <Meter
-                    value={quota.percent}
-                    label="The week's quota used"
-                    tone={quota.tone === "warn" ? "warn" : "neutral"}
-                    className="ml-7 mt-2 w-auto"
-                  />
                 </div>
               ) : null}
               {hands ? (

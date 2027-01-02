@@ -1,8 +1,9 @@
 """
-Widget service for Edward's iOS home screen widget via Scriptable.
+Widget service for Edward's iPhone home screen widget.
 
-Manages widget state (what the widget displays) and access tokens
-for the Scriptable app to fetch widget content.
+Manages widget state (what the widget displays) and the access tokens the
+widget fetches its content with. Scriptable was retired in 
+(2026-12-20): the ``widget_state.script`` column stays, never served.
 """
 
 import json
@@ -125,6 +126,58 @@ def live_sections(sections: Any, now: datetime, tz: Any = None) -> list:
     return kept
 
 
+# The renderer's own field names (the native widget's). The toolset's
+# ``screen`` tool once listed only the types, so Edward wrote ``text`` for a
+# text section and the phone drew a blank body under the title (2026-10-24).
+WIDGET_SECTION_TYPES = ("header", "text", "list", "stat", "stats_row", "progress", "countdown", "divider", "spacer")
+_ALIASES = {
+    "text": {"content": ("text", "body", "value", "line", "message")},
+    "header": {"title": ("text", "content", "label")},
+    "stat": {"label": ("title", "name", "text"), "value": ("content", "text")},
+    "progress": {"label": ("title", "text")},
+    "countdown": {"label": ("title", "text"), "target_date": ("date", "target", "until_date")},
+}
+_ITEM_ALIASES = {"label": ("text", "title", "content", "name")}
+
+
+def _alias(d: dict, table: dict) -> dict:
+    out = dict(d)
+    for want, alts in table.items():
+        if out.get(want) in (None, ""):
+            for alt in alts:
+                if out.get(alt) not in (None, ""):
+                    out[want] = out.pop(alt)
+                    break
+    return out
+
+
+def normalize_sections(sections: Any) -> list:
+    """Sections in the renderer's field names; unknown types and non-dicts
+    are dropped (the phone ignores them). ``until`` and ``role`` ride along."""
+    if not isinstance(sections, list):
+        return []
+    out = []
+    for sec in sections:
+        if not isinstance(sec, dict) or sec.get("type") not in WIDGET_SECTION_TYPES:
+            continue
+        sec = _alias(sec, _ALIASES.get(sec["type"], {}))
+        if sec["type"] == "list":
+            items = []
+            for it in sec.get("items") or []:
+                if isinstance(it, str):
+                    items.append({"label": it})
+                elif isinstance(it, dict):
+                    items.append(_alias(it, _ITEM_ALIASES))
+            sec["items"] = items
+        elif sec["type"] == "stats_row":
+            sec["stats"] = [st if isinstance(st, dict) else {"label": "", "value": str(st)}
+                            for st in sec.get("stats") or []]
+        if sec["type"] == "stat" and sec.get("value") is not None:
+            sec["value"] = str(sec["value"])
+        out.append(sec)
+    return out
+
+
 def _user_tz() -> Any:
     try:
         from services.timezone_utils import get_user_tz
@@ -139,7 +192,24 @@ def serve_sections(raw: Optional[str], now: Optional[datetime] = None) -> list:
         sections = json.loads(raw) if raw else []
     except (TypeError, ValueError):
         sections = []
-    return live_sections(sections, now or datetime.now(timezone.utc), tz=_user_tz())
+    return normalize_sections(live_sections(sections, now or datetime.now(timezone.utc), tz=_user_tz()))
+
+
+def widget_mood() -> Optional[str]:
+    """What Edward is doing right now, for the phone's ``mood`` (2026-11-09):
+    ``"think"`` while a wake or the surfaces pulse runs in this process
+    (``wake_state.current`` — the ``waking`` of ``GET /api/mind/now``), else
+    None. The animation is a claim, so it must be true: never "think" when
+    nothing runs. ``"work"`` is not sent — a running wake is ``think`` in the
+    app's own mood too (``lib/edwardMood.ts``, ``EdwardMood.swift``).
+    In memory only, and it never raises: ``GET /api/widget`` is polled by
+    widgets and must not slow or fail over it."""
+    try:
+        from services import wake_state
+
+        return "think" if wake_state.current() else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 async def get_widget_state() -> dict:
@@ -160,8 +230,11 @@ async def get_widget_state() -> dict:
             "updated_at": state.updated_at.isoformat() + "Z" if state.updated_at else None,
             "updated_by": state.updated_by,
         }
-        if state.script:
-            response["script"] = state.script
+        # ``state.script`` (Scriptable, retired ) is never served: the
+        # native widget never ran it, and it must not hide a picture.
+        if state.picture_png:
+            response["picture"] = {"url": f"/api/widget/picture?v={_picture_version(state.picture_png)}",
+                                   "note": state.picture_note or ""}
         return response
 
     # No custom state — generate default content
@@ -174,10 +247,8 @@ async def update_widget_state(
     subtitle: Optional[str] = None,
     theme: Optional[dict] = None,
 ) -> dict:
-    """Upsert the widget state. It replaces any raw script: the phone runs a
-    script in preference to sections, so a script set once hid every later
-    update while those updates renewed its refresh hold (2026-09-27: Friday's
-    pet board all weekend). Edward's latest write wins."""
+    """Upsert the widget state. Edward's latest write wins: it takes down a
+    picture and clears a leftover Scriptable script (retired )."""
     async with async_session() as session:
         result = await session.execute(
             select(WidgetStateModel).where(WidgetStateModel.id == "default")
@@ -188,8 +259,9 @@ async def update_widget_state(
             state = WidgetStateModel(id="default")
             session.add(state)
 
-        state.sections = json.dumps(sections)
+        state.sections = json.dumps(normalize_sections(sections))
         state.script = None
+        _drop_picture(state)
         state.updated_by = "edward"
 
         if title is not None:
@@ -201,6 +273,7 @@ async def update_widget_state(
 
         await session.commit()
         await session.refresh(state)
+        _tell_native_widget("sections", state.sections, state.title, state.subtitle, state.theme)
 
         return {
             "title": state.title,
@@ -212,43 +285,64 @@ async def update_widget_state(
         }
 
 
-async def update_widget_script(script: str) -> dict:
-    """Store raw Scriptable JS code for the widget."""
-    async with async_session() as session:
-        result = await session.execute(
-            select(WidgetStateModel).where(WidgetStateModel.id == "default")
-        )
-        state = result.scalar_one_or_none()
+def _tell_native_widget(*what: Any) -> None:
+    """The stored widget changed: tell Edward for iPhone, so it reloads its
+    widget now instead of at its next 15-minute timeline (2026-11-09,
+    ``push_apns.widget_changed`` — a silent push, rate-limited there, a
+    no-op with ``APNS_*`` unset). ``what`` is fingerprinted so re-storing the
+    same content spends nothing. Called after the commit, from the writers
+    below and nowhere else; it never raises and never waits on Apple."""
+    try:
+        import hashlib
 
+        from services import push_apns
+
+        push_apns.widget_changed(hashlib.sha256(repr(what).encode("utf-8", "replace")).hexdigest()[:16])
+    except Exception:  # noqa: BLE001 — a nudge must never cost a widget write
+        pass
+
+
+def _drop_picture(state: Any) -> None:
+    state.picture_html = None
+    state.picture_png = None
+    state.picture_note = None
+
+
+def _picture_version(png: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(png).hexdigest()[:12]
+
+
+async def store_widget_picture(html: str, png: bytes, note: str, sections: list) -> None:
+    """Picture mode (``services.widget_picture``): the rendered PNG becomes the
+    widget; sections ride over it; no title unless a section brings one.
+    Like every write, it clears a leftover script."""
+    async with async_session() as session:
+        state = (await session.execute(
+            select(WidgetStateModel).where(WidgetStateModel.id == "default"))).scalar_one_or_none()
         if not state:
             state = WidgetStateModel(id="default")
             session.add(state)
-
-        state.script = script
+        state.picture_html = html
+        state.picture_png = png
+        state.picture_note = note
+        state.sections = json.dumps(normalize_sections(sections))
+        state.script = None
+        state.title = ""
+        state.subtitle = ""
         state.updated_by = "edward"
-
         await session.commit()
-        await session.refresh(state)
-
-        return {
-            "script": state.script,
-            "updated_at": state.updated_at.isoformat() + "Z" if state.updated_at else None,
-        }
+    _tell_native_widget("picture", _picture_version(png), note, sections)
 
 
-async def clear_widget_script() -> dict:
-    """Clear the raw script, reverting to structured data or default content."""
+async def get_widget_picture_png() -> Optional[bytes]:
     async with async_session() as session:
-        result = await session.execute(
-            select(WidgetStateModel).where(WidgetStateModel.id == "default")
-        )
-        state = result.scalar_one_or_none()
-
-        if state and state.script:
-            state.script = None
-            await session.commit()
-
-    return {"cleared": True}
+        state = (await session.execute(
+            select(WidgetStateModel).where(WidgetStateModel.id == "default"))).scalar_one_or_none()
+    if state is None:
+        return None
+    return state.picture_png or None
 
 
 # ---- the fallback card (2026-09-27, followups L13) ----------------------------

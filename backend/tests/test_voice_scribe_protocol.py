@@ -1,9 +1,4 @@
-"""Scribe v2 Realtime wire protocol — pure encode/parse, no sockets.
-
-Shapes verified against the live API on 2026-09-05:
-  server: {"message_type": "session_started"|"partial_transcript"|"committed_transcript", "text": ...}
-  client: {"message_type": "input_audio_chunk", "audio_base_64": ..., "commit": bool, "sample_rate": int}
-"""
+"""Scribe v2 Realtime wire protocol — pure encode/parse, no sockets."""
 
 import base64
 import json

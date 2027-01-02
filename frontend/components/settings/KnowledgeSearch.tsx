@@ -89,7 +89,7 @@ export function KnowledgeSearch({ initialQuery = "" }: { initialQuery?: string }
   const [hits, setHits] = useState<KnowledgeHit[] | null>(null);
   const [loading, setLoading] = useState(true);
   // Sources that failed on the last search: said in his voice, never
-  // rendered as "nothing on it" (review 2026-09-26, failures-rendered-as-empty).
+  // rendered as "nothing on it".
   const [failed, setFailed] = useState<string[]>([]);
   const query = useDebounced(q.trim(), 250);
   const lists = useRef<Promise<{ files: StoredFileItem[] | null; dbs: PersistentDatabase[] | null }> | null>(null);
@@ -149,7 +149,7 @@ export function KnowledgeSearch({ initialQuery = "" }: { initialQuery?: string }
           type="search"
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="What does he have on…"
+          placeholder="What do I have on…"
           aria-label="Search everything Edward knows"
           enterKeyHint="search"
           className={cn(CONTROL, "min-h-[44px] py-2.5 pl-9 pr-10")}
@@ -187,7 +187,7 @@ export function KnowledgeSearch({ initialQuery = "" }: { initialQuery?: string }
       >
         {hits === null ? (
           <div className="py-4">
-            <Pulse label="Searching what he knows" className="sr-only" />
+            <Pulse label="Searching what I know" className="sr-only" />
             <Skeleton lines={4} />
           </div>
         ) : failed.length === 4 ? (

@@ -107,7 +107,7 @@ def _decoy_bundle(root, app="Google Chrome.app", exe="Google Chrome"):
 
 
 def test_a_copied_or_moved_chrome_bundle_cannot_run(tmp_path):
-    """The rail is the bundle, not its path (review 2026-10-11): reads are
+    """The rail is the bundle, not its path: reads are
     allowed everywhere and ~/edward-home is writable, so a copy of the
     bundle elsewhere ran. Its data can't be read (no copy), it can't be
     moved or linked, and its executable is refused wherever it sits. Only
@@ -172,7 +172,7 @@ def test_signal_deny_to_unrelated_process(tmp_path):
 
 
 def test_reads_are_allowed(tmp_path):
-    """Ellis's ruling: the shell may read anywhere."""
+    """The shell may read anywhere."""
     from services.computer import profile
     f = tmp_path / "readme"
     f.write_text("hello")
@@ -182,7 +182,7 @@ def test_reads_are_allowed(tmp_path):
 
 
 def test_his_own_credentials_cannot_be_read_copied_linked_or_moved(tmp_path):
-    """2026-10-12 review: the shell read backend/.jwt_secret and signed an
+    """The shell read backend/.jwt_secret and signed an
     owner session inside one command, where redaction never sees the key.
     Scratch files only: a stand-in key next to an ordinary file."""
     from services.computer import profile
@@ -270,7 +270,6 @@ def test_lsopen_and_appleevent_deny(tmp_path):
     assert "rc=0" not in r.stdout
 
 
-# ---------------------------------------------------- review 2026-10-12 --
 
 def test_a_parent_of_the_repo_cannot_be_renamed_out_from_under_the_rules(tmp_path):
     """Seatbelt matches a path at the time of each operation: ``mv code
@@ -390,3 +389,29 @@ def test_the_live_profile_denies_both_databases_and_the_bridge():
     text = profile.render_profile()
     for port in (5432, 5433, WHATSAPP_BRIDGE_ADDR[1]):
         assert f'(deny network-outbound (remote tcp "*:{port}"))' in text
+
+
+@pytest.mark.skipif(not os.path.exists("/usr/bin/hdiutil"), reason="hdiutil not present")
+def test_a_disk_image_cannot_be_mounted_over_a_protected_dir(tmp_path):
+    """From inside the profile, ``hdiutil attach -mountpoint`` over a write-denied directory showed the
+    image's files in its place."""
+    from services.computer import profile
+    protected = tmp_path / "protected"
+    inner = protected / "inner"
+    inner.mkdir(parents=True)
+    (inner / "f").write_text("live")
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "f").write_text("planted")
+    img = tmp_path / "x.dmg"
+    made = subprocess.run(["/usr/bin/hdiutil", "create", "-quiet", "-srcfolder", str(src), "-format", "UDRO",
+                           "-fs", "HFS+", "-volname", "edwardtest", str(img)], capture_output=True, timeout=60)
+    if made.returncode != 0:
+        pytest.skip("couldn't make a scratch image")
+    text = profile.render_profile(write_deny=[os.path.realpath(protected)], pg_port=59999)
+    real_inner = os.path.realpath(inner)
+    try:
+        _run_in_sandbox(text, f"hdiutil attach -nobrowse -readonly -mountpoint '{real_inner}' '{img}'", tmp_path)
+        assert (inner / "f").read_text() == "live"
+    finally:
+        subprocess.run(["/usr/bin/hdiutil", "detach", real_inner, "-quiet"], capture_output=True, timeout=60)

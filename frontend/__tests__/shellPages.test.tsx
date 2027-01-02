@@ -1,4 +1,4 @@
-// R/G red: the command palette, the login door and the You card.
+// The command palette, the login door and the You card.
 //
 //  - Palette: opens with the search field focused, ranks what Ellis types,
 //    ↓ + ↵ opens the active result; an action (New chat) runs.
@@ -23,7 +23,8 @@ import { CommandPalette } from "../components/layout/CommandPalette.tsx";
 import { SignOutSheet } from "../components/layout/SignOutSheet.tsx";
 import { paletteStore, signOutStore } from "../components/layout/shellStores.ts";
 import LoginPage from "../app/(auth)/login/page.tsx";
-import YouCard from "../components/settings/YouCard.tsx";
+import { SettingRow } from "../components/settings/SettingRow.tsx";
+import { onThisDevice } from "../components/settings/settingsBoard.ts";
 
 const originalFetch = globalThis.fetch;
 const posts: Array<{ path: string; body: unknown }> = [];
@@ -48,6 +49,16 @@ function installFetch() {
     if (path.startsWith("/api/auth/status")) return json({ configured: true, authenticated: authed });
     if (path.startsWith("/api/mind/now")) return json({ recent: [] });
     if (path.startsWith("/api/voice/status")) return json({ enabled: true, status: "ok" });
+    if (path.startsWith("/api/flow")) {
+      const row = { line: null, source: null, channel: null, is_new: false, reached: null, live: false, journal: false, conversation_id: null };
+      return json({
+        items: [
+          { ...row, ref: "chat:c-biscuit-vet", kind: "mine", who: "You and me", title: "Biscuit's vet visit", at: "2026-09-25T16:00:00Z" },
+          { ...row, ref: "wake:12", kind: "own", who: "On my own", title: "Checked the appointment", at: "2026-09-25T09:00:00Z" },
+        ],
+        next: null,
+      });
+    }
     if (path.startsWith("/api/conversations/latest")) return json({ updated_at: null });
     if (path.startsWith("/api/conversations")) {
       return json({
@@ -158,6 +169,15 @@ describe("CommandPalette", () => {
     assert.doesNotMatch(search.className, /-mt-2/, "no negative margin reaching into padding");
   });
 
+  it("finds Edward's own thoughts as well as chats (2026-12-26: the phone's glass found only chats)", async () => {
+    await mountPalette();
+    const input = screen.getByRole("combobox", { name: "Search Edward" });
+    fireEvent.change(input, { target: { value: "vet" } });
+    await flush(260);
+    fireEvent.click(screen.getByText("Checked the appointment"));
+    assert.deepEqual(pushes, ["/chat/record?r=wake%3A12"]);
+  });
+
   it("↓ and ↵ open the result Ellis picked", async () => {
     await mountPalette();
     const input = screen.getByRole("combobox", { name: "Search Edward" });
@@ -254,13 +274,15 @@ describe("Login", () => {
 
 // ---------------------------------------------------------------------------
 
-describe("YouCard", () => {
+describe("this device, on the settings page", () => {
   async function mountYou() {
     render(
       <Next path="/settings">
         <AuthProvider>
           <ThemeProvider>
-            <YouCard />
+            {onThisDevice({ asks: [], sections: [] }, null).sections[0].rows.map((r) => (
+              <SettingRow key={r.id} row={r} onSet={async () => {}} />
+            ))}
             <SignOutSheet />
           </ThemeProvider>
         </AuthProvider>

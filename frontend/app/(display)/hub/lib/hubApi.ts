@@ -196,6 +196,67 @@ export async function fetchCanvas(): Promise<import("./canvas").CanvasContent | 
   return ((await res.json()) as { content: import("./canvas").CanvasContent | null }).content;
 }
 
+/** The canvas and what Edward asked the hub to do since `after` (each command once). */
+export async function fetchCanvasState(after: number): Promise<{ content: import("./canvas").CanvasContent | null; commands?: import("./kiosk").HubCommand[] }> {
+  const res = await fetch(`/api/hub/canvas?after=${after}`, { credentials: "include" });
+  if (!res.ok) throw new Error(`canvas failed: ${res.status}`);
+  return await res.json();
+}
+
+/** A typed question from the panel; the backend runs it as the household's turn. */
+export async function askHub(text: string, conversationId: string | null): Promise<{ reply: string; conversation_id: string }> {
+  const res = await fetch("/api/hub/ask", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text, conversation_id: conversationId }),
+  });
+  if (!res.ok) throw new Error(`ask failed: ${res.status}`);
+  return await res.json();
+}
+
 export async function dismissCanvas(): Promise<void> {
   await fetch("/api/hub/canvas?by=tap", { method: "DELETE", credentials: "include" });
+}
+
+
+// The counter ----
+
+async function getJson<T>(path: string): Promise<T> {
+  const res = await fetch(path, { credentials: "include" });
+  if (!res.ok) throw new Error(`${path} failed: ${res.status}`);
+  return (await res.json()) as T;
+}
+
+async function postJson(path: string, body: unknown): Promise<Response> {
+  return fetch(path, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
+export async function fetchMessages(): Promise<import("./types").HubMessage[]> {
+  return (await getJson<{ messages: import("./types").HubMessage[] }>("/api/hub/messages")).messages;
+}
+
+export async function markMessageSeen(id: string, person: string): Promise<void> {
+  await postJson(`/api/hub/messages/${encodeURIComponent(id)}/seen`, { person });
+}
+
+export async function leaveMessage(body: string, to: string, sender: string): Promise<boolean> {
+  return (await postJson("/api/hub/messages", { body, to, sender })).ok;
+}
+
+export async function fetchHubCalendar(start: string, days: number): Promise<import("./types").HubCalendar> {
+  return getJson(`/api/hub/calendar?start=${start}&days=${days}`);
+}
+
+export async function fetchVideos(): Promise<import("./types").HubVideo[]> {
+  return (await getJson<{ videos: import("./types").HubVideo[] }>("/api/hub/videos")).videos;
+}
+
+export async function playVideo(url: string, title: string | null): Promise<boolean> {
+  return (await postJson("/api/hub/videos/play", { url, title })).ok;
 }

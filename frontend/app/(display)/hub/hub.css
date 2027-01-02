@@ -32,6 +32,8 @@
   color: var(--hub-text);
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   overflow: hidden;
+  /* Scrolls, but two fingers never zoom the panel. */
+  touch-action: pan-x pan-y;
   /* A kiosk should never surface a text cursor or a long-press menu. */
   user-select: none;
   -webkit-user-select: none;
@@ -1097,6 +1099,7 @@
   overflow: hidden;
   background: #000;
   color: #fff;
+  touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -1139,6 +1142,13 @@
 
 .hub-slide[data-visible="true"] {
   opacity: 1;
+}
+
+/* A parked slot (hidden, not leaving) never animates: when "mix" changes
+ * the arrival from slide to fade, the next photo must not drift in from
+ * off-screen with nobody asking. */
+.hub-slide:not([data-visible="true"]):not([data-exiting]) {
+  transition: none;
 }
 
 /* Keeps the clock readable over a bright photo without dimming the whole
@@ -1246,13 +1256,13 @@
 
 /* ---- walking companion ----
  * Walk cycle ported from ben4mn/companion (docs/packs/pane/animations.css),
- * which drives this same PaneSvg rigging. */
+ * which drives this same EdwardFigure rigging. */
 
 .hub-companion {
   position: absolute;
   z-index: 2;
   pointer-events: none;
-  /* PaneSvg's root span is `display: inline-flex` via an inline style we
+  /* EdwardFigure's root span is `display: inline-flex` via an inline style we
    * can't override from here, so it sits on a text baseline and the line
    * box reserves descender space *underneath* it. That pushed him a few
    * pixels up off the floor no matter what `bottom` said. Zeroing the
@@ -1277,118 +1287,22 @@
   line-height: 0;
 }
 
-/* Only the outer svg: the bust variant nests a second svg, which must keep
- * its own 36x38 canvas. */
-.hub-companion .pane-avatar > svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-  overflow: visible;
-}
-
-/* Feet on the floor (review 2026-09-26): the step bob lifts only the upper
- * body — it used to move .robot-body, which holds the legs, so both feet
- * left the floor every step. The torso overlaps the legs by 1.5 units, so a
- * 1-unit bob never opens a gap. More specific than globals.css's breath
- * (.pane-avatar.is-live .robot-upper), which it replaces while he walks. */
-.hub-companion .pane-avatar.walking .robot-upper {
-  animation: hub-walk-bob 0.5s ease-in-out infinite;
-}
-.pane-avatar.walking .robot-leg-left  { animation: hub-walk-leg-l 0.5s ease-in-out infinite; }
-.pane-avatar.walking .robot-leg-right { animation: hub-walk-leg-r 0.5s ease-in-out infinite; }
-.pane-avatar.walking .robot-arm-l     { animation: hub-walk-arm-l 0.5s ease-in-out infinite; }
-.pane-avatar.walking .robot-arm-r     { animation: hub-walk-arm-r 0.5s ease-in-out infinite; }
-.pane-avatar.walking .robot-shadow    { animation: hub-walk-shadow 0.5s ease-in-out infinite; }
-/* Pivot at the joint the antenna actually grows from — the path starts at
- * "M18 6.5", and globals.css uses the same origin. `center bottom` (as the
- * companion repo's own SVG uses) resolves against this SVG's viewport, not
- * the element, which swung the antenna in an arc around Edward's feet. */
-.pane-avatar.walking .robot-antenna {
-  animation: hub-walk-antenna 0.5s ease-in-out infinite alternate;
-  transform-origin: 18px 6.5px;
-}
-
-@keyframes hub-walk-bob {
-  0%, 100% { transform: translateY(0); }
-  25%      { transform: translateY(-1px); }
-  50%      { transform: translateY(0); }
-  75%      { transform: translateY(-1px); }
-}
-@keyframes hub-walk-leg-l {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(1.5px); }
-  75%      { transform: translateX(-1.5px); }
-}
-@keyframes hub-walk-leg-r {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(-1.5px); }
-  75%      { transform: translateX(1.5px); }
-}
-@keyframes hub-walk-arm-l {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(-1px); }
-  75%      { transform: translateX(1px); }
-}
-@keyframes hub-walk-arm-r {
-  0%, 100% { transform: translateX(0); }
-  25%      { transform: translateX(1px); }
-  75%      { transform: translateX(-1px); }
-}
-@keyframes hub-walk-shadow {
-  0%, 50%, 100% { transform: scaleX(1); }
-  25%, 75%      { transform: scaleX(0.95); }
-}
-/* globals.css idles the antenna at +/-2deg. A walk should be livelier than
- * standing still but stay in the same motion language — the ported values
- * were 3x the house amplitude and read as a whip. */
-@keyframes hub-walk-antenna {
-  0%   { transform: rotate(-4deg); }
-  100% { transform: rotate(4deg); }
-}
-
-/* Anticipate: a small crouch before setting off. Arrive: a settle. Without
- * these two he reads as a sprite sliding on ice. Both squash about his
- * soles (18px 34px — PANE_FOOT_Y); `center bottom` resolves against the
- * SVG viewport (y 38), 4 units below his feet, and sank him into the floor. */
-.pane-avatar.walk-anticipate .robot-body {
-  animation: hub-walk-crouch 0.2s ease-out forwards;
-  transform-origin: 18px 34px;
-}
-@keyframes hub-walk-crouch {
-  0%   { transform: scaleY(1) scaleX(1); }
-  100% { transform: scaleY(0.94) scaleX(1.04); }
-}
-
-.pane-avatar.walk-arrive .robot-body {
-  animation: hub-walk-settle 0.3s ease-out forwards;
-  transform-origin: 18px 34px;
-}
-/* A squash on landing, not a hop: it used to start 2 units up (a 5 px pop)
- * and dip 1 unit into the floor. */
-@keyframes hub-walk-settle {
-  0%   { transform: translateY(-0.4px) scaleY(1); }
-  40%  { transform: translateY(0) scaleY(0.97) scaleX(1.015); }
-  100% { transform: translateY(0) scaleY(1) scaleX(1); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .hub-companion .pane-avatar.walking .robot-upper,
-  .pane-avatar.walking .robot-leg-left,
-  .pane-avatar.walking .robot-leg-right,
-  .pane-avatar.walking .robot-arm-l,
-  .pane-avatar.walking .robot-arm-r,
-  .pane-avatar.walking .robot-shadow,
-  .pane-avatar.walking .robot-antenna { animation: none; }
-}
+/* His walk, push, crouch and settle are his body's own
+ * (lib/clay/pebble.js (EdwardAvatar locomotion="walk" | "push"; lib/edwardBody.ts):
+ * the CSS keyframes that moved the poster's parts are gone. The track still
+ * moves him across the frame (PhotoCompanion, walkEngine). */
 
 /* ---- transitions ----
  * Selected in the hub settings and applied via [data-transition] on the
  * root, so each mode is pure CSS over the same two stable layers. */
 
-/* Ken Burns: a slow drift on the visible photo, restarted per photo. The
+/* Ken Burns: a slow drift on the visible photo, restarted per photo. Keyed
+ * on [data-drift], not the arrival: under "mix" the way a photo ARRIVES
+ * changes per photo (fade or slide) while the drift stays on throughout —
+ * dropping the animation mid-photo would snap it back to scale 1. The
  * album is furniture, so the movement is small — enough to stop the frame
  * feeling dead, not enough to notice it happening. */
-.hub-screensaver[data-transition="kenburns"] .hub-slide[data-visible="true"] .hub-slide-photo {
+.hub-screensaver[data-drift] .hub-slide[data-visible="true"] .hub-slide-photo {
   animation: hub-kenburns 34s ease-out forwards;
 }
 
@@ -1397,7 +1311,7 @@
   to   { transform: scale(1.07) translate3d(-1.1%, -0.8%, 0); }
 }
 
-.hub-screensaver[data-transition="kenburns"] .hub-slide[data-visible="true"] .hub-slide-blur {
+.hub-screensaver[data-drift] .hub-slide[data-visible="true"] .hub-slide-blur {
   animation: hub-kenburns-blur 34s ease-out forwards;
 }
 
@@ -1455,7 +1369,7 @@
 }
 
 /* Slide mode: the photo leaves to the left, so he faces left and shoves
- * left (L7, 2026-09-27 — he used to shove right while it went left). Only
+ * left (2026-09-27 — he used to shove right while it went left). Only
  * the step needs mirroring here: the lean and the arms are drawn inside the
  * svg, which .face-left flips. Listed under reduced motion below: this rule
  * out-ranks the plain `animation: none` there. */
@@ -1470,71 +1384,11 @@
   100% { transform: translateX(0); }
 }
 
-/* He leans from the waist, feet flat: tilting .robot-body about y 38 sank
- * one foot into the floor and lifted the other. More specific than the
- * breath on .robot-upper, which it replaces for the shove. */
-.hub-companion .pane-avatar.hub-pushing .robot-upper {
-  animation: hub-push-lean 1.4s ease-in-out;
-  transform-origin: 18px 28.5px;
-}
-
-@keyframes hub-push-lean {
-  0%   { transform: rotate(0deg) scaleY(1); }
-  35%  { transform: rotate(-7deg) scaleY(0.97); }
-  60%  { transform: rotate(11deg) scaleY(1.02); }
-  100% { transform: rotate(0deg) scaleY(1); }
-}
-
-/* Arms for the shove. Both pivot at their shoulders (globals.css), so each
- * turns about the joint it hangs from: the right arm swings back on the
- * wind-up and reaches out on the shove; the left swings back, then comes
- * forward across. Translations stay within ~1 unit so nothing detaches (a
- * shared 5px slide sank the left arm into his torso and floated the right
- * hand off on its own). */
-.pane-avatar.hub-pushing .robot-arm-r {
-  animation: hub-push-arm-r 1.4s ease-in-out;
-}
-.pane-avatar.hub-pushing .robot-arm-l {
-  animation: hub-push-arm-l 1.4s ease-in-out;
-}
-
-@keyframes hub-push-arm-r {
-  0%   { transform: rotate(0deg); }
-  35%  { transform: rotate(14deg); }                    /* wind up: hand drawn back */
-  60%  { transform: translateX(0.8px) rotate(-58deg); } /* shove: reaching out */
-  100% { transform: rotate(0deg); }
-}
-
-@keyframes hub-push-arm-l {
-  0%   { transform: rotate(0deg); }
-  35%  { transform: translateX(-0.6px) rotate(12deg); }
-  60%  { transform: translateX(1px) rotate(-14deg); }
-  100% { transform: rotate(0deg); }
-}
-
-.pane-avatar.hub-pushing .robot-antenna {
-  animation: hub-push-antenna 1.4s ease-in-out;
-  transform-origin: 18px 6.5px;
-}
-
-/* A shove carries real force, so more than the walk — but nowhere near the
- * ported +12/-16, which flung it across his head. */
-@keyframes hub-push-antenna {
-  0%   { transform: rotate(0deg); }
-  35%  { transform: rotate(6deg); }
-  60%  { transform: rotate(-9deg); }
-  100% { transform: rotate(0deg); }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .hub-screensaver[data-transition="kenburns"] .hub-slide[data-visible="true"] .hub-slide-photo,
-  .hub-screensaver[data-transition="kenburns"] .hub-slide[data-visible="true"] .hub-slide-blur,
+  .hub-screensaver[data-drift] .hub-slide[data-visible="true"] .hub-slide-photo,
+  .hub-screensaver[data-drift] .hub-slide[data-visible="true"] .hub-slide-blur,
   .hub-companion-body[data-pushing],
-  .hub-companion-body[data-pushing][data-push="left"],
-  .hub-companion .pane-avatar.hub-pushing .robot-upper,
-  .pane-avatar.hub-pushing .robot-arm-l,
-  .pane-avatar.hub-pushing .robot-arm-r,
-  .pane-avatar.hub-pushing .robot-antenna { animation: none; }
+  .hub-companion-body[data-pushing][data-push="left"] { animation: none; }
 }
 
 /* ---- segmented control (touch-sized) ---- */

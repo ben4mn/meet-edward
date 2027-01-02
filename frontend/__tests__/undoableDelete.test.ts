@@ -1,10 +1,9 @@
-// R/G red for the settings panels' delete-with-undo (review 2026-09-26,
-// undo-toast-outlives-window): the toast offered Undo for 7 s while the
-// delete committed at 6 s, a late Undo closed the toast as if it had worked,
-// and the deleted row came back into the list when the store stopped hiding
-// it. One helper now schedules the delete, times the toast to the window,
-// drops the row from the panel's own list at commit, and says when an Undo
-// came too late.
+// For the settings panels' delete-with-undo (
+// undo-toast-outlives-window): the toast offered Undo for 7 s while the delete
+// committed at 6 s, a late Undo closed the toast as if it had worked, and the
+// deleted row came back into the list when the store stopped hiding it. One
+// helper now schedules the delete, times the toast to the window, drops the row
+// from the panel's own list at commit, and says when an Undo came too late.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

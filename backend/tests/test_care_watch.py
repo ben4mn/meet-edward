@@ -1,18 +1,4 @@
-"""``care_watch`` — the late-dose alert, made model-free (2026-10-11).
-
-The judgement check's ``late_dose`` scenario asked a model to notice that
-Biscuit's pill had not been logged. That is too important to ride an LLM, a
-flag or the spend cap. A timed hub item still unlogged at due + 45 min
-pushes Ellis once — per pet and slot, so the three 6:00 pm doses are one
-push — through ``reach_service.tell_owner`` with ``origin="care"`` (exempt
-from the push budget and quiet hours: 06:45 is a real dose).
-
-The hub's rules stand: a ``window`` item (the cats' wet food) never goes
-overdue, so it never alerts; a ``missed`` dose (> 240 min) stops alerting.
-Someone touching the hub in the last 15 minutes sees its own alert, so
-Ellis is not pushed. A restart never re-alerts: each alert is a keyed
-``care_alert`` ledger row. ``EDWARD_CARE_WATCH=off`` is its own kill switch.
-"""
+"""``care_watch`` — the late-dose alert, made model-free."""
 
 from __future__ import annotations
 
@@ -25,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from services import care_watch
-from tests.area1_fakes import fake_module
+from tests.policy_fakes import fake_module
 
 CHI = ZoneInfo("America/Chicago")
 DAY = "2026-10-11"
@@ -204,7 +190,7 @@ async def test_its_own_kill_switch(clean_db, reach, board_at, monkeypatch):
 @pytest.fixture
 def transport(monkeypatch):
     """The real ``reach_service`` over a push transport that fails until
-    told otherwise (review 2026-10-11: the old test faked ``tell_owner`` to
+    told otherwise (The old test faked ``tell_owner`` to
     raise, which the real one never does — it leaves a note and returns
     "Left it as a note — the push failed", which care_watch counted as a
     push, so the dose was never alerted again)."""

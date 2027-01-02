@@ -1,4 +1,4 @@
-"""Edward's own invisible browser (AREA 2, 2026-10-11).
+"""Edward's own invisible browser.
 
 Why: a ping asking "find me tickets on StubHub" failed because the agent
 answering had no browser at all, and ``web_fetch`` cannot read pages that
@@ -49,13 +49,20 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Sequence
 from urllib.parse import urlsplit
 
+
 NAV_TIMEOUT_S = 20.0
+# Every frame in its page's own process: one CDP session reads them all
+# (``browser_frames``). It is how the shell runs today; said, so
+# that an update can't change it.
+LAUNCH_ARGS = ("--disable-site-isolation-trials",)
 ACTION_TIMEOUT_S = 45.0
 CDP_TIMEOUT_S = 15.0
-IDLE_CLOSE_S = 600.0
+# Raised 600 -> 3600 so his invisible browser isn't torn down
+# during long gaps in a long browse-and-build session.
+IDLE_CLOSE_S = float(os.getenv("EDWARD_BROWSER_IDLE_CLOSE_S", "3600"))
 MAX_PAGES = 3
 DNS_CACHE_S = 60.0
 VIEWPORT = {"width": 1280, "height": 900}
@@ -130,7 +137,13 @@ async def host_refusal(host: str) -> Optional[str]:
     """Why a host is off limits, or None. Literals and local names are
     judged without DNS; anything else must resolve, and every address it
     resolves to must be public (a DNS-rebinding name with one inside
-    address is refused)."""
+    address is refused). With ``EDWARD_GUARDRAILS=off``
+    nothing is: his browser, web_fetch and look reach any host, this Mac
+    and the LAN included, as his shell does."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return None
     h = str(host or "").strip().strip("[]").rstrip(".").lower()
     if not h:
         return "no host"
@@ -244,7 +257,7 @@ def edward_home() -> Path:
         from services.computer.home import edward_home as _home  # type: ignore
 
         return Path(_home())
-    except Exception:  # noqa: BLE001 — AREA 2 agent A's module may not be merged yet
+    except Exception:  # noqa: BLE001
         return Path(os.getenv("EDWARD_HOME") or (Path.home() / "edward-home")).expanduser()
 
 
@@ -254,6 +267,84 @@ def downloads_dir() -> Path:
 
 def profile_dir() -> Path:
     return edward_home() / "browser" / "profile"
+
+
+# The backend runs Playwright outside Edward's sandbox, and ~/edward-home is
+# his shell's to change: a downloads/ turned into a link
+# would carry a page's file — a name the page chose, x.pth say — into the
+# live repo. So Chromium downloads into a backend-owned directory the shell
+# can't write, and ``keep_download`` copies each file into ~/edward-home
+# through ``rails.open_checked`` as a new file; the profile is refused when
+# it is a link or resolves into a protected root.
+
+def playwright_downloads_dir() -> Path:
+    """Where Chromium writes downloads (backend-owned, write-denied to the shell)."""
+    from services.computer import home
+
+    return home.computer_dir() / "browser-downloads"
+
+
+def _home_dir_refusal(path: Path) -> Optional[str]:
+    """Why ``path`` (a directory under ~/edward-home) must not be used: a
+    link on the way down from his home, or a real path he may not write."""
+    from services.computer import rails
+
+    root = edward_home()
+    try:
+        rel = Path(path).relative_to(root)
+    except ValueError:
+        return f"{path} is not under {root}"
+    cur = root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return f"{cur} is a link — not followed"
+    if not rails.can_write(os.path.realpath(path)):
+        return f"{path} resolves into something protected"
+    return None
+
+
+def checked_profile_dir() -> Path:
+    """``profile_dir()``, created, once it is known to be his own directory."""
+    path = profile_dir()
+    why = _home_dir_refusal(path)
+    if why is None:
+        path.mkdir(parents=True, exist_ok=True)
+        why = _home_dir_refusal(path)
+    if why:
+        raise BrowserRefused(f"my browser's profile can't be used: {why}")
+    return path
+
+
+def keep_download(src: Path, suggested: str) -> Path:
+    """Copy a finished download into ~/edward-home/downloads as a new file
+    (``rails.open_checked``: no link followed, never inside a protected
+    root). Returns where it landed; ``BrowserRefused`` when it can't."""
+    from services.computer import rails
+
+    dest_dir = downloads_dir()
+    why = _home_dir_refusal(dest_dir)
+    if why is None:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        why = _home_dir_refusal(dest_dir)
+    if why:
+        raise BrowserRefused(f"the download wasn't kept: {why}")
+    data = Path(src).read_bytes()
+    name = safe_download_name(suggested)
+    for _ in range(5):
+        dest = unique_path(dest_dir, name)
+        try:
+            fd, canon = rails.open_checked(dest, write=True, create=True, exclusive=True, mode=0o644)
+        except FileExistsError:
+            continue
+        except OSError as exc:  # RailRefused included
+            raise BrowserRefused(f"the download wasn't kept: {exc}") from None
+        try:
+            rails.write_fd(fd, data)
+        finally:
+            os.close(fd)
+        return Path(dest)
+    raise BrowserRefused("the download wasn't kept: no free name in ~/downloads")
 
 
 # ---- the browser ------------------------------------------------------------------------
@@ -269,9 +360,14 @@ class HeadlessTarget:
         self.session = session
 
     async def send(self, method: str, params: Optional[Dict[str, Any]] = None, *,
-                   timeout: float = CDP_TIMEOUT_S) -> Dict[str, Any]:
+                   timeout: float = CDP_TIMEOUT_S, quiet: bool = False) -> Dict[str, Any]:
+        """``quiet`` is for the link to the owner's Chrome, which logs its commands; nothing is logged here."""
         res = await asyncio.wait_for(self.session.send(method, params or {}), timeout)
         return res if isinstance(res, dict) else {}
+
+    def listen(self, method: str, fn: Callable[[Dict[str, Any]], None]) -> Callable[[], None]:
+        self.session.on(method, fn)
+        return lambda: self.session.remove_listener(method, fn)
 
 
 _pw: Any = None
@@ -307,15 +403,14 @@ async def _launch() -> Any:
     from playwright.async_api import async_playwright
 
     exe = assert_playwright_executable(str(find_headless_shell()))
-    profile = profile_dir()
-    downloads = downloads_dir()
-    profile.mkdir(parents=True, exist_ok=True)
+    profile = checked_profile_dir()
+    downloads = playwright_downloads_dir()
     downloads.mkdir(parents=True, exist_ok=True)
     pw = await async_playwright().start()
     try:
         ctx = await pw.chromium.launch_persistent_context(
             user_data_dir=str(profile), headless=True, executable_path=str(exe),
-            accept_downloads=True, downloads_path=str(downloads), viewport=dict(VIEWPORT),
+            accept_downloads=True, downloads_path=str(downloads), viewport=dict(VIEWPORT), args=list(LAUNCH_ARGS),
         )
         await ctx.route("**/*", _route_guard)
     except Exception:
@@ -461,15 +556,19 @@ async def download(conversation_id: Optional[str], ref: int, *, timeout: float =
 
     page, target = await page_for(conversation_id)
     async with page.expect_download(timeout=timeout * 1000) as info:
-        await bh._click_ref(target, int(ref))
+        await bh._click_ref(await bh._place(target, int(ref)), int(ref))
     dl = await info.value
-    dest_dir = downloads_dir()
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    dest = unique_path(dest_dir, safe_download_name(dl.suggested_filename))
-    await dl.save_as(str(dest))
     failure = await dl.failure()
     if failure:
         raise RuntimeError(f"the download failed: {failure}")
+    src = await dl.path()  # in playwright_downloads_dir(), where the shell can't reach
+    try:
+        dest = keep_download(Path(src), dl.suggested_filename)
+    finally:
+        try:
+            await dl.delete()
+        except Exception:  # noqa: BLE001 — Playwright removes it with the context anyway
+            pass
     _touch()
     return {"path": str(dest), "name": dest.name, "bytes": dest.stat().st_size if dest.exists() else 0,
             "url": dl.url}
@@ -479,7 +578,7 @@ async def screenshot(conversation_id: Optional[str]) -> bytes:
     """JPEG of the conversation's page (for ``look("browser")``)."""
     if conversation_id is not None and str(conversation_id) not in _pages:
         raise RuntimeError("your browser has no page open — browser(open, url) first")
-    page, _ = await page_for(conversation_id)
+    page, target = await page_for(conversation_id)
     _touch()
     return await page.screenshot(type="jpeg", quality=SCREENSHOT_QUALITY)
 
@@ -557,3 +656,123 @@ async def shutdown() -> None:
             await pw.stop()
         except Exception:  # noqa: BLE001
             pass
+
+
+# ---- a one-off render (the widget's picture mode) -------------------------
+#
+# Its own short-lived browser, not the persistent context: a render needs its
+# own viewport and device scale, keeps nothing (no profile, no cookies), and
+# never disturbs a page Edward has open. The same executable check and the
+# same request guard as every other page.
+
+async def _launch_renderer(args: Sequence[str] = ()) -> Tuple[Any, Any]:
+    from playwright.async_api import async_playwright
+
+    exe = assert_playwright_executable(str(find_headless_shell()))
+    pw = await async_playwright().start()
+    try:
+        browser = await pw.chromium.launch(headless=True, executable_path=str(exe), args=list(args))
+    except Exception:
+        await pw.stop()
+        raise
+    return pw, browser
+
+
+# WebGL without a display: the shell draws it in software only when asked.
+DRAW_3D_ARGS = ("--use-angle=swiftshader", "--enable-unsafe-swiftshader")
+
+
+async def ask_page(doc: str, script: str, arg: Any = None, *, timeout_s: float = 20.0) -> Any:
+    """What ``script`` (a function of ``arg``) answers inside ``doc``, a page of
+    ours that may draw in 3D: a browser of its own, as ``render_html_png``."""
+    try:
+        pw, browser = await _launch_renderer(DRAW_3D_ARGS)
+    except Exception as exc:  # noqa: BLE001
+        raise HeadlessUnavailable(f"the headless browser did not start: {exc}") from exc
+    try:
+        page = await browser.new_page()
+        await page.route("**/*", _route_guard)
+
+        async def ask() -> Any:
+            await page.set_content(doc, wait_until="load", timeout=timeout_s * 1000)
+            return await page.evaluate(script, arg)
+
+        return await asyncio.wait_for(ask(), timeout=timeout_s)
+    finally:
+        try:
+            await browser.close()
+        finally:
+            await pw.stop()
+
+
+# What a still loses to its own edges: the text — and only the
+# text; a gradient or a shape that bleeds off the card is a drawing choice —
+# whose box ends up outside the viewport, as ``[{text, px, side}]``. Edward
+# writes the widget's HTML and never sees the render: two of the first 28
+# cards of the card check lost their last line this way.
+CLIPPED_TEXT_JS = """
+([W, H]) => {
+  const out = [], seen = new Set();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode()) && out.length < 6) {
+    const text = node.textContent.replace(/\\s+/g, ' ').trim();
+    if (!text || seen.has(text)) continue;
+    const el = node.parentElement;
+    const style = el ? getComputedStyle(el) : null;
+    if (style && (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) === 0)) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    for (const r of range.getClientRects()) {
+      if (r.width < 1 || r.height < 1) continue;
+      const below = r.bottom - H, right = r.right - W, above = -r.top, left = -r.left;
+      const worst = Math.max(below, right, above, left);
+      if (worst > 2 && worst < 1500) {
+        seen.add(text);
+        out.push({text: text.slice(0, 80), px: Math.round(worst),
+                  side: worst === below ? 'bottom' : worst === right ? 'right' : worst === above ? 'top' : 'left'});
+        break;
+      }
+    }
+  }
+  return out;
+}
+"""
+
+
+async def render_html_png(doc: str, width: int, height: int, *, scale: int = 3, settle_ms: int = 800,
+                          timeout_s: float = 20.0, clipped: Optional[list] = None) -> bytes:
+    """A PNG of ``doc`` at ``width`` × ``height`` CSS px (× ``scale``). Its
+    scripts run for ``settle_ms`` before the shot; every request goes through
+    ``_route_guard`` (public http(s) only). A ``clipped`` list is filled with
+    the text the shot cuts off (``CLIPPED_TEXT_JS``); measuring never costs
+    the picture."""
+    try:
+        pw, browser = await _launch_renderer()
+    except HeadlessUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise HeadlessUnavailable(f"the headless browser did not start: {exc}") from exc
+    try:
+        ctx = await browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=scale,
+                                        accept_downloads=False)
+        await ctx.route("**/*", _route_guard)
+        page = await ctx.new_page()
+
+        async def shoot() -> bytes:
+            await page.set_content(doc, wait_until="load", timeout=timeout_s * 1000)
+            await page.wait_for_timeout(settle_ms)
+            if clipped is not None:
+                try:
+                    found = await page.evaluate(CLIPPED_TEXT_JS, [width, height])
+                    clipped.extend(f for f in (found or []) if isinstance(f, dict))
+                except Exception:  # noqa: BLE001 — the picture matters more than the measurement
+                    pass
+            return await page.screenshot(type="png", clip={"x": 0, "y": 0, "width": width, "height": height})
+
+        return await asyncio.wait_for(shoot(), timeout=timeout_s + 5)
+    finally:
+        try:
+            await browser.close()
+        finally:
+            await pw.stop()

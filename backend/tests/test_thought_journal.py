@@ -1,11 +1,7 @@
 """The thought journal — one short, readable conversation per wake that acts.
 
-Ellis (2026-09-25) wanted the thinking behind Edward's actions readable
-again, like a chat with himself: no approval needed, but it must be obvious
-when Edward chooses to act. The mind rebuild
-(Sep 18) put every wake into one ``edward-mind`` thread whose "user"
-messages are 10–20K-character packs. ``services/thought_journal.py`` builds
-the entry from the record (what the tools did) and his own words (why).
+``services/thought_journal.py`` builds the entry from the record (what the
+tools did) and Edward's own words (why), so it is obvious when he chose to act.
 
 These are the pure parts: tiers, the journal rule, one line per action,
 the headline, the entry, and the "why I looked" line from the pack.
@@ -66,8 +62,6 @@ NAMES = {"chat123": "Family"}
     ("wish_for_feature", {}, "internal"),
     ("update_wish", {}, "internal"),
     ("update_widget", {}, "internal"),
-    ("update_widget_code", {}, "internal"),
-    ("clear_widget_code", {}, "internal"),
     ("show_on_screen", {}, "internal"),
     ("clear_screen", {}, "internal"),
     ("compose_screen", {}, "internal"),
@@ -102,7 +96,7 @@ def test_action_tier(name, args, tier):
     ("send_sms", "SMS sent successfully to +15551234567 (Status: queued)", True, False),
     ("send_whatsapp", "WhatsApp sent successfully to +15551234567 (Status: queued)", True, False),
     ("send_push_notification", "Push notification sent to 2 device(s).", True, False),
-    ("send_push_notification", "Interrupt started: the screen Ellis is at first, then his phone", True, False),
+    ("send_push_notification", "Push notification sent to 1 device", True, False),
     ("send_push_notification", "No active push subscriptions. User has not enabled notifications.", False, False),
     ("send_push_notification", "Tool error: this push would carry high-risk content (self_harm)", False, False),
     ("leave_note", "ok", True, False),
@@ -208,7 +202,7 @@ FRI_18 = "2026-09-25T18:00:00"
     (act("send_push_notification", {"title": "Biscuit's dose", "body": "It's 7:10 and the pill is still there."},
          "Push notification sent to 1 device(s)."),
      "Pushed you: “Biscuit's dose” — It's 7:10 and the pill is still there."),
-    (act("send_push_notification", {"title": "Smoke alarm", "urgency": "high"}, "Interrupt started: …"),
+    (act("send_push_notification", {"title": "Smoke alarm", "urgency": "high"}, "Push notification sent to 1 device"),
      "Pushed you, urgently: “Smoke alarm”"),
     (act("leave_note", {"title": "Before your 3pm with Dana", "body": "…"}),
      "Left a note on Today: “Before your 3pm with Dana”"),
@@ -260,8 +254,6 @@ FRI_18 = "2026-09-25T18:00:00"
      "Updated a wish (done)"),
     (act("update_widget", {"sections": [], "title": "Friday"}, "Widget updated with 2 section(s)."),
      "Changed the widget: “Friday”"),
-    (act("update_widget_code", {"code": "…"}, "Widget code updated."), "Rewrote the widget's code"),
-    (act("clear_widget_code", {}, "Custom widget code cleared."), "Cleared the widget's custom code"),
     (act("show_on_screen", {"kind": "text", "title": "Dinner at 7", "screen": "house"}, "Showing text …"),
      "Put a text on the household screen: “Dinner at 7”"),
     (act("show_on_screen", {"kind": "image", "screen": "mini"}, "Showing image …"),
@@ -337,7 +329,7 @@ ONE_TO_ONE = {"chat123": "Family", "+15551234567": "Parker", "chat777": "Parker"
 
 
 @pytest.mark.parametrize("args,title,line", [
-    # Parker's own 1:1 chat is "Parker": "Replied to Parker in Parker" (review 2026-09-26).
+    # Parker's own 1:1 chat is "Parker": "Replied to Parker in Parker".
     ({"contact": "Parker", "chat_id": "iMessage;-;+15551234567", "message": "hi"}, "Replied to Parker",
      "Sent an iMessage to Parker"),
     ({"contact": "+15551234567", "chat_id": "+15551234567", "message": "hi"}, "Replied to Parker",
@@ -438,7 +430,7 @@ def _pack(**kw):
     from services.mind_service import MindPack
 
     base = dict(now=WHEN, reason="messages", last_wake_at=None, attention={}, messages=[], calendar=[], board="",
-                notes="", pushes="", verdicts=[], thoughts=[], actions=[], surfaces={}, escalations=[],
+                notes="", pushes="", thoughts=[], actions=[], surfaces={}, escalations=[],
                 state_document=None, extra=None)
     base.update(kw)
     return MindPack(**base)
@@ -512,7 +504,7 @@ def test_detail_with_thought_keeps_the_id_and_the_bound():
 # ------------------------------------------------- close_intention --
 
 def test_close_intention_is_his_own_bookkeeping_read_by_its_ok():
-    """Batch A1's tool (2026-09-27, followups M4) sets an intention's
+    """``close_intention`` sets an intention's
     valid_until to now and keeps its history; it answers a string starting
     "ok" on success, like ``remember_update``. Closing an intention is
     internal: it rides along in "Also:" and never makes an entry alone."""
@@ -533,11 +525,11 @@ def test_close_intention_is_his_own_bookkeeping_read_by_its_ok():
 
 
 def test_a_memory_update_that_only_moves_its_horizon_says_so():
-    """Batch A1 (followups M4) lets ``remember_update`` take ``valid_until``
+    """``remember_update`` takes ``valid_until``
     alone and answers "ok (retired as of … UTC)" or "ok (valid until …
     UTC)". With no new text the line used to read "Updated a memory: " and
     stop — the line Ellis would have read in a research entry that closed its
-    intention (2026-09-27 review)."""
+    intention."""
     retired = act("remember_update", {"memory_id": "m-1", "valid_until": "2026-09-26T00:00:00"},
                   "ok (retired as of 2026-09-26 05:00 UTC)")
     assert tj.describe_action(retired) == "Retired a memory (m-1)"
@@ -561,7 +553,7 @@ def test_a_memory_update_that_only_moves_its_horizon_says_so():
 # ------------------------------------------------- the API's thought --
 
 def test_the_entry_says_whether_it_reached_someone_not_just_whether_it_was_outward():
-    """L3 (2026-09-27): the "reached out" chip read ``outward``, which a
+    """L3: the "reached out" chip read ``outward``, which a
     note on Today and a send held for Ellis's approval both set. ``reached``
     is ``reached_someone``: a message delivered to a person, or a push that
     reached Ellis."""
@@ -591,9 +583,7 @@ def test_thought_info_parses_safely():
     pack = {"kind": "mind_action", "ledger_id": 7, "reason": "mention", "acted_at": "2026-09-25T14:30:00Z",
             "outward": True, "wake_thread": "edward-mind", "pack_excerpt": "…"}
     assert tj.thought_info(json.dumps(pack)) == {"kind": "mind_action", "ledger_id": 7, "reason": "mention",
-                                                 "acted_at": "2026-09-25T14:30:00Z", "outward": True,
-                                                 "verdict": None}
-    assert tj.thought_info(json.dumps(pack), verdict="wrong_call")["verdict"] == "wrong_call"
+                                                 "acted_at": "2026-09-25T14:30:00Z", "outward": True}
     for bad in (None, "", "{", "[]", json.dumps({"kind": "wakeup"}), json.dumps({**pack, "ledger_id": None}),
                 json.dumps({**pack, "ledger_id": "x"})):
         assert tj.thought_info(bad) is None

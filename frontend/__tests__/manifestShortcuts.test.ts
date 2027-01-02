@@ -1,5 +1,5 @@
-// R/G red: the home-screen "Talk live" shortcut (2026-09-26): a long press
-// on the Edward icon goes straight into live voice.
+// The home-screen "Talk live" shortcut: a long press on the Edward icon goes
+// straight into live voice.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

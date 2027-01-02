@@ -1,12 +1,12 @@
 """The thought journal — one short, readable conversation per wake that acts.
 
-Why (design decision, 2026-09-25): Edward's thoughts that ended in actions
+Why (design decision): Edward's thoughts that ended in actions
 used to read as chats with himself — the owner could open the history and
 follow his thinking into action. As features were layered in that got lost
 and his thinking became confusing to read and scattered. Edward doesn't
 need approval to act, but it must be obvious when he is choosing to.
 
-The mind rebuild (2026-09-18) deleted every caller of
+The mind rebuild deleted every caller of
 ``thought_conversation_service.create_thought_conversation``: every wake
 lands in the one ``edward-mind`` thread, whose "user" messages are 10–20K
 character raw packs. This restores the old pattern without going back to
@@ -50,12 +50,12 @@ from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from services.owner import owner_name, owner_text
+from services.owner import owner_name
+from services.toolset.names import MAC_SCREEN_NAMES
 
 logger = logging.getLogger(__name__)
 
 ENTRY_KIND = "mind_action"
-VERDICTS = ("right_call", "wrong_call")
 
 # ---- tiers ------------------------------------------------------------------
 
@@ -72,18 +72,19 @@ OUTWARD_OPERATIONS: Dict[str, frozenset] = {
 }
 COMMITMENT = frozenset({
     "schedule_event", "cancel_scheduled_event", "set_goal", "update_goal", "suggest_idea", "stand_down",
-    # Code that runs on the host Mac (2026-09-27): a Codex
-    # session with write access to files, and an MCP server that restarts
-    # on every boot. Neither used to leave an entry.
-    "spawn_cc_worker", "add_mcp_server",
+    # Code that runs on the owner's Mac: an MCP server that restarts on
+    # every boot.
+    "add_mcp_server",
+    # his own PR merged and deployed (or rolled back) by ``agents ship``.
+    "self_deploy",
 })
 SURFACE_TOOLS = frozenset({
-    "update_widget", "update_widget_code", "clear_widget_code",
+    "update_widget",
     "show_on_screen", "clear_screen", "compose_screen", "say_on_screen", "reset_screen_layout",
 })
 INTERNAL = frozenset({
     "remember", "remember_update", "remember_forget", "update_memory_confidence",
-    # Retiring one of his own intentions with its outcome (2026-09-27):
+    # Retiring one of his own intentions with its outcome:
     # bookkeeping like remember_update, never an entry alone.
     "close_intention",
     "save_document", "edit_document", "wake_me", "wish_for_feature", "update_wish",
@@ -93,18 +94,15 @@ INTERNAL = frozenset({
 # surfaces, it does not choose to act on people.
 NEVER_JOURNAL_SOURCES = frozenset({"pulse"})
 
-# Code that runs on the host Mac, from a turn that is not a wake
-# (2026-09-27). Only ``mind_service.wake`` writes entries, and no wake
-# profile binds these tools; the turns that can start Codex or install an
-# MCP server on their own — a fired scheduled event, a heartbeat reply, a
-# text to Edward's number, a worker — get the full registry, and in the
-# default shadow mode one started Codex with write access and left no
-# "Edward acted" anywhere. Such a turn now writes an entry of its own
+# Code that runs on the Mac, from a turn that is not a wake. Only ``mind_service.wake`` writes entries, and no wake
+# profile binds these tools; the turns that can install an MCP server on
+# their own — a fired scheduled event, a heartbeat reply, a text to Edward's
+# number — get the full registry. Such a turn writes an entry of its own
 # (``journal_unattended_turn``), with a ledger row of kind ``acted`` that
-# Today lists and the owner can judge. A wake writes its own; a turn the
-# owner is part of (chat, voice, the widget, Alexa —
-# taint_service.OWNER_PRESENT_SOURCES) is theirs to see.
-UNATTENDED_JOURNAL_TOOLS = frozenset({"spawn_cc_worker", "add_mcp_server"})
+# Today lists and the owner can judge. A wake writes its own; a turn the owner is part
+# of (chat, voice, the widget, Alexa — taint_service.OWNER_PRESENT_SOURCES)
+# is his to see.
+UNATTENDED_JOURNAL_TOOLS = frozenset({"add_mcp_server"})
 WAKE_SOURCES = frozenset({"mind"})
 OWNER_PRESENT_SOURCES = frozenset({"chat", "voice", "widget", "alexa"})
 ACTED_KIND = "acted"
@@ -119,16 +117,14 @@ ACTED_KIND = "acted"
 # tests/test_thought_journal.py); any other journal tool (the MCP sends)
 # by a generic failure pattern.
 
-# The taint gate's answer to a held call (``approvals_service``, the turn
-# ledger and the mind's prompt render the same words from the same text).
-HELD_PREFIX = owner_text("Waiting for {OWNER}'s approval")
+HELD_PREFIX = f"Waiting for {owner_name()}'s approval"
 _DELIVERED = ("iMessage sent", "SMS sent", "WhatsApp sent", "Sent via iMessage", "Sent via Gmail")
 SUCCESS_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "send_imessage": _DELIVERED,
     "send_message": _DELIVERED,
     "send_sms": _DELIVERED,
     "send_whatsapp": _DELIVERED,
-    "send_push_notification": ("Push notification sent", "Interrupt started"),
+    "send_push_notification": ("Push notification sent",),
     "leave_note": ("ok",),
     "wake_me": ("ok",),
     "set_goal": ("ok",),
@@ -150,8 +146,6 @@ SUCCESS_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "wish_for_feature": ("Noted on the wishlist", "Already on the list"),
     "update_wish": ("Updated:",),
     "update_widget": ("Widget updated",),
-    "update_widget_code": ("Widget code updated",),
-    "clear_widget_code": ("Custom widget code cleared",),
     "show_on_screen": ("Showing ",),
     # "Screen cleared on this Mac; …" (the Mac's own screen) or "Screen
     # cleared." (the household hub).
@@ -159,9 +153,6 @@ SUCCESS_PREFIXES: Dict[str, Tuple[str, ...]] = {
     "compose_screen": ("Your screen now",),
     "say_on_screen": ("Said",),
     "reset_screen_layout": ("Screen reset",),
-    # ``graph.tools.codex_session_reply``; a refusal is "Tool error:", a
-    # failed session "Codex session failed …".
-    "spawn_cc_worker": ("Codex session completed", "Codex session started"),
     # The server's row as JSON (``custom_mcp_tools.add_mcp_server``); a
     # refusal is ``{"error": …}``. Installed counts even when it did not
     # start: the row is enabled and retried on every boot.
@@ -202,6 +193,7 @@ REASON_LABELS = {
     "prep": "Meeting prep",
     "free": "Free time",
     "surfaces": "Surfaces",
+    "evolve": "My own change",
     # Turns that are not wakes (``journal_unattended_turn``).
     "scheduled_event": "A scheduled event",
     "heartbeat": "A message that came in",
@@ -219,7 +211,7 @@ def _operation(args: Any) -> str:
 
 
 def _toolset_call(name: Any, args: Any) -> bool:
-    """A call to one of the toolset's 14 tools (2026-10-11) — not apple-mcp's
+    """A call to one of the toolset's tools — not apple-mcp's
     old ``messages`` (``operation``), which shares a name."""
     from services.toolset.names import TOOLSET_NAMES
 
@@ -281,7 +273,7 @@ def action_facts(name: Any, result: Any) -> Dict[str, Any]:
     ``add_mcp_server``: ``started`` — its JSON puts id, name, description,
     package_name, runtime and tool_prefix before ``status``, which falls
     past the cut once the description runs to ~90 characters, and the
-    entry then read as a clean install (review 2026-09-27)."""
+    entry then read as a clean install."""
     if str(name or "") != "add_mcp_server":
         return {}
     try:
@@ -310,7 +302,7 @@ def should_journal(actions: Any, turn_source: Optional[str]) -> bool:
 
 
 def unattended_code_actions(actions: Any) -> List[Dict[str, Any]]:
-    """The code a turn really ran: a Codex session, an MCP server, or a
+    """The code a turn really ran: an MCP server, or a
     shell command that installs something or leaves a job running
     — that worked, not held for the owner, not refused."""
     from services.toolset.names import is_unattended_code
@@ -460,7 +452,7 @@ def _is_one_to_one(chat_id: str) -> bool:
 def _imessage_who(args: Dict[str, Any], names: Mapping[str, str]) -> Tuple[str, Optional[str], Optional[str]]:
     """(who, contact, chat name) for an iMessage send. A person's own chat
     has no separate chat name: "Replied to Parker", never "… in Parker"
-    (review 2026-09-26)."""
+   ."""
     contact = _s(args.get("contact"))
     chat_id = _s(args.get("chat_id"))
     if contact and _looks_like_chat_id(contact):
@@ -494,9 +486,7 @@ def _send_noun(result: str, channel: Any = None) -> str:
 
 
 def _screen_name(screen: Any) -> str:
-    s = _s(screen).lower()
-    mini = {"mini", "mac", "mac mini", "desk", "monitor", "my screen", "your screen", "office"}
-    return "Mac screen" if s in mini else "household screen"
+    return "Mac screen" if _s(screen).lower() in MAC_SCREEN_NAMES else "household screen"
 
 
 def _article(word: str) -> str:
@@ -560,7 +550,10 @@ def _base_line(a: Dict[str, Any], names: Mapping[str, str]) -> str:
         return f"{line} — {body}" if body else line
     if name == "leave_note":
         needs = " (needs you)" if args.get("needs_you") in (True, "true", "True", 1) else ""
-        return f"Left a note on Today: {_quote(args.get('title'), 100)}{needs}"
+        return f"Left a note on Today: {_quote(args.get('title') or args.get('body'), 100)}{needs}"
+    if name == "clear_note":
+        outcome = _clip(args.get("outcome"), 120)
+        return "Took a note off Today" + (f": {outcome}" if outcome else "")
     if name == "create_hosted_page":
         m = re.search(r"URL:\s*(\S+)", result)
         if m:
@@ -601,10 +594,6 @@ def _base_line(a: Dict[str, Any], names: Mapping[str, str]) -> str:
         chat = _chat_label(args.get("chat_id"), names) or _s(args.get("chat_id")) or "a chat"
         asked = _s(args.get("requested_by"))
         return f"Stood down in {chat}" + (f" ({asked} asked)" if asked else "")
-    if name == "spawn_cc_worker":
-        kind = "a read-only Codex session" if args.get("read_only") in (True, "true", "True", 1) \
-            else "a Codex session"
-        return f"Started {kind}: {_clip(args.get('task'), 140)}"
     if name == "add_mcp_server":
         package = _s(args.get("package_name"))
         line = f"Installed the MCP server {_s(args.get('name')) or '?'}" + (f" ({package})" if package else "")
@@ -616,7 +605,7 @@ def _base_line(a: Dict[str, Any], names: Mapping[str, str]) -> str:
     if name == "remember":
         return f"Remembered: {_clip(args.get('content'), 140)}"
     if name == "remember_update":
-        # 2026-09-27: valid_until may come alone,
+        # valid_until may come alone,
         # and the reply says which way it went ("ok (retired as of …)" /
         # "ok (valid until …)"). With no new text this line used to stop at
         # "Updated a memory: ".
@@ -659,10 +648,6 @@ def _base_line(a: Dict[str, Any], names: Mapping[str, str]) -> str:
     if name == "update_widget":
         title = _s(args.get("title"))
         return f"Changed the widget: “{_clip(title, 80)}”" if title else "Changed the widget"
-    if name == "update_widget_code":
-        return "Rewrote the widget's code"
-    if name == "clear_widget_code":
-        return "Cleared the widget's custom code"
     if name == "show_on_screen":
         kind = _s(args.get("kind")) or "something"
         title = _s(args.get("title"))
@@ -680,6 +665,21 @@ def _base_line(a: Dict[str, Any], names: Mapping[str, str]) -> str:
         line = _calendar_line(args, result)
         if line:
             return line
+    if name == "self_deploy":
+        what = {"deployed": "Deployed my change", "rolled_back": "Rolled back my change",
+                "human": "My deploy needs you"}.get(str(args.get("result") or ""), "Did not deploy my change")
+        return f"{what}: {_s(args.get('title')) or 'my code'}"
+    if name == "call" and str(args.get("action") or "").strip().lower() == "review":
+        return f"Reviewed call {_s(args.get('call_id'))[:8] or '?'}"
+    if name == "call":
+        # the call's id rides on the line, so the entry links to its transcript.
+        m = re.search(r"\(call ([0-9a-f]{8})\)", result)
+        tail = f" (call {m.group(1)})" if m else ""
+        return f"Called {_s(args.get('to')) or 'someone'} to {_clip(args.get('goal'), 140) or '?'}{tail}"
+    if name == "pursue" and a.get("ok", True):
+        # Its reply's first sentence, without the id: which one, and what changed.
+        told = re.sub(r"\[[^\]]+\] ", "On " if result.startswith("[") else "", result, count=1)
+        return _clip(_first_sentence(told).rstrip("."), 140) or "Used pursue"
     return f"Used {name}"
 
 
@@ -697,7 +697,7 @@ def _calendar_when(value: Any) -> Optional[str]:
 
 def _calendar_line(args: Dict[str, Any], result: str) -> Optional[str]:
     """``schedule``'s writes to the owner's calendar and Reminders
-    (2026-10-11), told to the owner ("your calendar"); the title of a change or a delete comes
+   , told to the owner ("your calendar"); the title of a change or a delete comes
     from the reply, which re-read it."""
     act = _s(args.get("action")).lower()
     what = _quote(args.get("what"), 100) if _s(args.get("what")) else ""
@@ -783,6 +783,8 @@ def _headline(a: Dict[str, Any], names: Mapping[str, str], reason: Optional[str]
         return f"Pushed you: {_s(args.get('title')) or 'a heads-up'}"
     if name == "leave_note":
         return f"Left a note: {_s(args.get('title')) or 'for Today'}"
+    if name == "clear_note":
+        return "Took a note off Today"
     if name == "create_hosted_page":
         return "Published a page"
     if name == "update_hosted_page":
@@ -814,7 +816,7 @@ _HEADING = re.compile(r"^\s*\*\*[^*\n]+\*\*\s*(?:\n+|$)")
 
 def reasoning_summary(texts: Any, limit: int = MAX_NOTICED_CHARS) -> str:
     """His reasoning summaries as one short paragraph: the bold step
-    headings Codex puts on each summary dropped, repeats dropped, cut on a
+    headings on a summary dropped, repeats dropped, cut on a
     word boundary."""
     seen = set()
     parts: List[str] = []
@@ -966,7 +968,7 @@ def woke_for_line(pack: Any) -> str:
             try:
                 from services.mind_service import new_messages_since
 
-                n = new_messages_since(messages, last)
+                n = new_messages_since(messages, last, getattr(pack, "seen_rowid", None))
             except Exception:  # noqa: BLE001
                 n = 0
             if n:
@@ -985,9 +987,13 @@ _OPEN_QUESTION = re.compile(r'^"(.+)"\s*\(memory_id:')
 
 def woke_for_message(message: Any) -> str:
     """Why a wake that brought its own trigger (no pack) happened: the
-    open question a research turn was given, else the trigger's first
+    open question a research turn was given, what a speak wake had noticed
+    (its pack's claim, in the noticer's words), else the trigger's first
     line without its ``[TAG]``. Pure."""
     lines = [line.strip() for line in str(message or "").splitlines() if line.strip()]
+    if lines and lines[0].startswith("# Something you noticed"):
+        claim = next((line[len("Claim:"):] for line in lines if line.startswith("Claim:")), "")
+        return _clip(claim, 160)
     for line in lines[:4]:
         m = _OPEN_QUESTION.match(line)
         if m:
@@ -1038,7 +1044,7 @@ def entry_context_pack(*, ledger_id: Optional[int], reason: Optional[str], wake_
         "wake_thread": wake_thread,
         "turn_id": turn_id,
         "outward": any(a.get("ok") and _tier(a) == "outward" for a in lead),
-        # What the "reached out" chip means (2026-09-27):
+        # What the "reached out" chip means:
         # ``outward`` is also set by a note on Today and by a send held for
         # the owner's approval, neither of which reached anyone.
         "reached": reached_someone(lead),
@@ -1083,7 +1089,7 @@ def detail_with_thought(detail_json: Optional[str], thought_id: str, limit: int 
 
 # ---- a reply inside an entry ---------------------------------------------------------
 #
-# Why (2026-09-25): the owner reads an entry and replies "why?". Neither chat loop
+# Why: the owner reads an entry and replies "why?". Neither chat loop
 # read ``initial_message`` or ``context_pack`` (only the graph's unused
 # ``respond_node`` did), so Edward answered without the entry he was asked
 # about. ``entry_turn_context`` is what a turn in a thought conversation
@@ -1216,10 +1222,10 @@ def _ledger_id(value: Any) -> Optional[int]:
     return None
 
 
-def thought_info(context_pack_json: Any, verdict: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def thought_info(context_pack_json: Any) -> Optional[Dict[str, Any]]:
     """The API's ``thought`` field for a journal entry's conversation, or
     ``None`` for anything else — including a pack that does not parse or
-    names no ledger row (no verdict could be given on it)."""
+    names no ledger row."""
     if not context_pack_json or not isinstance(context_pack_json, str):
         return None
     try:
@@ -1237,22 +1243,25 @@ def thought_info(context_pack_json: Any, verdict: Optional[str] = None) -> Optio
         "reason": str(pack.get("reason") or ""),
         "acted_at": str(pack.get("acted_at") or ""),
         "outward": bool(pack.get("outward")),
-        "verdict": verdict if verdict in VERDICTS else None,
     }
     # ``reached``: a message delivered to a person or a push that reached
-    # the owner (``reached_someone``). Entries written before 2026-09-27 do not
+    # the owner (``reached_someone``). Entries from an older version do not
     # know, and say nothing rather than guess from ``outward``.
     if isinstance(pack.get("reached"), bool):
         info["reached"] = pack["reached"]
+    # A wake that left it alone, made a thread because the owner asked about it
+    # (``flow_service.ask``): it never "acted".
+    if pack.get("rested") is True:
+        info["rested"] = True
     return info
 
 
 # ---- the entry a wake is writing ---------------------------------------------------
 #
-# Why (2026-09-25): a push a wake sent linked to the conversation it ran in
+# Why: a push a wake sends would link to the conversation it ran in
 # — ``/chat?c=edward-mind``, the mind's raw thread of 10–20K character
-# packs — and a note linked nowhere, so tapping "Parker asked about 3pm"
-# opened a wall of pack instead of the entry that explains it. A wake now
+# packs — and a note nowhere, so tapping "Parker asked about 3pm"
+# would open a wall of pack instead of the entry that explains it. So a wake
 # allocates its entry's id before the turn (``begin_entry``); the push and
 # note tools link to it (``entry_url``) and use it for acks and the unread
 # dot; the wake writes the entry under that id afterwards
@@ -1355,7 +1364,7 @@ def is_someone_elses(conversation: Any) -> bool:
 
 async def _own_id(conversation_id: str, reason: Optional[str]) -> str:
     """``conversation_id``, or a fresh id when someone else's conversation
-    holds it (2026-09-25: the insert used to collide, the error was
+    holds it (the insert used to collide, the error was
     swallowed, and the owner's chat was taken for the entry — the narrative
     was never written, the ledger row and the unread dot pointed at their
     chat). The link already out then opens their conversation; Today and the
@@ -1450,17 +1459,12 @@ def schedule_unattended_entry(rec: Any) -> None:
     task.add_done_callback(_unattended_tasks.discard)
 
 
-async def settle_unattended() -> None:
-    """Wait for the unattended entries being written (tests, shutdown)."""
-    await asyncio.gather(*list(_unattended_tasks), return_exceptions=True)
-
-
 async def journal_unattended_turn(rec: Any) -> Optional[str]:
     """One entry for a turn that ran code on its own (see
     ``UNATTENDED_JOURNAL_TOOLS``): a ``ledger_events`` row of kind
     ``acted`` (source = the turn's source, ref = the turn) and the entry,
-    linked both ways, so Today's "What I did" and "Right call?" work as
-    they do for a wake. Returns the entry's id; never raises."""
+    linked both ways, so Today's "What I did" works as it does for a wake.
+    Returns the entry's id; never raises."""
     source = str(getattr(rec, "source", "") or "background")
     actions = list(getattr(rec, "actions", None) or [])
     code = unattended_code_actions(actions)
@@ -1653,7 +1657,7 @@ async def recent_action_entries(*, hours: int = 24, now: Optional[datetime] = No
         rows = (await s.execute(
             select(LedgerEventModel).where(LedgerEventModel.kind.in_(("mind", ACTED_KIND)),
                                            LedgerEventModel.created_at >= since)
-            .order_by(desc(LedgerEventModel.created_at)).limit(400)
+            .order_by(desc(LedgerEventModel.created_at)).limit(max(400, 8 * limit))
         )).scalars().all()
         linked = [(r, _detail(r.detail_json).get("thought_id")) for r in rows]
         linked = [(r, tid) for r, tid in linked if isinstance(tid, str) and tid][:limit]
@@ -1668,33 +1672,11 @@ async def recent_action_entries(*, hours: int = 24, now: Optional[datetime] = No
         if conv is None:
             continue
         pack = _detail(conv.context_pack)
+        if pack.get("rested") is True:
+            continue  # The owner asked about a wake that did nothing: no act of his
         lines = pack.get("actions") if isinstance(pack.get("actions"), list) else []
         out.append({"ledger_id": r.id, "thought_id": tid, "title": conv.title,
                     "first_line": str(lines[0]) if lines else "", "at": r.created_at})
-    return out
-
-
-async def verdicts_for(ledger_ids: Iterable[int]) -> Dict[int, str]:
-    """The owner's latest ``mind_verdict`` per ledger row, in one query."""
-    ids = sorted({int(i) for i in ledger_ids if i is not None})
-    if not ids:
-        return {}
-    from sqlalchemy import select
-
-    from services.database import UserSignalModel, async_session
-
-    async with async_session() as s:
-        rows = (await s.execute(
-            select(UserSignalModel).where(UserSignalModel.kind == "mind_verdict",
-                                          UserSignalModel.ref_id.in_([str(i) for i in ids]))
-            .order_by(UserSignalModel.created_at.asc(), UserSignalModel.id.asc())
-        )).scalars().all()
-    out: Dict[int, str] = {}
-    for r in rows:  # oldest first, so the latest verdict wins
-        verdict = _detail(r.detail_json).get("verdict")
-        lid = _ledger_id(r.ref_id)
-        if lid is not None and verdict in VERDICTS:
-            out[lid] = verdict
     return out
 
 
@@ -1705,8 +1687,8 @@ def _is_entry(conversation: Any) -> bool:
 
 async def thought_fields(conversations: Iterable[Any]) -> Dict[str, Dict[str, Any]]:
     """conversation id → its ``thought`` field, for every journal entry in
-    ``conversations``, with the owner's verdicts read in one batch. A failure
-    reading verdicts leaves them ``None``; it never breaks a listing."""
+    ``conversations``. One that cannot be read is left out; it never breaks
+    a listing."""
     infos: Dict[str, Dict[str, Any]] = {}
     for c in conversations or []:
         try:
@@ -1716,13 +1698,4 @@ async def thought_fields(conversations: Iterable[Any]) -> Dict[str, Dict[str, An
                     infos[str(c.id)] = info
         except Exception:  # noqa: BLE001
             continue
-    if not infos:
-        return infos
-    try:
-        verdicts = await verdicts_for(i["ledger_id"] for i in infos.values())
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("journal: verdicts unavailable: %s", exc)
-        verdicts = {}
-    for info in infos.values():
-        info["verdict"] = verdicts.get(info["ledger_id"])
     return infos

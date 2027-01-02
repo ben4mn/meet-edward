@@ -1,14 +1,4 @@
-"""``get_document_by_id`` bumps ``access_count`` with an ORM UPDATE and then
-reads the row it just expired.
-
-The health report on 2026-09-21 showed ``read_document`` failing on every
-call (6/6) with "greenlet_spawn has not been called; can't call
-await_only() here": the ORM-enabled ``update(...).values(last_accessed=
-func.now())`` expires those attributes on the loaded row, and
-``_model_to_document`` touching them after ``commit()`` triggers a lazy
-refresh — implicit IO inside an async session. Edward could not read his
-own state document.
-"""
+"""Reading a document right after its access count is updated works."""
 
 from __future__ import annotations
 

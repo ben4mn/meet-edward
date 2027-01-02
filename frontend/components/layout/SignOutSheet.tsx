@@ -24,8 +24,8 @@ export function SignOutSheet() {
       confirmLabel="Sign out"
       tone="danger"
       onConfirm={async () => {
-        // Only a sign-out the server confirmed leaves: otherwise the cookie
-        // is still good and "signed out" would be false (2026-09-26).
+        // Only a sign-out the server confirmed leaves: otherwise the cookie is
+        // still good and "signed out" would be false.
         try {
           await logout();
         } catch {

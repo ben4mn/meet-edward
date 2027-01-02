@@ -1,11 +1,4 @@
-"""The wake — mind rebuild Phase 2 (docs/mind-rebuild-plan-2026-09-18.md).
-
-One primitive replaces every judgment call: ``mind_service.wake(reason)``
-runs a real Edward turn in the ``edward-mind`` thread with a lean tool set
-and a raw pack, records what it decided in ``ledger_events``, and never
-raises. Reachable by hand (``POST /api/mind/wake``) and by the ``wake_me``
-tool until Phase 3 wires the ticks to it.
-"""
+"""The wake."""
 
 from __future__ import annotations
 
@@ -37,7 +30,6 @@ def _pack(**kw):
         board="Biscuit: bowls AM ✓ PM –",
         notes="",
         pushes="(nothing pushed to Ellis recently)",
-        verdicts=[],
         thoughts=[],
         actions=[],
         surfaces={"widget": "default", "house_screen": "its normal pages", "mini_screen": "the stock scene"},
@@ -76,7 +68,7 @@ def test_render_pack_names_what_changed_since_last_wake():
     assert "first wake since a restart" in text
 
 
-def test_render_pack_lists_thoughts_actions_and_verdicts_with_ids():
+def test_render_pack_lists_thoughts_and_actions_with_ids():
     from services.memory_service import Memory
     from services.mind_service import render_pack
 
@@ -85,13 +77,10 @@ def test_render_pack_lists_thoughts_actions_and_verdicts_with_ids():
                      origin="thought", about="self", valid_until=datetime(2026, 10, 18))
     did = Memory(id="m-2", content="Pushed Ellis about the gym closure; he opened it", memory_type="context",
                  importance=0.5, origin="did", about="self")
-    text = render_pack(_pack(thoughts=[thought], actions=[did],
-                             verdicts=[{"kind": "heartbeat", "verdict": "should_have_told_me",
-                                        "note": "Parker's flight", "at": "2026-09-18T12:00:00Z"}]))
+    text = render_pack(_pack(thoughts=[thought], actions=[did]))
     assert "Open intentions (1):" in text and "Recent thoughts (0):" in text
     assert "(memory_id: m-1)" in text and "until 2026-10-18" in text
     assert "What you did lately" in text and "(memory_id: m-2)" in text
-    assert "Ellis's verdicts since your last wake" in text and "should_have_told_me" in text
 
 
 def test_render_pack_reason_specific_extra_and_escalations():
@@ -135,6 +124,34 @@ def test_wake_outcome(tools, expected):
     from services.mind_service import wake_outcome
 
     assert wake_outcome(tools) == expected
+
+
+def _act(name, ok=True, held=False, **args):
+    return {"name": name, "args": args, "result": "", "ok": ok, **({"held": True} if held else {})}
+
+
+@pytest.mark.parametrize(
+    "actions,expected",
+    [
+        ([_act("call", action="place", to="+1", goal="g")], "acted"),
+        ([_act("memory", action="remember", content="x")], "acted"),
+        ([_act("screen", action="widget")], "acted"),
+        ([_act("pursue", action="give_up", id="p1")], "acted"),
+        ([_act("schedule", action="add", when="w", what="x")], "acted"),
+        ([_act("call", ok=False, to="+1", goal="g")], "left_alone"),
+        ([_act("send_message", held=True, to="Parker", message="m")], "left_alone"),
+        ([_act("schedule", action="list")], "left_alone"),
+        ([_act("pursue", action="note", id="p1", note="nothing new")], "left_alone"),
+        ([_act("plan", items=[])], "left_alone"),
+        ([], "left_alone"),
+    ],
+)
+def test_wake_outcome_goes_by_the_actions_when_it_has_them(actions, expected):
+    """By name, ``schedule`` was always "acted", reading the calendar included, and a phone call never
+    was."""
+    from services.mind_service import wake_outcome
+
+    assert wake_outcome([{"n": "schedule", "ok": True}], actions) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -188,8 +205,7 @@ async def test_wake_runs_one_turn_in_the_mind_thread(monkeypatch):
     assert out["ok"] is True and out["note"].startswith("Left everything alone")
     kw = calls[0]
     assert kw["conversation_id"] == ms.MIND_CONVERSATION_ID == "edward-mind"
-    assert kw["allowed_tools"] == list(ms.legacy_tools_for("manual", ms.policy_values("manual", timeout_s=240)))
-    assert kw["max_history_chars"] == ms.MIND_MAX_HISTORY_CHARS == 24_000
+    assert kw["max_history_chars"] == ms.MIND_MAX_HISTORY_CHARS == 8_000
     assert kw["extraction_profile"] == "mind"
     assert kw["turn_source"] == "mind"
     assert kw["system_prompt"].startswith(ms.MIND_SYSTEM_PROMPT)
@@ -326,10 +342,8 @@ async def test_ensure_conversation_creates_the_mind_thread(clean_db):
 
 
 @pytest.mark.integration
-async def test_collect_pack_carries_thoughts_actions_and_verdicts(clean_db):
+async def test_collect_pack_carries_thoughts_and_actions(clean_db):
     import services.mind_service as ms
-    from services.heartbeat_feedback_service import record_feedback
-    from services.database import HeartbeatEventModel, async_session
     from services.memory_service import Memory, store_memory
 
     await store_memory(Memory(id=None, content="Watching the gym's hours for Ellis's Saturday climb",
@@ -337,20 +351,14 @@ async def test_collect_pack_carries_thoughts_actions_and_verdicts(clean_db):
                               importance=0.7, origin="thought", about="self"))
     await store_memory(Memory(id=None, content="Pushed Ellis about the gym at 16:35", memory_type="context",
                               importance=0.5, origin="did", about="self"))
-    await store_memory(Memory(id=None, content="Ellis's dog is Biscuit", memory_type="fact", importance=0.8))
-    async with async_session() as s:
-        s.add(HeartbeatEventModel(id="ev-1", source="imessage", event_type="message", sender="Parker",
-                                  summary="flight moved", triage_status="dismissed"))
-        await s.commit()
-    await record_feedback("ev-1", "should_have_told_me", note="that was a real change")
+    await store_memory(Memory(id=None, content="Ellis's dog is Cricket", memory_type="fact", importance=0.8))
 
-    ms.reset_state()  # an earlier test's in-process last_wake_at would hide the verdict
+    ms.reset_state()
     pack = await ms.collect_pack("manual")
     assert [m.content for m in pack.thoughts] == ["Watching the gym's hours for Ellis's Saturday climb"]
     assert [m.content for m in pack.actions] == ["Pushed Ellis about the gym at 16:35"]
-    assert pack.verdicts and pack.verdicts[0]["verdict"] == "should_have_told_me"
     text = ms.render_pack(pack)
-    assert "Ellis's dog is Biscuit" not in text, "facts about Ellis come through retrieval, not the pack"
+    assert "Ellis's dog is Cricket" not in text, "facts about Ellis come through retrieval, not the pack"
 
 
 @pytest.mark.integration
@@ -369,25 +377,27 @@ async def test_leave_note_tool_writes_a_mind_note(clean_db):
 async def test_wake_me_tool_schedules_a_mind_wake(clean_db):
     import json
 
-    from services.graph.tools import wake_me
+    from services.toolset.schedule import schedule
     from services.scheduled_events_service import list_events
 
-    out = await wake_me.ainvoke({"when": "2099-01-01T16:30:00", "why": "check the gym's hours at five"})
+    out = await schedule.ainvoke({"action": "add", "kind": "wake", "when": "2099-01-01T16:30:00", "what": "check the gym's hours at five"})
     assert out.startswith("ok"), out
     events = await list_events(status="pending")
     assert len(events) == 1
     ev = events[0]
     meta = json.loads(ev.event_metadata)
-    assert meta == {"type": "mind_wake", "why": "check the gym's hours at five"}
+    assert (meta["type"], meta["why"]) == ("mind_wake", "check the gym's hours at five")
     assert ev.conversation_id == "edward-mind"
     assert "check the gym's hours" in ev.description
 
 
 async def test_wake_me_rejects_the_past_and_garbage():
-    from services.graph.tools import wake_me
+    from services.toolset.result import ToolFailure
+    from services.toolset.schedule import schedule
 
-    assert (await wake_me.ainvoke({"when": "2001-01-01T00:00:00", "why": "x"})).startswith("Tool error:")
-    assert (await wake_me.ainvoke({"when": "tomorrowish", "why": "x"})).startswith("Tool error:")
+    for when in ("2001-01-01T00:00:00", "tomorrowish"):
+        with pytest.raises(ToolFailure):
+            await schedule.ainvoke({"action": "add", "kind": "wake", "when": when, "what": "x"})
 
 
 @pytest.mark.integration
@@ -420,17 +430,14 @@ async def test_scheduler_routes_mind_wake_events_to_the_mind(clean_db, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# The stage (2026-09-28): the mind may say a line on this Mac's screen;
+# The stage: the mind may say a line on this Mac's screen;
 # composing the scene is the pulse's.
 # ---------------------------------------------------------------------------
 
 
-def test_the_mind_can_say_a_line_on_the_screen_but_not_set_the_scene():
+def test_a_line_or_a_scene_on_the_screen_is_an_act():
     import services.mind_service as ms
 
-    assert "say_on_screen" in ms.LEGACY_WAKE_TOOLS
-    assert "compose_screen" not in ms.LEGACY_WAKE_TOOLS
-    assert "say_on_screen" not in ms.LEGACY_QUIET_TOOLS
     assert {"compose_screen", "say_on_screen"} <= ms.ACTING_TOOLS
     assert "set_screen_layout" not in ms.ACTING_TOOLS
 
@@ -443,10 +450,10 @@ def test_the_pack_falls_back_to_the_stock_scene():
 
 
 def test_the_judgement_check_keeps_the_screen_out():
-    """It runs the real model with every tool bound (AREA 2's one toolset):
+    """It runs the real model with every tool bound:
     the eval guards fake Chrome and refuse osascript/open/screencapture,
-    so a line on the real screen is never part of a check (2026-10-11)."""
+    so a line on the real screen is never part of a check."""
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / "scripts" / "judgement_eval.py").read_text()
-    assert "install_eval_guards()" in src and 'eval_guards.install_for_eval("judgement")' in src
+    assert "install_guards()" in src and 'eval_guards.install_for_eval("judgement")' in src

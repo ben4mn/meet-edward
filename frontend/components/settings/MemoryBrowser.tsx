@@ -256,7 +256,7 @@ function MemoryBrowserBody({ initialId }: { initialId?: string | null }) {
       </div>
 
       <Segment<Tier>
-        label="How sure he is"
+        label="How sure I am"
         value={filters.tier}
         onChange={(tier) => setFilters((f) => ({ ...f, tier }))}
         options={tierOptions(stats).map((o) => ({
@@ -392,7 +392,7 @@ function FilterSheet({
           options={MEMORY_TYPES.map((t) => ({ value: t, label: t === "all" ? "All" : typeLabel(t) }))}
         />
         <ChoiceChips
-          label="How sure he is"
+          label="How sure I am"
           value={filters.tier}
           onChange={(v) => set("tier", v)}
           options={TIERS.map((t) => ({ value: t, label: t === "all" ? "All" : tierLabel(t) }))}

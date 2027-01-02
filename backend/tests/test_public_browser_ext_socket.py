@@ -1,13 +1,4 @@
-"""The Chrome extension's socket is accepted only in the extension's own shape.
-
-A loopback peer used to be enough, but Next's ``/api`` rewrite and a tunnel
-both reach uvicorn from 127.0.0.1, so a LAN device, a web page in another
-browser on the Mac or anyone behind the tunnel could become Edward's hands.
-Now the socket needs no proxy header at all, a loopback peer and
-``Origin: chrome-extension://<Edward's extension>`` (``routers/browser_ext.py::refusal``):
-the manifest's fixed key gives every copy one ID, and any other extension is
-refused unless ``EDWARD_CHROME_EXTENSION_ID`` names it (2026-10-12 review).
-"""
+"""The Chrome extension's socket is accepted only in the extension's own shape."""
 
 import json
 import logging
@@ -91,7 +82,7 @@ def test_a_pinned_extension_id_admits_only_that_extension(monkeypatch):
 
 
 def test_unpinned_only_edwards_own_extension_is_accepted():
-    """2026-10-12 review: with nothing pinned, any extension in any Chromium
+    """With nothing pinned, any extension in any Chromium
     on this Mac could take the hands socket over."""
     from routers.browser_ext import refusal
 

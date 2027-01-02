@@ -98,7 +98,7 @@ export function KeyboardLayer() {
           router.push("/chat");
           return;
         case "toggle-sidebar":
-          if (onChat) c.toggleSidebar();
+          c.toggleSidebar();
           return;
         case "go-today":
           router.push("/today");

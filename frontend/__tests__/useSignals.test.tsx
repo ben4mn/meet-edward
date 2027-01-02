@@ -1,4 +1,4 @@
-// The alert strip and Edward share one signals poll (2026-09-26).
+// The alert strip and Edward share one signals poll.
 //
 // Rendering both consumers must cost one /api/display/signals request, not
 // two, and both must see the same answer.
@@ -28,7 +28,6 @@ beforeEach(() => {
       JSON.stringify({
         voice_state: "idle",
         active_chat_streams: 2,
-        active_orchestrator_tasks: 0,
         recent_alert_at: null,
         calendar_near_fire_at: null,
         fetched_at: new Date().toISOString(),

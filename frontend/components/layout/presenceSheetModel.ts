@@ -2,7 +2,7 @@
 // __tests__/presenceSheetModel.test.ts. Plain words only (design system §6):
 // no raw wake reasons, no exception names, no internal vocabulary.
 
-import { formatResetTime, reasonPhrase, SPEND_CAP_NOTE, type StatusOpts } from "@/lib/edwardMood";
+import { formatResetTime, reasonPhrase, type StatusOpts } from "@/lib/edwardMood";
 import type { MindNowHands, MindNowQuota, MindWakeRow, MindWaking } from "@/lib/mindNowApi";
 import { formatRelative, parseIso } from "@/lib/time";
 
@@ -34,8 +34,7 @@ export function wakeRowText(row: MindWakeRow): string {
     case "failed":
       return "I couldn't finish — the model didn't answer.";
     case "skipped":
-      if (SPEND_CAP_NOTE.test(line)) return "Skipped — today's budget is spent.";
-      if (/quota|exhaust|limit/i.test(line) || !line) return "Skipped — the week's quota is spent.";
+      if (/credit|spend cap/i.test(line) || !line) return "Skipped — my Claude credit was out.";
       return LOOKS_INTERNAL.test(line) ? "Skipped this one." : line;
     case "left_alone":
       return line && !LOOKS_INTERNAL.test(line) ? line : "Looked around; nothing needed you.";
@@ -99,26 +98,6 @@ export function nextWakeText(iso: string | null | undefined, opts: StatusOpts = 
   return formatResetTime(iso, opts);
 }
 
-export function quotaText(
-  q: MindNowQuota | null | undefined,
-  opts: StatusOpts = {},
-): { percent: number; text: string; tone: SheetTone } | null {
-  if (!q || q.used_percent == null) return null;
-  const percent = Math.max(0, Math.min(100, Math.round(q.used_percent)));
-  const when = q.resets_at ? formatResetTime(q.resets_at, opts) : null;
-  if (q.period === "day") {
-    // The Claude API: the day's spend cap, back at the owner's midnight.
-    if (q.exhausted) {
-      return { percent, text: when ? `Today's budget is spent · back ${when}` : "Today's budget is spent", tone: "warn" };
-    }
-    return { percent, text: when ? `${percent}% of today's budget used · resets ${when}` : `${percent}% of today's budget used`, tone: "neutral" };
-  }
-  if (q.exhausted) {
-    return { percent, text: when ? `The week's quota is spent · back ${when}` : "The week's quota is spent", tone: "warn" };
-  }
-  return { percent, text: when ? `${percent}% of the week used · resets ${when}` : `${percent}% of the week used`, tone: "neutral" };
-}
-
 export function handsText(h: MindNowHands | null | undefined): { text: string; tone: SheetTone } | null {
   if (!h || h.connected === null) return null;
   if (h.connected) return { text: "Connected to your Chrome", tone: "ok" };
@@ -149,8 +128,8 @@ export function offlineNow(
 }
 
 /** "Next wake …" only when it will happen: never offline (nothing about
- *  now is known) and never while the week's quota is spent (the wake
- *  would be skipped — review 2026-09-26, quota-rest-contradicts-next-look). */
+ *  now is known) and never while the Claude credit is out (the
+ *  wake would be skipped). */
 export function nextWakeLine(
   mind: { next_wake_at?: string | null; quota?: MindNowQuota | null } | null | undefined,
   online: boolean,
@@ -164,7 +143,7 @@ export function wakeButton(s: {
   waking: boolean;
   pending: boolean;
   online?: boolean;
-  /** Set while the week's quota is spent: when it comes back ("Tue 3:00 pm"),
+  /** Set while the Claude credit is out: when it comes back ("Tue 3:00 pm"),
    *  or "" when unknown. A manual wake would only be recorded as skipped. */
   quotaSpentUntil?: string | null;
 }): {
@@ -175,7 +154,7 @@ export function wakeButton(s: {
   if (s.online === false) return { label: "Can't reach him", disabled: true, busy: false };
   if (s.quotaSpentUntil != null && !s.waking) {
     return {
-      label: s.quotaSpentUntil ? `Resting until ${s.quotaSpentUntil}` : "Resting · quota spent",
+      label: s.quotaSpentUntil ? `Resting until ${s.quotaSpentUntil}` : "Resting · credit out",
       disabled: true,
       busy: false,
     };

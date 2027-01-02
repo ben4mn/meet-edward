@@ -1,5 +1,5 @@
-// Edward on the stage (2026-09-28) — the contracts EdwardCenter carried,
-// moved to where he now stands:
+// Edward on the stage — the contracts EdwardCenter carried, moved to where he
+// now stands:
 //
 // - one honest line under him, from real presence — nothing before the first answer;
 // - poked, he answers what is true, and nods only at rest;
@@ -94,12 +94,9 @@ describe("StageEdward", () => {
     assert.equal((container.querySelector("[data-edward-anchor]") as HTMLElement).dataset.hands, "down");
   });
 
-  it("display.css keeps the amber-tip rule (unless offline)", () => {
-    const css = readFileSync(new URL("../app/(display)/display/display.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-    assert.match(
-      css,
-      /\[data-edward-anchor\]\[data-hands="down"\]\s+\.pane-avatar:not\(\[data-mood="offline"\]\)\s*\{[^}]*--pane-tip:\s*var\(--pane-amber\)/,
-    );
+  it("his trust light goes amber with his hands down (the avatar itself, not a CSS variable)", () => {
+    const { container } = render(<StageEdward {...base({ presence: { ...base().presence, handsDown: true } })} />);
+    assert.equal((container.querySelector(".pane-avatar") as HTMLElement).dataset.hands, "down");
   });
 
   it("stands where the scene puts him, and never bigger than Ellis's size setting", () => {
@@ -131,16 +128,18 @@ describe("StageEdward", () => {
     assert.equal(box().dataset.arrive, "b", "each arrival replays the fade");
   });
 
-  it("a new spot never carries an old step's offset (no jump back as the walk starts)", () => {
+  it("he stops walking when he gets there, however often the stage draws meanwhile", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
-      const props = base({ lifeEnabled: true, rand: () => 0.1, laneSide: null });
-      const { container, rerender } = render(<StageEdward {...props} />);
-      const box = () => container.querySelector("[data-stage-edward]") as HTMLElement;
-      act(() => mock.timers.tick(10_000));
-      assert.match(box().style.transform, /translateX/, "an idle step moved him");
-      rerender(<StageEdward {...props} me={{ ...floor, rect: { ...floor.rect, x: 16 } }} walk={{ kind: "walk", ms: 1920, n: 1 }} />);
-      assert.equal(box().style.transform, "", "the first frame at the new spot has no stale offset");
+      const at = () => base({ me: { ...floor, rect: { ...floor.rect, x: 16 } }, walk: { kind: "walk" as const, ms: 3000, n: 1 } });
+      const { container, rerender } = render(<StageEdward {...at()} />);
+      const legs = () => pane(container).dataset.locomotion;
+      assert.equal(legs(), "walk");
+      for (let s = 0; s < 4; s++) {
+        act(() => mock.timers.tick(1000));
+        rerender(<StageEdward {...at()} />);
+      }
+      assert.equal(legs(), "idle");
     } finally {
       mock.timers.reset();
     }
@@ -158,16 +157,14 @@ describe("StageEdward", () => {
     assert.equal(pane(container).dataset.gaze, "right");
   });
 
-  it("a line or a thought brings him back to his spot: the lane and the joint are laid out from there", () => {
+  it("left alone he stays on his spot", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
-      const props = base({ lifeEnabled: true, rand: () => 0.1, laneSide: null });
-      const { container, rerender } = render(<StageEdward {...props} />);
-      const box = () => container.querySelector("[data-stage-edward]") as HTMLElement;
-      act(() => mock.timers.tick(10_000));
-      assert.match(box().style.transform, /translateX/, "an idle step moved him");
-      rerender(<StageEdward {...props} busy laneSide="right" />);
-      assert.equal(box().style.transform, "", "busy, he stands where the scene put him");
+      const { container } = render(<StageEdward {...base({ lifeEnabled: true, rand: () => 0.1, laneSide: null })} />);
+      const box = container.querySelector("[data-stage-edward]") as HTMLElement;
+      const at = box.getAttribute("style");
+      act(() => mock.timers.tick(600_000));
+      assert.equal(box.getAttribute("style"), at, "ten minutes, not a step");
     } finally {
       mock.timers.reset();
     }

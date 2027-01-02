@@ -26,7 +26,7 @@ export interface StreamMessageState {
 }
 
 /**
- * N4: append a Codex reasoning_summary delta to the message's
+ * N4: append a reasoning summary delta to the message's
  * reasoningContent. Reasoning is shown in a distinct UI panel above
  * the answer so the user sees "Edward is thinking…" with content
  * instead of a blank wait.
@@ -85,8 +85,7 @@ export function contentForStreamError(
 }
 
 
-// ---------------------------------------------------------------------------
-// The streaming assistant message, one SSE event at a time (2026-09-25).
+// The streaming assistant message, one SSE event at a time.
 //
 // ChatContext keeps one StreamCursor per stream (what the last event was,
 // which code block is executing, id counters) and folds each event:
@@ -220,7 +219,7 @@ function countBold(text: string): number {
 const SENTENCE_END = /[.!?…]/;
 
 /**
- * Codex streams reasoning summary parts back to back with nothing between
+ * Reasoning summary parts arrive back to back with nothing between
  * them ("…in the calendar.**Drafting a reply**"). Put a paragraph break
  * before a "**" that opens a heading straight after the end of a sentence.
  */

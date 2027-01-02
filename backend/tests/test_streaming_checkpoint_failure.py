@@ -1,18 +1,4 @@
-"""
-Regression: when graph.aupdate_state raises after Edward has already
-streamed a successful response, the bare `await graph.aupdate_state(...)`
-call in stream_with_memory_events used to propagate out of the SSE
-generator. Net effect:
-  1. Tools succeed, calendar event lands, etc.
-  2. Edward's text reply streams to the browser as CONTENT events.
-  3. aupdate_state raises (image attachments break checkpoint serialization).
-  4. SSE stream errors → frontend ChatContext catch block overwrites the
-     visible reply with "Sorry, I encountered an error. Please try again."
-  5. User thinks Edward failed, even though the action succeeded.
-
-Fix: a checkpoint-write failure must not kill the user-facing stream.
-Wrap aupdate_state, log, and keep going so the DONE event still fires.
-"""
+"""A checkpoint that fails to save never replaces a reply that already streamed with an error."""
 
 from __future__ import annotations
 

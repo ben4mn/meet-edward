@@ -32,31 +32,6 @@ def test_read_imessage_thread_tool_is_importable():
     assert getattr(read_imessage_thread, "name", "") == "read_imessage_thread"
 
 
-def test_read_imessage_thread_is_gated_under_imessage_skill():
-    from services.tool_registry import SKILL_TOOL_MAPPING
-
-    assert "read_imessage_thread" in SKILL_TOOL_MAPPING["imessage_applescript"], (
-        "read_imessage_thread should be gated under the existing "
-        "imessage_applescript skill (same gate as send_imessage)"
-    )
-
-
-def test_read_imessage_thread_is_returned_when_skill_enabled():
-    from services.tool_registry import _get_messaging_tools
-
-    tools = _get_messaging_tools({"imessage_applescript": True})
-    tool_names = {getattr(t, "name", "") for t in tools}
-    assert "read_imessage_thread" in tool_names
-
-
-def test_read_imessage_thread_is_omitted_when_skill_disabled():
-    from services.tool_registry import _get_messaging_tools
-
-    tools = _get_messaging_tools({"imessage_applescript": False})
-    tool_names = {getattr(t, "name", "") for t in tools}
-    assert "read_imessage_thread" not in tool_names
-
-
 # --------------------------------------------------------------------------- #
 # Behavior — must read from chat.db end-to-end.                                #
 # --------------------------------------------------------------------------- #

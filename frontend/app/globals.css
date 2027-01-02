@@ -38,6 +38,8 @@
   --ok: #276c2c;                  --ok-rgb: 39 108 44;
   --warn: #8f5500;                --warn-rgb: 143 85 0;
   --bad: #b23514;                 --bad-rgb: 178 53 20;
+  /* What a story is about (lib/storyIcons.ts): five soft colours, none of them a status or his emerald. */
+  --story-0: 58 92 190;  --story-1: 112 78 190;  --story-2: 176 62 108;  --story-3: 128 98 52;  --story-4: 32 110 136;
   --info: #2459c4;                --info-rgb: 36 89 196;
   --soft-alpha: 0.12;
   --ok-soft: rgba(39, 108, 44, 0.12);
@@ -89,6 +91,7 @@
   --ok: #7fd18b;                  --ok-rgb: 127 209 139;
   --warn: #f2c35b;                --warn-rgb: 242 195 91;
   --bad: #f07a52;                 --bad-rgb: 240 122 82;
+  --story-0: 169 197 255;  --story-1: 205 187 255;  --story-2: 255 188 211;  --story-3: 230 211 184;  --story-4: 150 214 232;
   --info: #8fb4ff;                --info-rgb: 143 180 255;
   --soft-alpha: 0.14;
   --ok-soft: rgba(127, 209, 139, 0.14);
@@ -245,8 +248,9 @@ html.theme-transition *::after {
   padding-top: calc(var(--safe-top) + 0.5rem);
 }
 
-/* Toasts (components/ui/Toast.tsx): above the dock and the home indicator
-   on the phone, bottom-right on md+ where there is no dock. --dock-h is
+/* Toasts (components/ui/Toast.tsx): in the presence bar's band on the
+   phone shell (below), else above the dock and the home indicator,
+   bottom-right on md+ where there is no dock. --dock-h is
    the dock's drawn height above its safe-area padding. */
 :root {
   --dock-h: 56px;
@@ -261,6 +265,62 @@ html.theme-transition *::after {
     bottom: 24px;
   }
 }
+/* On the phone a toast takes the presence bar's band: above the dock it covered the card under it for 4.5–7 s —
+   after "Log given" the next card's button sat under "Logged · Undo". Edward
+   is the status bar, and a toast is his line for its moment: one row in the
+   bar's 48 px, clear of the bar's own buttons on the right (two 44 pt icons
+   on chat), touch-transparent but for its own button, the newest only. No
+   card is ever under it. Only where the phone shell is (the hub and /screen
+   keep the old place). */
+@media (max-width: 767px) {
+  html:has([data-mobile-header]) [data-toast-viewport] {
+    top: calc(var(--app-top-inset, var(--safe-top)) + 2px);
+    bottom: auto;
+    left: 8px;
+    right: 100px;
+    padding: 0;
+    align-items: stretch;
+  }
+  html:has([data-mobile-header]) [data-toast-viewport] > div {
+    min-height: 44px;
+    max-height: 44px;
+    max-width: none;
+    padding-block: 0;
+    padding-left: 12px;
+    pointer-events: none;
+  }
+  html:has([data-mobile-header]) [data-toast-viewport] > div:not(:last-child) {
+    display: none;
+  }
+  html:has([data-mobile-header]) [data-toast-viewport] button {
+    pointer-events: auto;
+  }
+  html:has([data-mobile-header]) [data-toast-viewport] > div > div {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding-block: 0;
+    overflow: hidden;
+  }
+  html:has([data-mobile-header]) [data-toast-viewport] p {
+    margin: 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* What happened is never cut for its button: a long title has a second
+     line in the same 44 px (2026-12-21). */
+  html:has([data-mobile-header]) [data-toast-viewport] p:first-child {
+    flex: none;
+    max-width: 100%;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    line-height: 18px;
+  }
+}
 @keyframes toast-leave {
   to { opacity: 0; transform: translateY(4px) scale(0.98); }
 }
@@ -271,520 +331,329 @@ html.theme-transition *::after {
 /* === Pane buddy (Edward's character) === */
 /* Owned by the character work; other agents leave this section alone.
  *
- * The CSS state machine behind components/pane/PaneSvg.tsx. The component
- * draws him and sets attributes; lib/useEdwardLife.ts adds the life; this
- * section turns attributes into poses and motion:
- *
- *   data-mood    idle think work listen speak attention sleepy resting offline
- *   data-beat    nod wince wave acted perk        (one-shot, ≤ BEAT_MS)
- *   data-gaze    left right up down               (explicit, from a prop)
- *   data-glance  left right down                  (idle glances, from the hook)
- *   data-blink   present while the eyes are shut
- *   .is-live     the one Edward per screen who breathes and runs mood loops
- *   .pane-static fully still
- *
- * Rules of the rig (pinned by __tests__/paneCss.test.ts and
- * paneTransformOrigin.test.ts):
- *   - every pivot is viewBox px with the default transform-box — never
- *     fill-box (it made "18px 17px" pivot far outside the speaking grin);
- *   - only transform, opacity and fill animate; amplitudes are small;
- *   - every static avatar reads its mood from a pose; only .is-live loops;
- *   - reduced motion: no loops, and each pose still says what he is doing.
- *
- * Legacy activity classes still work because PaneSvg reads act-think /
- * act-speak / act-listen as moods; act-look keeps a slow look-around on a
- * live avatar (the hub). */
+ * Edward is clay (2026-12-29): components/pane/ClayEdward.tsx draws him on a
+ * canvas over his still, driven by the root's attributes (data-mood,
+ * data-beat, data-blink, data-gaze, data-glance, data-hands, data-locomotion,
+ * data-prop, .is-live). No keyframes live here. What is left:
+ *   - the still (components/pane/EdwardFigure.tsx) steps aside once the canvas
+ *     has drawn (data-alive="ready"), and comes back if it fails;
+ *   - the still's beats: another picture, so reduced motion (which never
+ *     mounts the canvas) keeps reactions that read;
+ *   - the mirror for an Edward walking left (the live one turns round).
+ * Pinned by __tests__/paneCss.test.ts. */
 
 .pane-avatar {
   --pane-accent: #3ecf9e;               /* Edward's light: eyes, chest, tip */
-  --pane-light: var(--pane-accent);
-  --pane-tip: var(--pane-accent);
   --pane-amber: #f2c35b;
   --pane-grey: #7d8a9c;
-  --pane-shell: #e9e4d8;                /* the icon's cream shell */
-  --pane-shade: #c9c3b4;                /* its underside */
-  --pane-foot: #8e887b;
-  --pane-visor: #20262f;
-  --pane-floor: #0d141f;
-  --pane-outline: rgba(13, 20, 31, 0.34); /* light mode: never vanish on white */
-  --pane-floor-alpha: 0.16;
   pointer-events: auto;
   overflow: visible;
 }
-.dark .pane-avatar {
-  --pane-outline: rgba(0, 0, 0, 0.3);
-  --pane-floor: #000;
-  --pane-floor-alpha: 0.4;
+.pane-avatar > .pane-still {
+  background: var(--pose) center / 100% 100% no-repeat;
+  transition: opacity 120ms ease-out;
 }
-.pane-avatar > svg { overflow: visible; }
-/* Only the outer svg mirrors: the bust nests a second svg, and a
-   descendant selector would flip it back. */
-.pane-avatar.face-left > svg { transform: scaleX(-1); }
+.pane-avatar.face-left > .pane-still { transform: scaleX(-1); }
 
-/* ---- Pivots (viewBox px) and the transitions that glide between poses ---- */
-
-.pane-avatar .robot-neck,
-.pane-avatar .robot-head {
-  transform-origin: 18px 21.5px;
-}
-.pane-avatar .robot-neck {
-  transition: transform var(--dur-slow, 360ms) var(--ease-out, ease-out);
-}
-.pane-avatar .robot-antenna {
-  transform-origin: 18px 6.5px;
-  transition: transform var(--dur-slow, 360ms) var(--ease-out, ease-out);
-}
-.pane-avatar .robot-antenna-tip,
-.pane-avatar .robot-antenna-ring,
-.pane-avatar .robot-antenna-glow {
-  transform-origin: 17px 1.2px;
-}
-.pane-avatar .robot-antenna-glow {
-  opacity: 0.55;
-  transition: opacity var(--dur-base, 240ms) ease;
-}
-.pane-avatar .robot-antenna-ring { opacity: 0; }
-/* Small busts keep the trust light readable. */
-.pane-avatar[data-variant="bust"] .robot-antenna-tip { transform: scale(1.2); }
-.pane-avatar .robot-face {
-  transition: transform var(--dur-base, 240ms) var(--ease-out, ease-out);
-}
-.pane-avatar .robot-eyes {
-  transform-origin: 18px 11.2px;
-  transition: transform var(--dur-base, 240ms) var(--ease-out, ease-out);
-}
-.pane-avatar .robot-eye-l {
-  transform-origin: 14.5px 11.2px;
-  transition: transform 80ms ease-in, opacity 120ms ease;
-}
-.pane-avatar .robot-eye-r {
-  transform-origin: 21.5px 11.2px;
-  transition: transform 80ms ease-in, opacity 120ms ease;
-}
-.pane-avatar .robot-eye-glow {
-  opacity: 0.75;
-  transition: opacity var(--dur-base, 240ms) ease;
-}
-.pane-avatar .robot-mouth-open {
-  transform-origin: 18px 16.6px;
-}
-.pane-avatar .robot-arm-r { transform-origin: 25.2px 23.4px; }
-.pane-avatar .robot-wave-arm {
-  transform-origin: 24.8px 23.4px;
+.pane-avatar > .pane-alive {
   opacity: 0;
+  transition: opacity 120ms ease-out;
 }
-.pane-avatar .robot-arm-l { transform-origin: 10.8px 23.4px; }
-.pane-avatar .robot-core {
-  transform-origin: 18px 25px;
-  transition: opacity var(--dur-base, 240ms) ease;
-}
-.pane-avatar .robot-shadow {
-  transform-origin: 18px 35px;
-  opacity: var(--pane-floor-alpha);
-}
+/* Offline he is faded in both, grey light and all. */
+.pane-avatar[data-mood="offline"] > .pane-still { opacity: 0.45; }
+.pane-avatar[data-alive="ready"] > .pane-still { opacity: 0; }
+.pane-avatar[data-alive="ready"] > .pane-alive { opacity: 1; }
+.pane-avatar[data-alive="ready"][data-mood="offline"] > .pane-alive { opacity: 0.45; }
+/* The bust shows head and shoulders: the rest of the picture stops at the box. */
+.pane-avatar[data-variant="bust"] { overflow: hidden; }
 
-/* Expression overlays: pills and a smile at rest; the rest wait. */
-.pane-avatar .robot-eye-happy,
-.pane-avatar .robot-eye-wince,
-.pane-avatar .robot-mouth-grin,
-.pane-avatar .robot-mouth-flat,
-.pane-avatar .robot-mouth-open,
-.pane-avatar .robot-scan,
-.pane-avatar .robot-glint {
-  opacity: 0;
-}
-.pane-avatar .robot-eye-happy,
-.pane-avatar .robot-eye-wince,
-.pane-avatar .robot-mouth-smile,
-.pane-avatar .robot-mouth-grin,
-.pane-avatar .robot-mouth-flat,
-.pane-avatar .robot-mouth-open,
-.pane-avatar .robot-scan {
-  transition: opacity var(--dur-fast, 160ms) ease;
-}
+/* ---- The still's beats: another picture, never motion ---- */
+.pane-avatar[data-beat="nod"] > .pane-still { background-image: var(--pose-nod); }
+.pane-avatar[data-beat="wave"] > .pane-still { background-image: var(--pose-wave); }
+.pane-avatar[data-beat="wince"] > .pane-still { background-image: var(--pose-wince); }
+.pane-avatar[data-beat="acted"] > .pane-still { background-image: var(--pose-acted); }
+.pane-avatar[data-beat="perk"] > .pane-still { background-image: var(--pose-perk); }
+.pane-avatar[data-beat="shimmy"] > .pane-still { background-image: var(--pose-shimmy); }
 
-/* ---- Breath: only the live Edward, 5.2s, rising faster than he falls ---- */
-
-.pane-avatar.is-live .robot-upper {
-  animation: ed-breathe 5.2s ease-in-out infinite;
-}
-.pane-avatar.is-live .robot-core {
-  animation: ed-core-breathe 5.2s ease-in-out infinite;
-}
-@keyframes ed-breathe {
-  0%, 100% { transform: translateY(0); }
-  38%      { transform: translateY(-0.38px); }
-}
-@keyframes ed-core-breathe {
-  0%, 100% { opacity: 0.78; }
-  38%      { opacity: 1; }
-}
-
-/* ---- Moods: a pose for every avatar, a loop only for the live one ---- */
-
-/* think — looking up and away, eyes narrowed, the scanline mid-visor,
-   the tip glowing; live: the scan sweeps and the tip pulses slowly. */
-.pane-avatar[data-mood="think"] .robot-face { transform: translate(-0.7px, -0.6px); }
-.pane-avatar[data-mood="think"] .robot-eyes { transform: scaleY(0.8); }
-.pane-avatar[data-mood="think"] .robot-eye-glow { opacity: 1; }
-.pane-avatar[data-mood="think"] .robot-antenna-glow { opacity: 0.9; }
-.pane-avatar[data-mood="think"] .robot-scan { opacity: 0.5; transform: translateY(4.4px); }
-.pane-avatar.is-live[data-mood="think"] .robot-scan {
-  animation: ed-scan 2.8s ease-in-out infinite;
-}
-.pane-avatar.is-live[data-mood="think"] .robot-antenna-glow {
-  animation: ed-tip-pulse 2.8s ease-in-out infinite;
-}
-
-/* work — tools running: eyes focused down on the job, the scan quick,
-   the tip shimmering. */
-.pane-avatar[data-mood="work"] .robot-face { transform: translate(0, 0.6px); }
-.pane-avatar[data-mood="work"] .robot-eyes { transform: scaleY(0.72); }
-.pane-avatar[data-mood="work"] .robot-eye-glow { opacity: 1; }
-.pane-avatar[data-mood="work"] .robot-antenna-glow { opacity: 1; }
-.pane-avatar[data-mood="work"] .robot-scan { opacity: 0.45; transform: translateY(6.4px); }
-.pane-avatar.is-live[data-mood="work"] .robot-scan {
-  animation: ed-scan 1.3s linear infinite;
-}
-.pane-avatar.is-live[data-mood="work"] .robot-antenna-glow {
-  animation: ed-tip-shimmer 0.9s linear infinite;
-}
-
-/* listen — head tilted, eyes a touch wider; the ring round the tip opens
-   with the mic level (--level 0..1) when the voice view feeds it. */
-.pane-avatar[data-mood="listen"] .robot-neck { transform: rotate(-5deg); }
-.pane-avatar[data-mood="listen"] .robot-face { transform: translate(0, -0.3px); }
-.pane-avatar[data-mood="listen"] .robot-eyes { transform: scaleY(1.08); }
-.pane-avatar[data-mood="listen"] .robot-eye-glow { opacity: 1; }
-.pane-avatar[data-mood="listen"] .robot-antenna-glow { opacity: 0.9; }
-.pane-avatar[data-mood="listen"] .robot-antenna-ring {
-  opacity: 0.55;
-  transform: scale(calc(1.25 + var(--level, 0) * 1.5));
-  transition: transform 90ms linear;
-}
-.pane-avatar.is-live[data-mood="listen"] .robot-antenna-glow {
-  animation: ed-tip-pulse 1.9s ease-in-out infinite;
-}
-
-/* speak — the mouth opens; live: it talks, or follows --mouth (0..1, the
-   TTS level) when lip-synced, and the head keeps a gentle beat. */
-.pane-avatar[data-mood="speak"] .robot-mouth-smile { opacity: 0; }
-.pane-avatar[data-mood="speak"] .robot-mouth-open { opacity: 1; transform: scaleY(0.75); }
-.pane-avatar[data-mood="speak"] .robot-eyes { transform: scaleY(0.92); }
-.pane-avatar[data-mood="speak"] .robot-antenna-glow { opacity: 0.8; }
-.pane-avatar.is-live[data-mood="speak"] .robot-mouth-open {
-  animation: ed-talk 0.46s ease-in-out infinite alternate;
-}
-.pane-avatar.is-live[data-mood="speak"] .robot-neck {
-  animation: ed-speak-bob 1.8s ease-in-out infinite;
-}
-.pane-avatar[data-mood="speak"][data-lipsync] .robot-mouth-open,
-.pane-avatar.is-live[data-mood="speak"][data-lipsync] .robot-mouth-open {
-  animation: none;
-  transform: scaleY(calc(0.2 + var(--mouth, 0.5) * 0.9));
-  transition: transform 70ms linear;
-}
-
-/* attention — he wants the owner: looking right at you, antenna up, the tip
-   amber; live: the amber light breathes. */
-.pane-avatar[data-mood="attention"] {
-  --pane-tip: var(--pane-amber);
-}
-.pane-avatar[data-mood="attention"] .robot-face { transform: translate(0, -0.5px); }
-.pane-avatar[data-mood="attention"] .robot-eyes { transform: scaleY(1.06); }
-.pane-avatar[data-mood="attention"] .robot-antenna { transform: rotate(-7deg); }
-.pane-avatar[data-mood="attention"] .robot-antenna-glow { opacity: 1; }
-.pane-avatar.is-live[data-mood="attention"] .robot-antenna-glow {
-  animation: ed-tip-pulse 2.4s ease-in-out infinite;
-}
-
-/* resting — the week's quota is spent: honest, not alarming. Content,
-   half-lidded, the tip a steady amber. */
-.pane-avatar[data-mood="resting"] {
-  --pane-tip: var(--pane-amber);
-}
-.pane-avatar[data-mood="resting"] .robot-eyes { transform: scaleY(0.55); }
-.pane-avatar[data-mood="resting"] .robot-antenna-glow { opacity: 0.45; }
-
-/* hands down — his Chrome link is dead: the trust light goes amber
-   whatever he is doing, never a calm emerald (design system §1.2, §4).
-   Offline keeps its grey. /screen marks it through its own anchor. */
-.pane-avatar[data-hands="down"]:not([data-mood="offline"]) {
-  --pane-tip: var(--pane-amber);
-}
-
-/* sleepy — 23:00–06:00: eyes nearly shut, head and antenna drooping, the
-   tip dimmed; live: the breath slows. */
-.pane-avatar[data-mood="sleepy"] .robot-neck { transform: rotate(4deg); }
-.pane-avatar[data-mood="sleepy"] .robot-face { transform: translate(0, 0.5px); }
-.pane-avatar[data-mood="sleepy"] .robot-eyes { transform: scaleY(0.3); }
-.pane-avatar[data-mood="sleepy"] .robot-eye-glow { opacity: 0.35; }
-.pane-avatar[data-mood="sleepy"] .robot-antenna { transform: rotate(16deg); }
-.pane-avatar[data-mood="sleepy"] .robot-antenna-glow { opacity: 0.2; }
-.pane-avatar[data-mood="sleepy"] .robot-mouth-smile { opacity: 0; }
-.pane-avatar[data-mood="sleepy"] .robot-mouth-flat { opacity: 1; }
-.pane-avatar.is-live[data-mood="sleepy"] .robot-upper { animation-duration: 7.4s; }
-
-/* offline — the backend is unreachable: grey lights, no glow, a slump,
-   and no breath. */
-.pane-avatar[data-mood="offline"] {
-  --pane-light: #56616f;
-  --pane-tip: var(--pane-grey);
-}
-.pane-avatar[data-mood="offline"] .robot-neck { transform: rotate(3deg); }
-.pane-avatar[data-mood="offline"] .robot-eyes { transform: scaleY(0.35); }
-.pane-avatar[data-mood="offline"] .robot-eye-glow,
-.pane-avatar[data-mood="offline"] .robot-antenna-glow { opacity: 0; }
-.pane-avatar[data-mood="offline"] .robot-antenna { transform: rotate(20deg); }
-.pane-avatar[data-mood="offline"] .robot-core { opacity: 0.45; }
-.pane-avatar[data-mood="offline"] .robot-mouth-smile { opacity: 0; }
-.pane-avatar[data-mood="offline"] .robot-mouth-flat { opacity: 1; }
-.pane-avatar.is-live[data-mood="offline"] .robot-upper,
-.pane-avatar.is-live[data-mood="offline"] .robot-core {
-  animation: none;
-}
-
-/* Thinking and working keep a straight mouth. */
-.pane-avatar[data-mood="think"] .robot-mouth-smile,
-.pane-avatar[data-mood="work"] .robot-mouth-smile { opacity: 0; }
-.pane-avatar[data-mood="think"] .robot-mouth-flat,
-.pane-avatar[data-mood="work"] .robot-mouth-flat { opacity: 1; }
-
-/* The legacy look-around (/display "looking-*" on the hub). */
-.pane-avatar.is-live.act-look:not([data-gaze]) .robot-face {
-  animation: ed-look-around 6s ease-in-out infinite;
-}
-
-@keyframes ed-scan {
-  0%   { transform: translateY(0);     opacity: 0; }
-  20%  { opacity: 0.55; }
-  80%  { opacity: 0.55; }
-  100% { transform: translateY(9.2px); opacity: 0; }
-}
-@keyframes ed-tip-pulse {
-  0%, 100% { opacity: 0.35; }
-  50%      { opacity: 1; }
-}
-@keyframes ed-tip-shimmer {
-  0%, 100% { opacity: 0.55; }
-  20%      { opacity: 1; }
-  35%      { opacity: 0.7; }
-  60%      { opacity: 1; }
-  80%      { opacity: 0.6; }
-}
-@keyframes ed-talk {
-  0%   { transform: scaleY(0.35); }
-  100% { transform: scaleY(1); }
-}
-@keyframes ed-speak-bob {
-  0%, 100% { transform: rotate(0deg); }
-  50%      { transform: rotate(1.2deg); }
-}
-@keyframes ed-look-around {
-  0%, 100% { transform: translate(0, 0); }
-  25%      { transform: translate(-1.2px, 0); }
-  45%      { transform: translate(-1.2px, 0); }
-  70%      { transform: translate(1.2px, 0); }
-  90%      { transform: translate(1.2px, 0); }
-}
-
-/* ---- Gaze: where he looks. Explicit data-gaze, or an idle data-glance ---- */
-
-.pane-avatar[data-gaze="left"] .robot-face,
-.pane-avatar[data-glance="left"] .robot-face { transform: translate(-1.4px, 0.1px); }
-.pane-avatar[data-gaze="right"] .robot-face,
-.pane-avatar[data-glance="right"] .robot-face { transform: translate(1.4px, 0.1px); }
-.pane-avatar[data-gaze="up"] .robot-face,
-.pane-avatar[data-glance="up"] .robot-face { transform: translate(0, -1px); }
-.pane-avatar[data-gaze="down"] .robot-face,
-.pane-avatar[data-glance="down"] .robot-face { transform: translate(0, 1.1px); }
-/* The head follows the eyes a little, so a glance reads at 20px. */
-.pane-avatar[data-gaze="left"] .robot-head,
-.pane-avatar[data-glance="left"] .robot-head { transform: translateX(-0.35px) rotate(-1.5deg); }
-.pane-avatar[data-gaze="right"] .robot-head,
-.pane-avatar[data-glance="right"] .robot-head { transform: translateX(0.35px) rotate(1.5deg); }
-.pane-avatar[data-gaze="down"] .robot-head,
-.pane-avatar[data-glance="down"] .robot-head { transform: translateY(0.3px); }
-.pane-avatar .robot-head {
-  transition: transform var(--dur-base, 240ms) var(--ease-out, ease-out);
-}
-
-/* ---- Blink: each eye shuts on its own pivot ---- */
-
-.pane-avatar[data-blink] .robot-eye-l,
-.pane-avatar[data-blink] .robot-eye-r {
-  transform: scaleY(0.08);
-}
-
-/* ---- Beats: one-shot, ≤ BEAT_MS, the ed-beat-<beat> animation is the
-   one whose end clears data-beat (lib/useEdwardLife.ts) ---- */
-
-/* Faces during beats. */
-.pane-avatar[data-beat="nod"] .robot-eyes,
-.pane-avatar[data-beat="wave"] .robot-eyes,
-.pane-avatar[data-beat="wince"] .robot-eyes { transform: none; }
-.pane-avatar[data-beat="nod"] .robot-eye-l,
-.pane-avatar[data-beat="nod"] .robot-eye-r,
-.pane-avatar[data-beat="wave"] .robot-eye-l,
-.pane-avatar[data-beat="wave"] .robot-eye-r,
-.pane-avatar[data-beat="wince"] .robot-eye-l,
-.pane-avatar[data-beat="wince"] .robot-eye-r { opacity: 0; }
-.pane-avatar[data-beat="nod"] .robot-eye-happy,
-.pane-avatar[data-beat="wave"] .robot-eye-happy { opacity: 1; }
-.pane-avatar[data-beat="wince"] .robot-eye-wince { opacity: 1; }
-.pane-avatar[data-beat="nod"] .robot-mouth-smile,
-.pane-avatar[data-beat="nod"] .robot-mouth-flat,
-.pane-avatar[data-beat="nod"] .robot-mouth-open,
-.pane-avatar[data-beat="wave"] .robot-mouth-smile,
-.pane-avatar[data-beat="wave"] .robot-mouth-flat,
-.pane-avatar[data-beat="wave"] .robot-mouth-open,
-.pane-avatar[data-beat="wince"] .robot-mouth-smile,
-.pane-avatar[data-beat="wince"] .robot-mouth-open { opacity: 0; }
-.pane-avatar[data-beat="nod"] .robot-mouth-grin,
-.pane-avatar[data-beat="wave"] .robot-mouth-grin,
-.pane-avatar[data-beat="wince"] .robot-mouth-flat { opacity: 1; }
-
-/* nod — a tool worked, a turn finished: happy arcs and a little dip. */
-.pane-avatar[data-beat="nod"] .robot-head {
-  animation: ed-beat-nod 480ms ease-out;
-}
-@keyframes ed-beat-nod {
-  0%   { transform: translateY(0); }
-  35%  { transform: translateY(0.9px); }
-  70%  { transform: translateY(-0.25px); }
-  100% { transform: translateY(0); }
-}
-
-/* wince — an error: > < eyes, a flinch, the antenna droops. */
-.pane-avatar[data-beat="wince"] .robot-head {
-  animation: ed-beat-wince 600ms ease-out;
-}
-.pane-avatar[data-beat="wince"] .robot-antenna {
-  animation: ed-wince-antenna 600ms ease-out;
-}
-@keyframes ed-beat-wince {
-  0%   { transform: translate(0, 0) rotate(0deg); }
-  14%  { transform: translate(0, 0.6px) rotate(-3deg); }
-  38%  { transform: translate(0, 0.45px) rotate(2.4deg); }
-  62%  { transform: translate(0, 0.2px) rotate(-1.2deg); }
-  100% { transform: translate(0, 0) rotate(0deg); }
-}
-@keyframes ed-wince-antenna {
-  0%   { transform: rotate(0deg); }
-  25%  { transform: rotate(24deg); }
-  70%  { transform: rotate(14deg); }
-  100% { transform: rotate(0deg); }
-}
-
-/* wave — hello: the hanging hand gives way to an arm raised from the
-   same shoulder, which wags and lowers again. */
-.pane-avatar[data-beat="wave"] .robot-wave-arm {
-  animation: ed-beat-wave 900ms ease-in-out;
-}
-.pane-avatar[data-beat="wave"] .robot-arm-r {
-  animation: ed-wave-hand 900ms linear;
-}
-@keyframes ed-beat-wave {
-  0%   { opacity: 0; transform: rotate(26deg); }
-  10%  { opacity: 1; transform: rotate(-4deg); }
-  27%  { transform: rotate(10deg); }
-  44%  { transform: rotate(-8deg); }
-  61%  { transform: rotate(10deg); }
-  77%  { transform: rotate(-5deg); }
-  90%  { opacity: 1; transform: rotate(4deg); }
-  100% { opacity: 0; transform: rotate(26deg); }
-}
-@keyframes ed-wave-hand {
-  0%, 100% { opacity: 1; }
-  8%, 92%  { opacity: 0; }
-}
-
-/* acted — he reached outward (a send, a push, a note): one sonar ping
-   from the antenna and a flash of the chest light. */
-.pane-avatar[data-beat="acted"] .robot-antenna-ring {
-  animation: ed-beat-acted 880ms ease-out;
-}
-.pane-avatar[data-beat="acted"] .robot-antenna-tip {
-  animation: ed-acted-tip 520ms ease-out;
-}
-.pane-avatar[data-beat="acted"] .robot-core {
-  animation: ed-acted-core 700ms ease-out;
-}
-@keyframes ed-beat-acted {
-  0%   { transform: scale(1);   opacity: 0.95; }
-  100% { transform: scale(3.6); opacity: 0; }
-}
-@keyframes ed-acted-tip {
-  0%   { transform: scale(1); }
-  30%  { transform: scale(1.35); }
-  100% { transform: scale(1); }
-}
-@keyframes ed-acted-core {
-  0%   { transform: scale(1);   opacity: 1; }
-  30%  { transform: scale(1.7); opacity: 1; }
-  100% { transform: scale(1);   opacity: 0.85; }
-}
-
-/* perk — the app came back: antenna springs, eyes widen, a glint crosses
-   the visor. */
-.pane-avatar[data-beat="perk"] .robot-eyes { transform: scaleY(1.14); }
-.pane-avatar[data-beat="perk"] .robot-antenna {
-  animation: ed-beat-perk 640ms ease-out;
-}
-.pane-avatar[data-beat="perk"] .robot-head {
-  animation: ed-perk-head 460ms ease-out;
-}
-.pane-avatar[data-beat="perk"] .robot-glint {
-  animation: ed-perk-glint 620ms ease-in-out;
-}
-@keyframes ed-beat-perk {
-  0%   { transform: rotate(0deg); }
-  25%  { transform: rotate(-12deg); }
-  55%  { transform: rotate(6deg); }
-  80%  { transform: rotate(-2deg); }
-  100% { transform: rotate(0deg); }
-}
-@keyframes ed-perk-head {
-  0%   { transform: translateY(0); }
-  40%  { transform: translateY(-0.7px); }
-  100% { transform: translateY(0); }
-}
-@keyframes ed-perk-glint {
-  0%   { transform: translateX(0);    opacity: 0; }
-  30%  { opacity: 0.28; }
-  100% { transform: translateX(25px); opacity: 0; }
-}
-
-/* ---- Still avatars: no loops, no beats, no transitions ---- */
-
-.pane-avatar.pane-static,
-.pane-avatar.pane-static * {
-  animation: none !important;
-  transition: none !important;
-}
-
-/* ---- Reduced motion: nothing moves, every pose still reads ---- */
+.pane-avatar.pane-static *,
+.pane-avatar.pane-static > .pane-still { transition: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .pane-avatar,
   .pane-avatar * {
     animation: none !important;
-    transition: opacity 120ms linear !important;
+    transition-duration: 120ms !important;
   }
-  /* Thinking: the scanline parked mid-visor, the tip lit. */
-  .pane-avatar[data-mood="think"] .robot-scan,
-  .pane-avatar[data-mood="work"] .robot-scan { opacity: 0.55; }
-  .pane-avatar[data-mood="think"] .robot-antenna-glow,
-  .pane-avatar[data-mood="work"] .robot-antenna-glow { opacity: 1; }
-  /* Speaking without the talk loop: a steady open mouth. */
-  .pane-avatar[data-mood="speak"] .robot-mouth-open { transform: scaleY(0.75); }
-  /* Acted: the sonar ring shown half-open and the chest lit. */
-  .pane-avatar[data-beat="acted"] .robot-antenna-ring { opacity: 0.6; transform: scale(2.2); }
-  .pane-avatar[data-beat="acted"] .robot-core { opacity: 1; transform: scale(1.4); }
-  /* Wave: the hand held up. */
-  .pane-avatar[data-beat="wave"] .robot-wave-arm { opacity: 1; }
-  .pane-avatar[data-beat="wave"] .robot-arm-r { opacity: 0; }
-  /* Wince: the antenna held drooped. */
-  .pane-avatar[data-beat="wince"] .robot-antenna { transform: rotate(18deg); }
 }
 /* === end Pane buddy === */
+
+/* ---- iPhone Duo (foldable) fold-aware Today ----
+ *
+ * The cover (closed) and inner (open) Today layouts
+ * (components/today/fold/TodayFold.tsx) use these to keep controls clear of
+ * the cameras, the home indicator and the hinge/crease. They apply only
+ * inside the fold layouts, so the normal layout is untouched. */
+
+/* Safe-area insets (cameras / notch / home indicator) with generous floors.
+ * The iPhone Duo (iOS 27) draws a circular status indicator tucked into a
+ * TOP CORNER (Wi-Fi + cellular + battery) and a vertical Dynamic Island /
+ * nav column along a SIDE of both screens. Those adaptive overlays aren't
+ * always reflected in the rectangular env(safe-area-inset-*) values, so we
+ * keep a hard floor big enough to clear a ~44px corner circle and a side
+ * column even when the inset reports 0; env() wins wherever it reports more.
+ * Tunable if the real device needs different numbers. */
+.fold-root {
+  padding-top: max(var(--safe-top), 16px);
+  padding-bottom: max(var(--safe-bottom), 24px);
+  /* 28px floors cost ~12% of the 466px cover screen's
+   * width. The status strip above the bar clears the corner circle now, so
+   * the layout only needs an ordinary gutter — the same 16px /today uses on
+   * every other phone. */
+  padding-left: max(var(--safe-left), 16px);
+  padding-right: max(var(--safe-right), 16px);
+}
+
+/* Two panes side by side exactly where useFoldState says the Duo is open
+ * (classifyFold's band: 560–720 px wide, 0.6–0.85 w/h), in CSS so a page
+ * needs no JS for it — the Edward tab. Pinned by foldOpenGrid.test.ts. */
+@media (min-width: 560px) and (max-width: 720px) and (min-aspect-ratio: 3/5) and (max-aspect-ratio: 17/20) {
+  .fold-open-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+/* The Edward tab between a phone and the md rail: the
+ * Duo's open screen — whatever width it reports, 560–767 px — and a portrait
+ * iPad mini get two panes instead of a stretched phone column. A room is a
+ * list + detail split (its settings beside its live view), the A–Z index and
+ * the Calls panel two columns. The gap is .fold-open-split's crease-aware
+ * gutter. Pinned by settingsWide.test.ts. */
+@media (min-width: 560px) and (max-width: 767.98px) {
+  .settings-wide-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .settings-wide-split {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    row-gap: 0;
+  }
+  .settings-wide-split > .settings-wide-aside {
+    grid-column: 1;
+    grid-row: 1;
+    position: sticky;
+    top: 0;
+    margin-top: 0;
+  }
+  .settings-wide-split > .settings-wide-main {
+    grid-column: 2;
+    grid-row: 1;
+    min-width: 0;
+  }
+  .settings-wide-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The open screen's two panes meet at the hinge. The gutter is a fixed gap
+ * by default; where the CSS Viewport Segments API is supported it grows to
+ * the real crease width so no control sits under the fold. */
+.fold-open-split {
+  --fold-gutter: 24px;
+  column-gap: var(--fold-gutter);
+}
+@supports (width: env(viewport-segment-left 0 0)) {
+  .fold-open-split {
+    /* crease = left edge of segment (1,0) − right edge of segment (0,0);
+     * the max() keeps a sane gutter when only one segment is reported. */
+    --fold-gutter: max(
+      24px,
+      calc(env(viewport-segment-left 1 0, 50%) - env(viewport-segment-right 0 0, 50%))
+    );
+  }
+}
+
+/* The iPhone Duo draws a CIRCULAR status indicator (Wi-Fi + cellular +
+ * battery) in the TOP-RIGHT corner of both screens, and iOS does NOT reserve
+ * space for it through the safe-area insets, so content slides under it.
+ * When a foldable is detected, useFoldState sets data-foldable on <html>;
+ * the shell then reserves the circle's height above the top bar as a strip of
+ * plain canvas (.app-top-inset, below), which is the whole clearance — the
+ * bar and the fold layouts keep their ordinary gutters. --duo-status-y is
+ * tunable if the real device needs a different number. It is off entirely on
+ * ordinary phones and desktop, where the inset is env(safe-area-inset-top). */
+html[data-foldable] {
+  /* Tall enough to hold the whole corner circle (~44px) and the margin above
+   * it. Tunable if the real device wants more or less. */
+  --duo-status-y: 64px;
+  --app-top-inset: max(var(--safe-top), var(--duo-status-y));
+}
+/* The status strip (ClientLayout). The bar's own material is
+ * bg-primary-bg/80 + backdrop-blur-xl, and iOS does not reserve the corner
+ * circle through env(safe-area-inset-top) on the Duo, so the translucent,
+ * blurred bar ran under the circle — a grey, smeared strip behind the status
+ * indicators on BOTH screens (the desktop header had no top inset at all).
+ * The shell now spends that inset on a strip of plain canvas above the bar,
+ * so the material starts below the indicators and nothing is tinted or
+ * blurred behind them. The fold layouts no longer clear the circle
+ * themselves, which is also where their extra top and right room went. */
+.app-top-inset {
+  height: var(--app-top-inset, var(--safe-top));
+}
+
+/* A story's icon tile and the Timeline's requests: the hue as the drawing, a tint of it behind. */
+.story-hue { background-color: rgb(var(--story-hue) / 0.17); color: rgb(var(--story-hue)); }
+.story-hue-0 { --story-hue: var(--story-0); }
+.story-hue-1 { --story-hue: var(--story-1); }
+.story-hue-2 { --story-hue: var(--story-2); }
+.story-hue-3 { --story-hue: var(--story-3); }
+.story-hue-4 { --story-hue: var(--story-4); }
+
+/* The settings page (2026-12-31, components/settings/SettingsDashboard.tsx):
+ * closed sections that open where they stand, and the controls inside them
+ * (SettingControls.tsx). One small movement per tap, none that repeats. */
+.set-room {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 400ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.set-fold.is-open > .set-room { grid-template-rows: 1fr; }
+.set-fold:not(.is-open) > .set-room { visibility: hidden; transition: grid-template-rows 400ms cubic-bezier(0.2, 0.9, 0.25, 1), visibility 0s 400ms; }
+.set-chevron { transition: transform 320ms cubic-bezier(0.3, 1.4, 0.5, 1); }
+.is-open .set-chevron { transform: rotate(90deg); }
+/* The value whole or not at all: too wide for the line, it wraps out of sight. */
+.set-now { display: flex; flex-wrap: wrap; justify-content: flex-end; height: 1lh; overflow: hidden; transition: opacity 240ms; }
+.set-now::before { content: ""; width: 1px; height: 1lh; }
+.is-open .set-now { opacity: 0; }
+.set-tile {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  color: #fff;
+}
+.is-open .does-rock svg { animation: set-rock 600ms; }
+.is-open .does-ring svg { animation: set-ring 700ms; }
+.is-open .does-turn svg { animation: set-turn 700ms cubic-bezier(0.3, 1.3, 0.5, 1); }
+.is-open .does-hop svg { animation: set-hop 600ms; }
+.is-open .does-flip svg { animation: set-flip 700ms; }
+@keyframes set-rock { 30% { transform: rotate(-14deg); } 65% { transform: rotate(8deg); } }
+@keyframes set-ring { 20% { transform: rotate(16deg); } 40% { transform: rotate(-13deg); } 60% { transform: rotate(8deg); } 80% { transform: rotate(-4deg); } }
+@keyframes set-turn { from { transform: rotate(-90deg); } }
+@keyframes set-hop { 35% { transform: translateY(-6px); } 70% { transform: scale(1.08, 0.92); } }
+@keyframes set-flip { from { transform: rotateY(-180deg); } }
+.set-in > * { animation: set-rise 380ms cubic-bezier(0.2, 0.9, 0.3, 1) backwards; }
+.set-in > :nth-child(2) { animation-delay: 30ms; }
+.set-in > :nth-child(3) { animation-delay: 60ms; }
+.set-in > :nth-child(4) { animation-delay: 90ms; }
+.set-in > :nth-child(n + 5) { animation-delay: 120ms; }
+@keyframes set-rise { from { opacity: 0; transform: translateY(-10px); } }
+.set-drop { animation: set-rise 280ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+.set-roll { animation: set-roll 320ms cubic-bezier(0.2, 0.9, 0.3, 1); }
+@keyframes set-roll { from { opacity: 0; transform: translateY(8px); } }
+
+.set-him {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 60px;
+  height: 60px;
+  margin: 6px 0;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #bfe3f5;
+  transition: background 500ms;
+}
+.set-him.is-night { background: #12304a; }
+
+.set-stops {
+  --thumb: 28px;
+  display: block;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  appearance: none;
+  background: none;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.set-stops::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--text-primary) calc(var(--at) * 100%), var(--surface-3) 0);
+}
+.set-stops::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--text-primary) calc(var(--at) * 100%), var(--surface-3) 0); }
+.set-stops::-webkit-slider-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: -11px;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: #fff;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.28), 0 0 0 1px rgb(0 0 0 / 0.06);
+}
+.set-stops::-moz-range-thumb { width: var(--thumb); height: var(--thumb); border: 0; border-radius: 50%; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 0.28); }
+
+.set-tick {
+  position: absolute;
+  bottom: -2px;
+  width: 8px;
+  height: 22px;
+  margin-left: -4px;
+  border-radius: 4px 4px 0 0;
+  background: var(--terminal);
+  transition: left 500ms cubic-bezier(0.3, 1.2, 0.4, 1);
+}
+
+.set-night {
+  position: relative;
+  height: 64px;
+  margin-top: 14px;
+  border-radius: 18px;
+  background: linear-gradient(90deg, #9ed4ef, #5b93c4 25%, #12283f 42%, #0b1a2b 50%, #12283f 60%, #d99a7a 77%, #9ed4ef 90%);
+  touch-action: none;
+}
+.set-night s { position: absolute; inset-block: 0; background: var(--surface); opacity: 0.62; }
+.set-night s:first-of-type { border-radius: 18px 0 0 18px; }
+.set-night s:last-of-type { border-radius: 0 18px 18px 0; }
+.set-night-hand { position: absolute; top: -4px; width: 44px; height: 72px; margin-left: -22px; cursor: ew-resize; touch-action: none; }
+.set-night-hand::before { content: ""; position: absolute; inset: 0 16px; border-radius: 6px; background: #fff; box-shadow: 0 2px 8px rgb(0 0 0 / 0.4); }
+.set-night.is-off { opacity: 0.4; filter: grayscale(1); pointer-events: none; }
+
+.set-credit { position: relative; height: 58px; margin: 12px 0 32px; border-radius: 18px; background: var(--surface-3); touch-action: none; }
+.set-credit > i { position: absolute; inset: 0 auto 0 0; border-radius: 18px; background: var(--terminal); }
+.set-credit > button { position: absolute; top: -4px; width: 44px; height: 66px; margin-left: -22px; cursor: ew-resize; touch-action: none; }
+.set-credit > button::before { content: ""; position: absolute; top: 0; left: 20px; width: 4px; height: 66px; border-radius: 2px; background: var(--text-primary); box-shadow: 0 0 0 2px var(--surface); }
+.set-credit > button > span { position: absolute; top: 68px; left: 50%; transform: translateX(-50%); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.set-credit > button:last-child:not(:first-of-type) > span { transform: translateX(-80%); }
+
+.set-hold {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 54px;
+  overflow: hidden;
+  border-radius: 18px;
+  background: var(--surface-3);
+  color: var(--text-primary);
+  font-weight: 600;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: none;
+}
+.set-hold > span { position: absolute; inset: 0; display: grid; place-items: center; }
+.set-hold-over { background: var(--text-primary); color: var(--primary-bg); clip-path: inset(0 100% 0 0); transition: clip-path 240ms ease-out; }
+.set-hold.is-held > .set-hold-over { clip-path: inset(0); transition: clip-path 1100ms linear; }
+
+@media (prefers-reduced-motion: reduce) {
+  .set-room, .set-chevron, .set-now, .set-him, .set-tick { transition-duration: 1ms !important; transition-delay: 0s !important; }
+  .set-in > *, .set-drop, .set-roll, .set-tile svg { animation: none !important; }
+}

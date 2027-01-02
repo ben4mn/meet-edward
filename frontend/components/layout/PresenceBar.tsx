@@ -4,7 +4,9 @@
 // "Edward is the status bar". A slim translucent bar — 48px plus the
 // status-bar inset when the page runs under it — with the live Edward bust,
 // his name and his one honest line (from lib/presence.tsx). Tapping him
-// opens the presence sheet. The right holds one contextual slot: on chat the
+// opens the presence sheet. In a conversation on chat the first line is its
+// title and the second his line — the phone's one header (#1; the
+// chat page publishes the title, lib/chatTitle.ts). The right holds one contextual slot: on chat the
 // history drawer and a new chat, elsewhere search (the command palette).
 //
 // While a page's hero Edward is on screen (lib/presenceHero.tsx) the bar's
@@ -27,6 +29,8 @@ import { useHeroOnScreen, usePresenceSheet } from "@/lib/presenceHero";
 import { useIsDesktop } from "@/components/ui/motion";
 import { cn } from "@/lib/utils";
 import { barActions } from "./navItems";
+import { useChatTitle } from "@/lib/chatTitle";
+import { barLines } from "@/lib/conversationHeader";
 import { paletteStore } from "./shellStores";
 import { lazyComponent } from "@/lib/lazyComponent";
 
@@ -58,12 +62,18 @@ export function PresenceBar() {
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const actions = barActions(pathname);
+  // On chat, in a conversation: its title is the first line and his state
+  // the second — one header, not the bar plus a title bar under it (#1).
+  const chatTitle = useChatTitle();
+  const lines = barLines(pathname === "/chat" ? chatTitle : null, presence.status);
   const folded = shouldHideChrome(pathname, composing);
   const showEdward = !heroOn;
   // One live Edward: not on desktop (the header has him), not behind the
   // sheet (it has its own), not while a hero is on screen.
   const live = showEdward && !isDesktop && !sheet.isOpen && !folded;
   const busy = ACTIVE_MOODS.has(presence.mood);
+  // Something new in Edward's threads: a pip on the history button (#4).
+  const fresh = Math.max(0, presence.signals.unreadThoughts ?? 0);
   // Above the folded early return: this component stays mounted while the
   // avatar below unmounts, so an old beat is never replayed on unfold.
   const barBeat = useFreshBeat(presence.beat, live);
@@ -83,8 +93,9 @@ export function PresenceBar() {
     <>
       <header
         data-edge={showEdward ? undefined : ""}
+        data-mobile-header=""
         className={cn(
-          "md:hidden relative z-30 flex-none border-b pt-[env(safe-area-inset-top)]",
+          "md:hidden relative z-30 flex-none border-b",
           "transition-[background-color,border-color] duration-base ease-out",
           // At the scroll edge (a hero on screen) the bar is just canvas, as
           // on iOS; the material and the hairline come in with Edward.
@@ -122,21 +133,38 @@ export function PresenceBar() {
               className="flex-none"
             />
             <span className="flex min-w-0 flex-col">
-              <span className="text-[15px] font-semibold leading-[18px] tracking-[-.01em] text-text-primary">Edward</span>
+              <span
+                className="truncate text-[15px] font-semibold leading-[18px] tracking-[-.01em] text-text-primary"
+                title={lines.primary === "Edward" ? undefined : lines.primary}
+              >
+                {lines.primary}
+              </span>
               <span
                 className={cn(
                   "truncate text-caption leading-4",
                   busy ? "text-terminal-strong" : "text-text-muted",
                 )}
               >
-                {presence.status}
+                {lines.secondary}
               </span>
             </span>
           </button>
 
           {actions.includes("history") ? (
-            <button type="button" aria-label="Chat history" onClick={() => setDrawerOpen(true)} className={ICON_BUTTON}>
+            <button
+              type="button"
+              aria-label={fresh > 0 ? `Chat history, ${fresh} new from Edward` : "Chat history"}
+              onClick={() => setDrawerOpen(true)}
+              className={cn(ICON_BUTTON, "relative")}
+            >
               <History className="h-[21px] w-[21px]" aria-hidden />
+              {fresh > 0 ? (
+                <span
+                  aria-hidden
+                  data-unread-pip=""
+                  className="absolute right-2 top-2 h-2 w-2 rounded-full bg-terminal ring-2 ring-primary-bg"
+                />
+              ) : null}
             </button>
           ) : null}
           {actions.includes("new-chat") ? (

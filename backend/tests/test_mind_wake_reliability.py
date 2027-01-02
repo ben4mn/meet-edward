@@ -1,22 +1,4 @@
-"""The mind cannot be wedged, and a failing wake cannot loop (2026-09-24).
-
-Plan ``docs/muse-and-beyond-plan-2026-09-24.md`` C1/D5/D6:
-
-* The pack is collected *before* the thread's lock and under its own
-  deadline; each source has a short bound of its own. A hung apple-mcp
-  calendar call used to run inside the one wake lock with no deadline and
-  freeze every later wake and pulse, with no ledger row.
-* One lock per thread: the surfaces pulse writes ``edward-surfaces`` and
-  no longer holds the mind's lock, so a mention never waits behind it.
-* A wake that fails or times out counts an attempt on each escalation it
-  was served; the third gives up on it (``notified_at`` stamped with batch
-  ``mind:gave-up``) instead of re-serving it to every wake forever.
-* Mentions get 420 s (the old path needed that after overruns caused
-  duplicate replies); the Sunday reflection gets 900 s and a 100K window.
-* A mention that arrives while a wake is already running is not dropped:
-  one more wake follows.
-* Retrieval embeds a short digest of the pack, not the whole pack.
-"""
+"""The mind cannot be wedged, and a failing wake cannot loop."""
 
 from __future__ import annotations
 
@@ -66,12 +48,15 @@ def _stub(monkeypatch, ms, chat, *, pack=None):
 def test_timeouts_by_reason():
     import services.mind_service as ms
 
-    assert ms.MENTION_TIMEOUT_SECONDS == 420
-    assert ms.NIGHTLY_SUNDAY_TIMEOUT_SECONDS == 900
-    assert ms.wake_timeout_for("mention") == 420
-    assert ms.wake_timeout_for("nightly", now=datetime(2026, 10, 11, 8, 0, tzinfo=timezone.utc)) == 900
-    for reason in ("manual", "self", "surfaces"):
-        assert ms.wake_timeout_for(reason) == ms.MIND_TIMEOUT_SECONDS == 240
+    assert ms.MENTION_TIMEOUT_SECONDS == 900
+    assert ms.NIGHTLY_SUNDAY_TIMEOUT_SECONDS == 5400
+    assert ms.wake_timeout_for("mention") == 900
+    assert ms.wake_timeout_for("nightly", now=datetime(2026, 10, 11, 8, 0, tzinfo=timezone.utc)) == 5400
+    # `surfaces` left this group: the */15 pulse keeps its own 600 s bound so two pulses cannot overlap
+    # (test_event_bounds).
+    assert ms.wake_timeout_for("surfaces") == ms.SURFACES_TIMEOUT_SECONDS == 600
+    for reason in ("manual", "self"):
+        assert ms.wake_timeout_for(reason) == ms.MIND_TIMEOUT_SECONDS == 3600
 
 
 def test_history_window_by_reason():
@@ -152,6 +137,87 @@ async def test_a_hung_pack_fails_the_wake_on_its_deadline(monkeypatch):
     assert recorded[0]["note"].startswith("PackTimeout")
 
 
+async def test_a_pack_that_could_not_be_collected_is_asked_for_again(monkeypatch):
+    """No turn ran, so nothing can happen twice."""
+    import services.mind_service as ms
+
+    async def chat(**kw):
+        raise AssertionError("no turn without a pack")
+
+    _stub(monkeypatch, ms, chat)
+    monkeypatch.setattr(ms, "nightly_has_material", _const(True))
+    monkeypatch.setattr(ms, "PACK_TIMEOUT_SECONDS", 0.05)
+    asked = []
+    monkeypatch.setattr(ms, "request_wake",
+                        lambda reason, **kw: asked.append((reason, kw["attempt"], kw["delay_s"])) or True)
+
+    async def hangs(reason, **kw):
+        await asyncio.sleep(3600)
+
+    async def refused(reason, **kw):
+        raise ConnectionRefusedError("database is starting up")
+
+    async def bug(reason, **kw):
+        raise KeyError("x")
+
+    for collect in (hangs, refused, bug):
+        monkeypatch.setattr(ms, "collect_pack", collect)
+        await ms.wake("nightly")
+    assert asked == [("nightly", 1, 60), ("nightly", 1, 600)], "a bug would fail the same way again"
+    # No turn ran and a busy Mac clears sooner than a provider outage: a minute, because somebody may be
+    # waiting on what a self wake was about.
+    asked.clear()
+    monkeypatch.setattr(ms, "collect_pack", hangs)
+    await ms.wake("self", event_meta={"from": "call"})
+    await ms.wake("self", attempt=1)
+    assert asked == [("self", 1, 60), ("self", 2, 1200)]
+
+
+@pytest.mark.integration
+async def test_the_nightly_whose_pack_hung_runs_later_once(clean_db, monkeypatch):
+    """The real retry on real rows: the failed row does not count as tonight's nightly, so the retry
+    runs it — unless another one finished while it waited."""
+    import services.mind_service as ms
+
+    turns, hang = [], [True]
+
+    async def chat(**kw):
+        turns.append(kw["conversation_id"])
+        return "Closed two intentions."
+
+    record = ms._record_now
+    _stub(monkeypatch, ms, chat)
+    monkeypatch.setattr(ms, "_record_now", record)
+    monkeypatch.setattr(ms, "nightly_has_material", _const(True))
+    monkeypatch.setattr(ms, "_after_nightly", _const({}))
+    monkeypatch.setattr(ms, "PACK_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(ms, "retry_delay", lambda n: 0.3)
+
+    async def collect(reason, **kw):
+        if hang[0]:
+            await asyncio.sleep(3600)
+        return _pack(reason=reason, extra=kw.get("extra"))
+
+    async def settled():
+        for _ in range(200):
+            await asyncio.sleep(0.02)
+            if not ms._state.pending:
+                return [w["outcome"] for w in await ms.recent(limit=10)]
+
+    monkeypatch.setattr(ms, "collect_pack", collect)
+    await ms.wake("nightly")
+    hang[0] = False
+    assert await settled() == ["left_alone", "failed"], "newest first: the retry ran the nightly"
+    assert turns == [ms.NIGHTLY_CONVERSATION_ID]
+
+    hang[0] = True
+    await ms.wake("nightly")
+    hang[0] = False
+    await ms.wake("nightly")  # By hand, or an event fired again after a restart
+    assert await settled() == ["left_alone", "failed", "left_alone", "failed"], "the waiting retry stood down"
+    assert len(turns) == 2
+
+
 async def test_the_pack_is_collected_outside_the_lock(monkeypatch):
     import services.mind_service as ms
 
@@ -194,7 +260,7 @@ async def test_the_pulse_does_not_wait_behind_the_mind(monkeypatch):
     mind = asyncio.ensure_future(ms.wake("manual"))
     await asyncio.sleep(0.05)
     out = await asyncio.wait_for(
-        ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces", tools=("update_widget",),
+        ms.wake("surfaces", message="pulse", conversation_id="edward-surfaces",
                 system_prompt="S", turn_source="pulse", skip_extraction=True, record=False),
         timeout=1.0,
     )
@@ -328,38 +394,32 @@ async def test_requests_before_a_wake_starts_still_coalesce(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Wake retry (2026-09-25): a one-hour Codex outage (401 "Incorrect API key",
-# earlier 503s) lost the evening wake outright — failed wakes were never
-# re-requested. A transient failure now asks for the wake again after
-# 10 / 20 / 40 minutes, keeping its profile; anything else never retries.
-# ---------------------------------------------------------------------------
+# Wake retry: a one-hour outage of the model's API
+# lost the evening wake outright — failed wakes were never
 
 
 def test_which_failures_are_transient():
     import httpx
 
     import services.mind_service as ms
-    from services.codex_chat_model import CodexStreamError
+    from services.llm_errors import LLMProviderError
     from services.graph.tool_deadlines import LLMCallTimeout
 
     transient = [
-        CodexStreamError("server_error", "boom"),
-        CodexStreamError("stream_truncated", "closed early"),
-        ValueError("Codex API error (HTTP 401): refreshed token also rejected. Run `codex login`"),
-        ValueError("Codex API error (HTTP 401): auth rejected and refresh failed. Run `codex login`"),
-        ValueError("OpenAI token expired and refresh failed. Run `codex login` to re-authenticate."),
-        ValueError("Codex API error (HTTP 503): upstream connect error"),
-        ValueError("Codex API error (HTTP 502): bad gateway"),
+        LLMProviderError("overloaded_error", "boom"),
+        LLMProviderError("stream_truncated", "closed early"),
+        LLMProviderError("rate_limit_error", "slow down", http_status=429),
+        ValueError("API error (HTTP 503): upstream connect error"),
+        ValueError("API error (HTTP 502): bad gateway"),
         httpx.ConnectError("connection refused"),
         httpx.ReadTimeout("read timed out"),
         ConnectionResetError("reset by peer"),
         LLMCallTimeout(300),
     ]
     permanent = [
-        CodexStreamError("invalid_request_error", "bad schema"),
-        ValueError("Codex API error (HTTP 429): rate gate cooldown 60s."),
-        ValueError("Codex weekly usage cap reached for this ChatGPT account (resets in 2d)"),
-        ValueError("Codex API error (HTTP 400): model not supported"),
+        LLMProviderError("invalid_request_error", "bad schema", http_status=400),
+        LLMProviderError("authentication_error", "bad key", http_status=401),
+        ValueError("API error (HTTP 400): model not supported"),
         asyncio.TimeoutError(),  # the wake's own deadline: it may have acted
         KeyError("x"),
         RuntimeError("a bug"),
@@ -386,17 +446,19 @@ def test_the_retry_plan():
     timed_out = {"ok": True, "skipped": False, "outcome": "left_alone",
                  "note": "I stopped before finishing: the model did not answer within 300s. No tools ran."}
     assert ms.should_retry_wake("self", timed_out, 0) is True, "a turn whose model never answered"
-    assert ms.should_retry_wake("self", dict(timed_out, outcome="acted"), 0) is False, "it acted: never twice"
+    assert ms.should_retry_wake("self", dict(timed_out, outcome="acted"), 0) is True, "it only saved a memory"
+    assert ms.should_retry_wake("self", dict(timed_out, reached=True), 0) is False, "a send cannot be taken back"
+    assert ms.should_retry_wake("self", dict(timed_out, committed=True), 0) is False, "never the same promise twice"
     assert ms.should_retry_wake("self", {"ok": True, "outcome": "left_alone", "note": "Quiet."}, 0) is False
 
 
 def test_the_retry_note_keeps_the_original_extra_once():
     import services.mind_service as ms
 
-    first = ms.retry_extra("Why: check the 2pm", 1, "ValueError: Codex API error (HTTP 503)")
+    first = ms.retry_extra("Why: check the 2pm", 1, "ValueError: API error (HTTP 503)")
     assert first.startswith("Why: check the 2pm")
     assert "Retry 1 of 3" in first and "HTTP 503" in first
-    second = ms.retry_extra(first, 2, "CodexStreamError: server_error")
+    second = ms.retry_extra(first, 2, "LLMProviderError: overloaded_error")
     assert second.count("Why: check the 2pm") == 1
     assert "Retry 2 of 3" in second and "Retry 1 of 3" not in second
     assert "Retry 1 of 3" in ms.retry_extra(None, 1, "x")
@@ -406,7 +468,7 @@ async def test_a_transient_failure_asks_for_the_wake_again_with_backoff(monkeypa
     import services.mind_service as ms
 
     async def chat(**kw):
-        raise ValueError("Codex API error (HTTP 503): upstream connect error")
+        raise ValueError("API error (HTTP 503): upstream connect error")
 
     _stub(monkeypatch, ms, chat)
     asked = []
@@ -435,7 +497,7 @@ async def test_a_permanent_failure_or_another_reason_is_never_retried(monkeypatc
     await ms.wake("self")
 
     async def down(**kw):
-        raise ValueError("Codex API error (HTTP 503): down")
+        raise ValueError("API error (HTTP 503): down")
 
     monkeypatch.setattr(ms, "chat_with_memory", down)
     await ms.wake("speak", message="[SPEAK] x")
@@ -448,18 +510,17 @@ async def test_a_retried_wake_keeps_its_profile_and_its_purpose(monkeypatch):
     from services.call_purpose import purpose_scope
 
     async def down(**kw):
-        raise ValueError("Codex API error (HTTP 401): refreshed token also rejected.")
+        raise ValueError("API error (HTTP 503): down")
 
     _stub(monkeypatch, ms, down)
     asked = []
     monkeypatch.setattr(ms, "request_wake", lambda reason, **kw: asked.append((reason, kw)))
     meta = {"type": "mind_wake", "why": "the vet"}
     with purpose_scope("mind:self"):
-        await ms.wake("self", extra="The vet.", tools=ms.LEGACY_QUIET_TOOLS, event_meta=meta, timeout_s=200)
+        await ms.wake("self", extra="The vet.", event_meta=meta, timeout_s=200)
     await ms.wake("mention", required_tools=["send_imessage"])
     (reason, kw), (mention, mkw) = asked
     assert reason == "self"
-    assert kw["profile"]["tools"] == ms.LEGACY_QUIET_TOOLS
     assert kw["profile"]["event_meta"] == meta and kw["profile"]["timeout_s"] == 200
     assert kw["purpose"] == "mind:self"
     assert mention == "mention" and mkw["required_tools"] == ["send_imessage"] and mkw["purpose"] is None
@@ -474,7 +535,7 @@ async def test_the_retry_runs_later_with_its_profile(monkeypatch):
     async def flaky(**kw):
         calls.append((kw, current_purpose()))
         if len(calls) == 1:
-            raise ValueError("Codex API error (HTTP 503): down")
+            raise ValueError("API error (HTTP 503): down")
         return "Back. Nothing needs you."
 
     _stub(monkeypatch, ms, flaky)
@@ -484,7 +545,7 @@ async def test_the_retry_runs_later_with_its_profile(monkeypatch):
 
     monkeypatch.setattr(ms, "collect_pack", collect)
     monkeypatch.setattr(ms, "retry_delay", lambda n: 0.01)
-    await ms.wake("self", extra="Why: the vet called back?", tools=ms.LEGACY_QUIET_TOOLS)
+    await ms.wake("self", extra="Why: the vet called back?")
     for _ in range(100):
         await asyncio.sleep(0.02)
         if len(calls) == 2:
@@ -492,8 +553,23 @@ async def test_the_retry_runs_later_with_its_profile(monkeypatch):
     assert len(calls) == 2
     retry_kw, purpose = calls[1]
     assert "Retry 1 of 3" in retry_kw["message"] and "the vet called back" in retry_kw["message"]
-    assert retry_kw["allowed_tools"] == list(ms.LEGACY_QUIET_TOOLS)
     assert purpose == "mind:self"
+
+
+async def test_a_wake_says_whether_its_retry_is_really_coming(monkeypatch):
+    """Every ``self`` wake's retry shares one slot: the second to fail gets none, and ``loop_close``
+    must not leave a readout to it."""
+    import services.mind_service as ms
+
+    async def down(**kw):
+        raise ValueError("API error (HTTP 503): down")
+
+    _stub(monkeypatch, ms, down)
+    ms.reset_state()
+    first, second = await ms.wake("self", extra="a call"), await ms.wake("self", extra="another call")
+    pending = ms._state.pending["retry:self"]
+    pending.cancel()
+    assert first["retrying"] is True and "retrying" not in second
 
 
 async def test_a_mention_retry_with_nothing_waiting_is_skipped(monkeypatch):
@@ -596,7 +672,7 @@ async def test_three_failed_wakes_give_up_on_an_escalation(clean_db, monkeypatch
         await s.commit()
 
     async def boom(**kw):
-        raise RuntimeError("codex 500")
+        raise RuntimeError("api 500")
 
     monkeypatch.setattr(ms, "_settings", _const(_S()))
     monkeypatch.setattr(ms, "_graph", _const(object()))

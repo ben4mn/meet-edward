@@ -77,7 +77,7 @@ export interface FeedState {
   fromCache: boolean;
   /** The network has answered since this feed was painted (or since the
    *  owner came back after a long sleep). An action on an unconfirmed feed is
-   *  checked against a fresh one first (review 2026-09-26). */
+   *  checked against a fresh one first. */
   confirmed: boolean;
 }
 

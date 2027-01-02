@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Hangs</title></head>
+<body>
+<p>Its script never ends, a moment after it has loaded.</p>
+<iframe src="/frame.html?name=inner" width="500" height="150"></iframe>
+<script>addEventListener("load", () => setTimeout(() => { for (;;); }, 200));</script>
+</body>
+</html>

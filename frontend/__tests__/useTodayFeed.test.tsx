@@ -1,4 +1,4 @@
-// The Today feed hook (review 2026-09-26, today-inflight-refresh-resurrects-card
+// The Today feed hook (today-inflight-refresh-resurrects-card
 // and today-stale-cache-actionable): a refresh that was already running when
 // Ellis acted cannot put the card back, a load after a change is a new request,
 // and module memory is held to the same 24 h as sessionStorage.

@@ -9,6 +9,8 @@ All Google API calls are synchronous — wrapped with asyncio.to_thread().
 
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -28,7 +30,7 @@ def client_credentials(environ=None) -> tuple:
     """(client id, client secret): the env vars, else Google's downloaded
     client JSON at ``GMAIL_CLIENT_SECRETS_FILE`` (its ``web`` or
     ``installed`` section) — so the secret never has to be pasted into
-    ``.env`` by hand (2026-10-11). Missing or unreadable is unconfigured."""
+    ``.env`` by hand. Missing or unreadable is unconfigured."""
     env = os.environ if environ is None else environ
     cid = (env.get("GMAIL_CLIENT_ID") or "").strip()
     secret = (env.get("GMAIL_CLIENT_SECRET") or "").strip()
@@ -47,7 +49,7 @@ def client_credentials(environ=None) -> tuple:
 GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET = client_credentials()
 GMAIL_REDIRECT_URI = os.getenv("GMAIL_REDIRECT_URI", "http://localhost:3000/api/gmail/oauth/callback")
 # gmail.modify covers users.messages.send, threads.get and messages.get/list
-# (Google's discovery doc for gmail v1, checked 2026-10-11): sending email
+# (Google's discovery doc for gmail v1): sending email
 # needs no new scope and no re-consent.
 GMAIL_SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
@@ -75,42 +77,131 @@ NOT_CONNECTED = owner_text("Gmail isn't connected — {OWNER} connects it in Set
 AUTH_LAPSED = owner_text("Gmail's sign-in has lapsed — {OWNER} reconnects it in Settings → Gmail.")
 
 # The last token refresh's failure (None after a success), for the health
-# report and for an honest "sign-in has lapsed" (2026-10-11).
+# report and for an honest "sign-in has lapsed"; per account
+# since (``_refresh_errors``: account id → why), ``_last_refresh_error``
+# the newest of them.
 _last_refresh_error: Optional[str] = None
+_refresh_errors: dict[str, str] = {}
 
 
-def token_refresh_failed() -> Optional[str]:
-    """Why the last token refresh failed, or None."""
-    return _last_refresh_error
+def token_refresh_failed(account: Optional[str] = None) -> Optional[str]:
+    """Why the last token refresh failed, or None: for one account (its id),
+    or with ``account`` None for any of them."""
+    if account is not None:
+        return _refresh_errors.get(account)
+    return _last_refresh_error or next(iter(_refresh_errors.values()), None)
 
 
-def _clear_refresh_error() -> None:
-    """A reconnect or a disconnect: the old refresh failure no longer says
-    anything (2026-10-11 review — it kept the report warning "lapsed")."""
+def _note_refresh_error(account_id: str, why: Optional[str]) -> None:
     global _last_refresh_error
-    _last_refresh_error = None
+    if why:
+        _refresh_errors[account_id] = why
+        _last_refresh_error = why
+    else:
+        _refresh_errors.pop(account_id, None)
+        _last_refresh_error = next(iter(_refresh_errors.values()), None)
+
+
+def _clear_refresh_error(account_id: Optional[str] = None) -> None:
+    """A reconnect or a disconnect: the old refresh failure no longer says
+    anything (it kept the report warning "lapsed")."""
+    global _last_refresh_error
+    if account_id is None:
+        _refresh_errors.clear()
+        _last_refresh_error = None
+    else:
+        _note_refresh_error(account_id, None)
+
+
+# =====================================================================
+# Accounts
+# =====================================================================
+#
+# One ``gmail_credentials`` row per account: its tokens, history cursor,
+# label and last sync. The primary — ``GMAIL_ACCOUNT`` when it names a
+# connected account, else the migrated ``default`` row, else the oldest —
+# is what ``account=None`` means: its mail ids stay unqualified
+# (``gmail:<id>``) and a new email goes from it. Every other account's ids
+# carry its address (``gmail:<address>:<id>``).
+
+_PRIMARY_ROW_ID = "default"
+
+
+def _naive_utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, the column convention
+
+
+async def _connected_rows() -> list:
+    """Every connected account's row, the primary first, then oldest first."""
+    async with async_session() as session:
+        rows = list((await session.execute(
+            select(GmailCredentialsModel).where(GmailCredentialsModel.refresh_token.isnot(None))
+        )).scalars().all())
+    rows.sort(key=lambda r: (r.created_at or datetime.min, r.id))
+    if not rows:
+        return rows
+    wanted = os.getenv("GMAIL_ACCOUNT", "").strip().lower()
+    primary = next((r for r in rows if wanted and (r.email_address or "").strip().lower() == wanted), None)
+    primary = primary or next((r for r in rows if r.id == _PRIMARY_ROW_ID), None) or rows[0]
+    return [primary] + [r for r in rows if r is not primary]
+
+
+def _match(row, ref: str) -> bool:
+    want = ref.strip().lower()
+    return want in (row.id.lower(), (row.email_address or "").strip().lower(), (row.label or "").strip().lower())
+
+
+async def _resolve_row(account: Optional[str] = None):
+    """The connected account ``account`` names — its id, address or label —
+    or the primary when it is None or empty; None when there is none."""
+    rows = await _connected_rows()
+    if not rows:
+        return None
+    if account is None or not str(account).strip():
+        return rows[0]
+    return next((r for r in rows if r.id == str(account)), None) or next(
+        (r for r in rows if _match(r, str(account))), None)
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    return dt.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z") if dt else None
+
+
+async def account_list() -> list[dict]:
+    """The connected accounts, the primary first: ``{"id", "address",
+    "label", "primary", "last_sync_at", "needs_reconnect"}`` — never a
+    token."""
+    rows = await _connected_rows()
+    return [{"id": r.id, "address": r.email_address, "label": r.label, "primary": i == 0,
+             "last_sync_at": _iso(r.last_sync_at), "needs_reconnect": bool(_refresh_errors.get(r.id))}
+            for i, r in enumerate(rows)]
 
 
 # =====================================================================
 # Credential management
 # =====================================================================
 
-async def _load_credentials_row() -> Optional[GmailCredentialsModel]:
-    """Load the stored Gmail credentials from DB."""
-    async with async_session() as session:
-        result = await session.execute(
-            select(GmailCredentialsModel).where(GmailCredentialsModel.id == "default")
-        )
-        return result.scalar_one_or_none()
+async def _load_credentials_row(account: Optional[str] = None) -> Optional[GmailCredentialsModel]:
+    """One account's stored credentials (the primary by default)."""
+    return await _resolve_row(account)
 
 
-async def _save_credentials(creds, email_address: str = "") -> None:
-    """Save/update Google credentials to DB."""
+async def _save_credentials(creds, email_address: str = "", *, account_id: Optional[str] = None,
+                            label: Optional[str] = None) -> str:
+    """Save one account's tokens; returns its id. ``account_id`` names the
+    row (a token refresh, a reconnect); else the row with this address; else
+    the primary (the single-account callers); else a new row — ``default``
+    while no row holds that id, else a fresh ``acct-…``."""
     async with async_session() as session:
-        result = await session.execute(
-            select(GmailCredentialsModel).where(GmailCredentialsModel.id == "default")
-        )
-        row = result.scalar_one_or_none()
+        rows = list((await session.execute(select(GmailCredentialsModel))).scalars().all())
+        row = None
+        if account_id:
+            row = next((r for r in rows if r.id == account_id), None)
+        elif email_address:
+            row = next((r for r in rows if (r.email_address or "").strip().lower() == email_address.lower()), None)
+        else:
+            primary = await _resolve_row(None)
+            row = next((r for r in rows if primary is not None and r.id == primary.id), None)
 
         expiry = creds.expiry if hasattr(creds, "expiry") and creds.expiry else None
 
@@ -120,24 +211,37 @@ async def _save_credentials(creds, email_address: str = "") -> None:
             row.token_expiry = expiry
             if email_address:
                 row.email_address = email_address
-            row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, the column convention
+            if label:
+                row.label = label
+            row.updated_at = _naive_utc_now()
         else:
+            ids = {r.id for r in rows}
+            new_id = _PRIMARY_ROW_ID if _PRIMARY_ROW_ID not in ids else f"acct-{secrets.token_hex(4)}"
             row = GmailCredentialsModel(
-                id="default",
+                id=new_id,
                 access_token=creds.token,
                 refresh_token=creds.refresh_token,
                 token_expiry=expiry,
                 email_address=email_address,
+                label=label or None,
             )
             session.add(row)
 
         await session.commit()
+        return row.id
 
 
 def _build_credentials_from_row(row: GmailCredentialsModel):
-    """Build a google.oauth2.credentials.Credentials from DB row."""
+    """Build a google.oauth2.credentials.Credentials from DB row — with its
+    stored expiry (naive UTC, as google-auth reads it). Without it (until
+    S3) the credentials always looked valid: the stale token
+    went to Google, the API client refreshed it in memory on the 401, and
+    the row kept an October expiry and a dead access token."""
     from google.oauth2.credentials import Credentials
 
+    expiry = row.token_expiry
+    if expiry is not None and expiry.tzinfo is not None:
+        expiry = expiry.astimezone(timezone.utc).replace(tzinfo=None)
     return Credentials(
         token=row.access_token,
         refresh_token=row.refresh_token,
@@ -145,29 +249,39 @@ def _build_credentials_from_row(row: GmailCredentialsModel):
         client_id=GMAIL_CLIENT_ID,
         client_secret=GMAIL_CLIENT_SECRET,
         scopes=GMAIL_SCOPES,
+        expiry=expiry,
     )
 
 
-async def _get_credentials():
-    """Load credentials, auto-refresh if expired, save back."""
-    row = await _load_credentials_row()
+async def _get_credentials(account: Optional[str] = None):
+    """One account's credentials (the primary by default), refreshed and
+    saved back when expired. A refresh failure is recorded for that
+    account and never logs a token."""
+    row = await _load_credentials_row(account)
     if not row or not row.refresh_token:
         return None
 
     creds = _build_credentials_from_row(row)
 
-    # Check if refresh needed
-    global _last_refresh_error
     if not creds.valid:
         try:
             from google.auth.transport.requests import Request
             await asyncio.to_thread(creds.refresh, Request())
-            await _save_credentials(creds)
         except Exception as e:
-            _last_refresh_error = f"{type(e).__name__}: {e}"[:200]
-            print(f"[Gmail] Token refresh failed: {e}")
+            why = f"{type(e).__name__}: {e}"[:200]
+            _note_refresh_error(row.id, why)
+            print(f"[Gmail] Token refresh failed for account {row.id}: {type(e).__name__}")
             return None
-        _last_refresh_error = None
+        try:
+            await _save_credentials(creds, account_id=row.id)
+        except Exception as e:
+            # A database error's text carries the statement's parameters —
+            # the new tokens (B12 review): its type only, here and in status.
+            why = f"{type(e).__name__} saving the refreshed token"
+            _note_refresh_error(row.id, why)
+            print(f"[Gmail] Token refresh failed for account {row.id}: {type(e).__name__}")
+            return None
+        _note_refresh_error(row.id, None)
 
     return creds
 
@@ -178,22 +292,26 @@ def _build_service(creds):
     return build("gmail", "v1", credentials=creds, cache_discovery=False)
 
 
-async def _get_service():
-    """Get an authenticated Gmail API service."""
-    creds = await _get_credentials()
+async def _get_service(account: Optional[str] = None):
+    """An authenticated Gmail API service for one account (the primary by
+    default), or None."""
+    creds = await _get_credentials(account)
     if not creds:
         return None
     return await asyncio.to_thread(_build_service, creds)
 
 
-async def _require_service():
+async def _require_service(account: Optional[str] = None):
     """The service, or GmailNotConnected / GmailAuthLapsed with the sentence
     the owner needs."""
-    service = await _get_service()
+    service = await _get_service(account)
     if service is not None:
         return service
     if not await is_configured():
         raise GmailNotConnected(NOT_CONNECTED)
+    if account and not await is_configured(account):
+        names = ", ".join(a["address"] or a["id"] for a in await account_list())
+        raise GmailNotConnected(f"No connected Gmail account is {account} (connected: {names}).")
     raise GmailAuthLapsed(AUTH_LAPSED)
 
 
@@ -228,7 +346,7 @@ def history_expired(exc: Exception) -> bool:
     """Is this ``history.list`` failure Gmail saying the start ``historyId``
     is too old or invalid? 404 always (Google's documented answer); 400 only
     when Google's own words name the history id. A 429, a 5xx or a 403 is a
-    failing poll, never an expired mark (2026-10-11 review)."""
+    failing poll, never an expired mark."""
     status = _http_status(exc)
     if status == 404:
         return True
@@ -251,30 +369,30 @@ def http_error_text(exc: Exception) -> str:
 # Status
 # =====================================================================
 
-async def is_configured() -> bool:
-    """Check if Gmail credentials exist and are valid."""
-    row = await _load_credentials_row()
-    return row is not None and row.refresh_token is not None
+async def is_configured(account: Optional[str] = None) -> bool:
+    """Is a Gmail account connected — any, or the one ``account`` names?"""
+    return await _resolve_row(account) is not None
 
 
-async def get_email_address() -> Optional[str]:
-    """Get the connected Gmail address."""
-    row = await _load_credentials_row()
+async def get_email_address(account: Optional[str] = None) -> Optional[str]:
+    """One connected account's address (the primary by default)."""
+    row = await _resolve_row(account)
     return row.email_address if row else None
 
 
 async def get_status() -> dict:
-    """Get Gmail connection status."""
-    row = await _load_credentials_row()
-    if not row or not row.refresh_token:
-        return {"configured": False, "email_address": None, "token_valid": False}
-
-    # Quick validity check
-    creds = _build_credentials_from_row(row)
+    """Gmail's connection status: the primary's (the single-account fields
+    the panel always read) and ``accounts``, each connected account — no
+    token ever."""
+    accounts = await account_list()
+    primary = accounts[0] if accounts else None
     return {
-        "configured": True,
-        "email_address": row.email_address,
-        "token_valid": creds.valid if hasattr(creds, "valid") else True,
+        "configured": primary is not None,
+        "email_address": primary["address"] if primary else None,
+        "token_valid": bool(primary) and not primary["needs_reconnect"],
+        "accounts": [{"id": a["id"], "email_address": a["address"], "label": a["label"],
+                      "primary": a["primary"], "needs_reconnect": a["needs_reconnect"],
+                      "last_sync_at": a["last_sync_at"]} for a in accounts],
     }
 
 
@@ -283,11 +401,15 @@ async def get_status() -> dict:
 # =====================================================================
 
 # Connect flows the owner started and Google has not answered yet: state ->
-# {"verifier", "redirect_uri", "created_at"} (2026-10-11 security review).
-# The callback is public, so a code is exchanged only with a state minted
-# here behind the owner's login, once, within ten minutes, and with that state's
-# own PKCE verifier. In memory: the backend is one process, and a restart
-# only means pressing Connect again.
+# {"verifier", "redirect_uri", "created_at", "binding", "account_id",
+# "label"}. The callback is public, so
+# a code is exchanged only with a state minted here behind the owner's login, once,
+# within ten minutes, with that state's own PKCE verifier, from the browser
+# that started it (``binding``: the SHA-256 of a nonce the URL route set as
+# an HttpOnly cookie; the callback must bring the nonce and the owner's session),
+# for the account it was started for (``account_id`` when reconnecting one).
+# In memory: the backend is one process, and a restart only means pressing
+# Add again.
 _OAUTH_STATE_TTL_S = 600
 _OAUTH_STATES_MAX = 16
 _pending_oauth: dict[str, dict] = {}
@@ -329,17 +451,24 @@ def _oauth_flow(redirect_uri: Optional[str], code_verifier: str, state: Optional
     return flow
 
 
-def _remember_state(state: str, verifier: str, redirect_uri: str) -> None:
+def binding_hash(nonce: str) -> str:
+    """What the server keeps of a flow's browser binding: never the nonce."""
+    return hashlib.sha256((nonce or "").encode()).hexdigest()
+
+
+def _remember_state(state: str, verifier: str, redirect_uri: str, **extra) -> None:
     now = _clock()
     for old in [s for s, p in _pending_oauth.items() if now - p["created_at"] > _OAUTH_STATE_TTL_S]:
         del _pending_oauth[old]
     while len(_pending_oauth) >= _OAUTH_STATES_MAX:
         del _pending_oauth[next(iter(_pending_oauth))]  # the oldest
-    _pending_oauth[state] = {"verifier": verifier, "redirect_uri": redirect_uri, "created_at": now}
+    _pending_oauth[state] = {"verifier": verifier, "redirect_uri": redirect_uri, "created_at": now, **extra}
 
 
-def _take_state(state: str) -> dict:
-    """The pending flow for ``state``, removed (single use), or GmailOAuthRefused."""
+def _take_state(state: str, binding: Optional[str] = None, *, session_ok: bool = True) -> dict:
+    """The pending flow for ``state``, removed (single use), or
+    GmailOAuthRefused: missing, unknown, expired, not from the owner's session, or
+    not from the browser that started it (the state is spent either way)."""
     if not state:
         raise GmailOAuthRefused(
             "Google's answer came without a state, so I can't tell it came from my Connect "
@@ -359,6 +488,18 @@ def _take_state(state: str) -> dict:
             f"I saved nothing. {_START_AGAIN}",
             "expired_state",
         )
+    if not session_ok:
+        raise GmailOAuthRefused(
+            f"This sign-in came back to a browser that isn't signed in to Edward. I saved nothing. {_START_AGAIN}",
+            "no_session",
+        )
+    expected = pending.get("binding") or ""
+    if not expected or not hmac.compare_digest(binding_hash(binding or ""), expected):
+        raise GmailOAuthRefused(
+            "This sign-in came back to a different browser than the one that started it. "
+            f"I saved nothing. {_START_AGAIN}",
+            "unbound_state",
+        )
     return pending
 
 
@@ -367,61 +508,86 @@ def discard_oauth_state(state: str) -> None:
     _pending_oauth.pop(state or "", None)
 
 
-async def _check_account(email_address: str) -> None:
+async def _check_account(email_address: str, pending: Optional[dict] = None) -> None:
     """Refuse (GmailOAuthRefused) a Google account that isn't the one to connect.
 
-    ``GMAIL_ACCOUNT`` (optional, read per call) names the only account
-    allowed; an account already connected is only ever replaced by itself
-    — a different one needs a Disconnect first.
+    A flow started to reconnect one account (``pending["account_id"]``)
+    takes only that account's address. A flow that adds one takes any
+    account (several are connected; ``GMAIL_ACCOUNT`` now names the
+    primary, it no longer limits which); an address already connected is
+    signed in again, never duplicated.
     """
     if not email_address:
         raise GmailOAuthRefused(
             f"Google didn't tell me which account that was, so I saved nothing. {_START_AGAIN}",
             "no_account",
         )
-    wanted = os.getenv("GMAIL_ACCOUNT", "").strip()
-    if wanted and email_address.lower() != wanted.lower():
+    account_id = (pending or {}).get("account_id")
+    if not account_id:
+        return
+    async with async_session() as session:
+        row = (await session.execute(
+            select(GmailCredentialsModel).where(GmailCredentialsModel.id == account_id)
+        )).scalar_one_or_none()
+    if row is None:
         raise GmailOAuthRefused(
-            f"You signed in as {email_address}, but I'm set up to connect only {wanted} "
-            "(GMAIL_ACCOUNT). I saved nothing.",
-            "not_gmail_account",
+            f"The account this sign-in was meant to reconnect was disconnected meanwhile. I saved nothing. "
+            f"{_START_AGAIN}",
+            "account_gone",
         )
-    row = await _load_credentials_row()
-    if row and row.refresh_token:
-        connected = (row.email_address or "").strip()
-        if connected.lower() != email_address.lower():
-            raise GmailOAuthRefused(
-                f"Gmail is already connected as {connected or 'another account'}. Disconnect it in "
-                f"Settings → Gmail first, then connect {email_address}. I saved nothing.",
-                "another_account_connected",
-            )
+    connected = (row.email_address or "").strip()
+    if connected.lower() != email_address.lower():
+        raise GmailOAuthRefused(
+            f"You signed in as {email_address}, but this was to reconnect {connected or 'another account'}. "
+            "To add a new account, use Add another account. I saved nothing.",
+            "wrong_account",
+        )
 
 
-async def get_oauth_url(redirect_uri: Optional[str] = None) -> str:
-    """Generate the Google OAuth authorization URL with a fresh state and PKCE challenge."""
+async def get_oauth_url(redirect_uri: Optional[str] = None, *, binding: str, account: Optional[str] = None,
+                        label: Optional[str] = None) -> str:
+    """Google's authorization URL with a fresh state and PKCE challenge,
+    bound to the browser's nonce (``binding``, kept only as a hash) and to
+    the account being reconnected (``account``: its id, address or label)
+    or added (``label``, the owner's name for it). GmailError for an unknown
+    ``account``."""
+    if not binding:
+        raise ValueError("a Gmail connect needs its browser binding")
+    account_id, hint = None, None
+    if account:
+        row = await _resolve_row(account)
+        if row is None:
+            raise GmailNotConnected(f"No connected Gmail account is {account}.")
+        account_id, hint = row.id, row.email_address
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(64)  # 86 unreserved characters (RFC 7636: 43–128)
     redirect_uri = redirect_uri or GMAIL_REDIRECT_URI
     flow = _oauth_flow(redirect_uri, verifier, state)
 
+    extra = {"login_hint": hint} if hint else {}
     auth_url, _ = flow.authorization_url(
         access_type="offline",
         include_granted_scopes="true",
         prompt="consent",
         state=state,
+        **extra,
     )
-    _remember_state(state, verifier, redirect_uri)
+    clean_label = " ".join(str(label or "").split())[:80] or None
+    _remember_state(state, verifier, redirect_uri, binding=binding_hash(binding), account_id=account_id,
+                    label=clean_label)
     return auth_url
 
 
-async def exchange_code(code: str, state: str) -> dict:
-    """Exchange an authorization code for tokens and store them.
+async def exchange_code(code: str, state: str, *, binding: Optional[str] = None, session_ok: bool = True) -> dict:
+    """Exchange an authorization code for tokens and store them as one
+    account: the one the flow reconnects, the connected one with that
+    address, or a new one.
 
     Raises GmailOAuthRefused (nothing stored) for a missing, unknown,
-    expired or reused ``state``, and for an account ``_check_account``
-    refuses.
+    expired or reused ``state``, one not from the owner's session or not from the
+    browser that started it, and for an account ``_check_account`` refuses.
     """
-    pending = _take_state(state)
+    pending = _take_state(state, binding, session_ok=session_ok)
     flow = _oauth_flow(pending["redirect_uri"], pending["verifier"], state)
 
     await asyncio.to_thread(flow.fetch_token, code=code)
@@ -434,35 +600,58 @@ async def exchange_code(code: str, state: str) -> dict:
     )
     email_address = (profile.get("emailAddress") or "").strip()
 
-    await _check_account(email_address)
-    await _save_credentials(creds, email_address)
-    _clear_refresh_error()  # a fresh sign-in: no longer lapsed
+    await _check_account(email_address, pending)
+    account_id = await _save_credentials(creds, email_address, account_id=pending.get("account_id"),
+                                         label=pending.get("label"))
+    _clear_refresh_error(account_id)  # a fresh sign-in: no longer lapsed
 
-    return {"email_address": email_address, "success": True}
+    return {"email_address": email_address, "account_id": account_id, "success": True}
 
 
-async def revoke_and_disconnect() -> None:
-    """Revoke tokens and delete credentials from DB."""
-    creds = await _get_credentials()
-    if creds:
-        try:
-            import httpx
-            await httpx.AsyncClient().post(
-                "https://oauth2.googleapis.com/revoke",
-                params={"token": creds.token},
-            )
-        except Exception as e:
-            print(f"[Gmail] Token revocation failed (non-fatal): {e}")
+async def _revoke_token(token: str) -> None:
+    """Ask Google to revoke a grant. The token goes in the POST body, never
+    a URL; a failure is logged by its type only."""
+    try:
+        import httpx
+
+        async with httpx.AsyncClient(timeout=10) as client:
+            await client.post("https://oauth2.googleapis.com/revoke", data={"token": token},
+                              headers={"Content-Type": "application/x-www-form-urlencoded"})
+    except Exception as e:  # noqa: BLE001
+        print(f"[Gmail] Token revocation failed (non-fatal): {type(e).__name__}")
+
+
+async def revoke_and_disconnect(account: Optional[str] = None) -> Optional[str]:
+    """Revoke one account's grant and delete its row; returns its address.
+
+    ``account`` (an id, address or label) names it; None means the only
+    connected account — GmailError when several are connected. Nothing
+    connected is a no-op. The other accounts are untouched."""
+    rows = await _connected_rows()
+    if account is None or not str(account).strip():
+        if len(rows) > 1:
+            raise GmailError("Several Gmail accounts are connected — say which one to disconnect.")
+        row = rows[0] if rows else None
+    else:
+        row = await _resolve_row(account)
+        if row is None:
+            raise GmailNotConnected(f"No connected Gmail account is {account}.")
+    if row is None:
+        _clear_refresh_error()
+        return None
+    token = row.refresh_token or row.access_token
+    if token:
+        await _revoke_token(token)
 
     async with async_session() as session:
-        result = await session.execute(
-            select(GmailCredentialsModel).where(GmailCredentialsModel.id == "default")
-        )
-        row = result.scalar_one_or_none()
-        if row:
-            await session.delete(row)
+        found = (await session.execute(
+            select(GmailCredentialsModel).where(GmailCredentialsModel.id == row.id)
+        )).scalar_one_or_none()
+        if found:
+            await session.delete(found)
             await session.commit()
-    _clear_refresh_error()  # not connected is said as such, never as lapsed
+    _clear_refresh_error(row.id)  # not connected is said as such, never as lapsed
+    return row.email_address
 
 
 # =====================================================================
@@ -474,55 +663,19 @@ def _parse_headers(headers: list[dict]) -> dict:
     return {h["name"].lower(): h["value"] for h in headers}
 
 
-def _decode_body(payload: dict) -> str:
-    """Extract text body from Gmail message payload (MIME tree)."""
-    # Direct body
-    if payload.get("body", {}).get("data"):
-        return base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", errors="replace")
-
-    # Multipart — prefer text/plain, fallback to text/html
-    parts = payload.get("parts", [])
-    text_part = None
-    html_part = None
-
-    for part in parts:
-        mime = part.get("mimeType", "")
-        if mime == "text/plain" and part.get("body", {}).get("data"):
-            text_part = base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8", errors="replace")
-        elif mime == "text/html" and part.get("body", {}).get("data"):
-            html_part = base64.urlsafe_b64decode(part["body"]["data"]).decode("utf-8", errors="replace")
-        elif mime.startswith("multipart/"):
-            # Recurse into nested multipart
-            nested = _decode_body(part)
-            if nested:
-                if text_part is None:
-                    text_part = nested
-
-    if text_part:
-        return text_part
-    if html_part:
-        # Strip HTML tags for plain text fallback
-        return re.sub(r"<[^>]+>", "", html_part).strip()
-    return ""
-
-
 def _extract_links(body: str) -> list[str]:
     """Extract URLs from email body text."""
     return re.findall(r"https?://[^\s<>\"')\]]+", body)
-
-
-def _has_unsubscribe(headers: dict) -> bool:
-    """Check if List-Unsubscribe header exists."""
-    return "list-unsubscribe" in headers
 
 
 async def search_gmail(
     query: str = "",
     max_results: int = 20,
     label_ids: Optional[list[str]] = None,
+    account: Optional[str] = None,
 ) -> list[dict]:
-    """Search Gmail messages."""
-    service = await _get_service()
+    """Search one account's Gmail messages (the primary by default)."""
+    service = await _get_service(account)
     if not service:
         return [{"error": "Gmail not configured"}]
 
@@ -623,10 +776,10 @@ def _message_view(msg: dict) -> dict:
     }
 
 
-async def read_gmail(message_id: str) -> dict:
+async def read_gmail(message_id: str, account: Optional[str] = None) -> dict:
     """Read full content of a Gmail message (``_message_view``), or
     ``{"error": …}``; ``not_found`` when Gmail has no such message."""
-    service = await _get_service()
+    service = await _get_service(account)
     if not service:
         return {"error": "Gmail not configured"}
 
@@ -642,10 +795,10 @@ async def read_gmail(message_id: str) -> dict:
         return {"error": f"Gmail read failed: {http_error_text(e)}", "not_found": _http_status(e) == 404}
 
 
-async def read_gmail_thread(thread_id: str) -> dict:
+async def read_gmail_thread(thread_id: str, account: Optional[str] = None) -> dict:
     """A whole Gmail thread (``threads.get``, format full): ``{"thread_id",
     "messages": [view, …]}`` oldest first, or ``{"error": …}``."""
-    service = await _get_service()
+    service = await _get_service(account)
     if not service:
         return {"error": "Gmail not configured"}
 
@@ -683,11 +836,11 @@ def _reply_headers(msg: dict, thread_id: Optional[str] = None) -> dict:
     }
 
 
-async def get_message_headers(message_id: str) -> dict:
+async def get_message_headers(message_id: str, account: Optional[str] = None) -> dict:
     """What a reply needs from one message (``_reply_headers``). Raises
     GmailError (GmailNotConnected / GmailAuthLapsed included) when it can't
-    be read."""
-    service = await _require_service()
+    be read; ``GmailError.not_found`` when Gmail has no such message."""
+    service = await _require_service(account)
 
     def _get():
         msg = service.users().messages().get(
@@ -698,14 +851,16 @@ async def get_message_headers(message_id: str) -> dict:
     try:
         return await asyncio.to_thread(_get)
     except Exception as e:  # noqa: BLE001
-        raise GmailError(f"Gmail couldn't read gmail:{message_id} ({http_error_text(e)})") from e
+        err = GmailError(f"Gmail couldn't read gmail:{message_id} ({http_error_text(e)})")
+        err.not_found = _http_status(e) == 404
+        raise err from e
 
 
-async def thread_headers(thread_id: str) -> list[dict]:
+async def thread_headers(thread_id: str, account: Optional[str] = None) -> list[dict]:
     """Every message of a thread, oldest first, as ``_reply_headers`` gives
     it — the reply chooses whom to answer (``toolset.mail._reply_target``).
-    Raises GmailError."""
-    service = await _require_service()
+    Raises GmailError (``not_found`` when Gmail has no such thread)."""
+    service = await _require_service(account)
 
     def _get():
         thread = service.users().threads().get(userId="me", id=thread_id, format="metadata",
@@ -720,12 +875,33 @@ async def thread_headers(thread_id: str) -> list[dict]:
     except GmailError:
         raise
     except Exception as e:  # noqa: BLE001
-        raise GmailError(f"Gmail couldn't read gmail:thread:{thread_id} ({http_error_text(e)})") from e
+        err = GmailError(f"Gmail couldn't read gmail:thread:{thread_id} ({http_error_text(e)})")
+        err.not_found = _http_status(e) == 404
+        raise err from e
+
+
+# Message ids Edward sent from the owner's Gmail lately (``send_gmail``), so the
+# listener can tell his sends from the owner's own.
+from collections import deque as _deque
+
+EDWARD_SENT_IDS: "_deque[str]" = _deque(maxlen=500)
+
+
+def history_message_wanted(msg: dict) -> bool:
+    """A history entry the listener stores: mail into the inbox, and mail
+    the owner sent (his own sent mail is his line, like his texts);
+    never a draft, spam or trash. Pure."""
+    labels = set(msg.get("labelIds") or [])
+    if labels & {"DRAFT", "SPAM", "TRASH"}:
+        return False
+    return bool(labels & {"INBOX", "SENT"})
 
 
 async def send_gmail(to: str, subject: str, body: str, *, attachments=(), thread_id: Optional[str] = None,
-                     in_reply_to: Optional[str] = None, references: Optional[str] = None) -> dict:
-    """Send one email from the connected account (``users.messages.send``,
+                     in_reply_to: Optional[str] = None, references: Optional[str] = None,
+                     account: Optional[str] = None) -> dict:
+    """Send one email from one connected account (``account``; the primary
+    by default) (``users.messages.send``,
     covered by gmail.modify). ``{"delivered", "unconfirmed", "id",
     "thread_id", "labels", "from", "error"}``: delivered only when Gmail's
     answer has an id and the SENT label (one ``format=minimal`` get when the
@@ -736,7 +912,7 @@ async def send_gmail(to: str, subject: str, body: str, *, attachments=(), thread
     from email.message import EmailMessage
 
     try:
-        service = await _require_service()
+        service = await _require_service(account)
     except GmailError as e:
         return {"delivered": False, "unconfirmed": False, "id": None, "thread_id": None, "labels": [], "from": None,
                 "error": str(e)}
@@ -751,7 +927,9 @@ async def send_gmail(to: str, subject: str, body: str, *, attachments=(), thread
             msg["In-Reply-To"] = in_reply_to
         if references:
             msg["References"] = references
-        msg.set_content(body or "", charset="utf-8")
+        # Never 8bit (what short lines would get): googleapiclient's multipart
+        # upload can't flatten non-ASCII bytes, and the 🤖 sign-off has them.
+        msg.set_content(body or "", charset="utf-8", cte="quoted-printable")
         for path in attachments or ():
             ctype, _ = mimetypes.guess_type(str(path))
             maintype, _, subtype = (ctype or "application/octet-stream").partition("/")
@@ -766,7 +944,7 @@ async def send_gmail(to: str, subject: str, body: str, *, attachments=(), thread
         labels = resp.get("labelIds")
         if labels is None and resp.get("id"):
             # Gmail has taken it: a failure from here on is "unconfirmed",
-            # never "not sent" — a retry would send it twice (2026-10-11).
+            # never "not sent" — a retry would send it twice.
             try:
                 got = service.users().messages().get(userId="me", id=resp["id"], format="minimal").execute()
             except Exception as e:  # noqa: BLE001
@@ -784,113 +962,24 @@ async def send_gmail(to: str, subject: str, body: str, *, attachments=(), thread
     except Exception as e:  # noqa: BLE001 — an HttpError, a file that vanished
         return {"delivered": False, "unconfirmed": False, "id": None, "thread_id": None, "labels": [], "from": None,
                 "error": http_error_text(e)}
+    if out.get("id"):
+        # Edward's own send from the owner's Gmail: the listener stores it as his
+        # echo, never as the owner's line.
+        EDWARD_SENT_IDS.append(str(out["id"]))
     try:
-        out["from"] = await get_email_address()
+        out["from"] = await get_email_address(account)
     except Exception:  # noqa: BLE001
         pass
     return out
-
-
-async def delete_gmail(message_id: str) -> dict:
-    """Move a Gmail message to Trash."""
-    service = await _get_service()
-    if not service:
-        return {"error": "Gmail not configured"}
-
-    def _trash():
-        service.users().messages().trash(userId="me", id=message_id).execute()
-        return {"success": True, "message_id": message_id, "action": "trashed"}
-
-    try:
-        result = await asyncio.to_thread(_trash)
-        # Audit trail
-        await _log_gmail_action(message_id, "delete")
-        return result
-    except Exception as e:
-        return {"error": f"Gmail delete failed: {e}"}
-
-
-async def archive_gmail(message_id: str) -> dict:
-    """Archive a Gmail message (remove INBOX label)."""
-    service = await _get_service()
-    if not service:
-        return {"error": "Gmail not configured"}
-
-    def _archive():
-        service.users().messages().modify(
-            userId="me", id=message_id,
-            body={"removeLabelIds": ["INBOX"]},
-        ).execute()
-        return {"success": True, "message_id": message_id, "action": "archived"}
-
-    try:
-        result = await asyncio.to_thread(_archive)
-        await _log_gmail_action(message_id, "archive")
-        return result
-    except Exception as e:
-        return {"error": f"Gmail archive failed: {e}"}
-
-
-async def label_gmail(
-    message_id: str,
-    add_labels: Optional[list[str]] = None,
-    remove_labels: Optional[list[str]] = None,
-) -> dict:
-    """Modify labels on a Gmail message."""
-    service = await _get_service()
-    if not service:
-        return {"error": "Gmail not configured"}
-
-    def _modify():
-        body = {}
-        if add_labels:
-            body["addLabelIds"] = add_labels
-        if remove_labels:
-            body["removeLabelIds"] = remove_labels
-        service.users().messages().modify(
-            userId="me", id=message_id, body=body,
-        ).execute()
-        return {"success": True, "message_id": message_id, "added": add_labels, "removed": remove_labels}
-
-    try:
-        return await asyncio.to_thread(_modify)
-    except Exception as e:
-        return {"error": f"Gmail label failed: {e}"}
-
-
-async def get_gmail_headers(message_id: str) -> dict:
-    """Get unsubscribe-related headers from a Gmail message."""
-    service = await _get_service()
-    if not service:
-        return {"error": "Gmail not configured"}
-
-    def _headers():
-        msg = service.users().messages().get(
-            userId="me", id=message_id, format="metadata",
-            metadataHeaders=["List-Unsubscribe", "List-Unsubscribe-Post", "From", "Subject"],
-        ).execute()
-        headers = _parse_headers(msg.get("payload", {}).get("headers", []))
-        return {
-            "message_id": message_id,
-            "from": headers.get("from", ""),
-            "subject": headers.get("subject", ""),
-            "list_unsubscribe": headers.get("list-unsubscribe", ""),
-            "list_unsubscribe_post": headers.get("list-unsubscribe-post", ""),
-        }
-
-    try:
-        return await asyncio.to_thread(_headers)
-    except Exception as e:
-        return {"error": f"Gmail headers failed: {e}"}
 
 
 # =====================================================================
 # History API (for heartbeat polling)
 # =====================================================================
 
-async def get_current_history_id() -> Optional[str]:
-    """Get the current historyId from Gmail profile."""
-    service = await _get_service()
+async def get_current_history_id(account: Optional[str] = None) -> Optional[str]:
+    """Get one account's current historyId from its Gmail profile."""
+    service = await _get_service(account)
     if not service:
         return None
 
@@ -901,19 +990,20 @@ async def get_current_history_id() -> Optional[str]:
         profile = await asyncio.to_thread(_get_profile)
         return str(profile.get("historyId", ""))
     except Exception as e:
-        print(f"[Gmail] Failed to get history ID: {e}")
+        print(f"[Gmail] Failed to get history ID: {http_error_text(e)}")
         return None
 
 
-async def get_history(start_history_id: str) -> list[dict]:
-    """New messages added to INBOX since ``start_history_id``.
+async def get_history(start_history_id: str, account: Optional[str] = None) -> list[dict]:
+    """New messages added to INBOX — or sent by the owner — since
+    ``start_history_id`` (``history_message_wanted``).
 
     Raises GmailHistoryExpired when Gmail no longer has that history
     (``history_expired``: a 404, or a 400 naming the history id) — the
     caller re-seeds — and GmailError for anything else (a 429, a 5xx, a
     403), so a failing poll is never read as an empty inbox or an expired
     mark."""
-    service = await _require_service()
+    service = await _require_service(account)
 
     def _fetch_history():
         results = []
@@ -924,7 +1014,6 @@ async def get_history(start_history_id: str) -> list[dict]:
                 "userId": "me",
                 "startHistoryId": start_history_id,
                 "historyTypes": ["messageAdded"],
-                "labelId": "INBOX",
             }
             if page_token:
                 params["pageToken"] = page_token
@@ -939,7 +1028,7 @@ async def get_history(start_history_id: str) -> list[dict]:
             for record in resp.get("history", []):
                 for added in record.get("messagesAdded", []):
                     msg = added.get("message", {})
-                    if "INBOX" in msg.get("labelIds", []):
+                    if history_message_wanted(msg):
                         results.append({
                             "message_id": msg["id"],
                             "thread_id": msg.get("threadId"),
@@ -955,21 +1044,22 @@ async def get_history(start_history_id: str) -> list[dict]:
     return await asyncio.to_thread(_fetch_history)
 
 
-async def get_message_metadata(message_id: str) -> Optional[dict]:
+async def get_message_metadata(message_id: str, account: Optional[str] = None) -> Optional[dict]:
     """Get sender, subject, snippet, labels for a single message."""
-    service = await _get_service()
+    service = await _get_service(account)
     if not service:
         return None
 
     def _get():
         msg = service.users().messages().get(
             userId="me", id=message_id, format="metadata",
-            metadataHeaders=["From", "Subject", "Date", "List-Unsubscribe"],
+            metadataHeaders=["From", "To", "Subject", "Date", "List-Unsubscribe"],
         ).execute()
         headers = _parse_headers(msg.get("payload", {}).get("headers", []))
         return {
             "message_id": msg["id"],
             "sender": headers.get("from", ""),
+            "to": headers.get("to", ""),
             "subject": headers.get("subject", "(no subject)"),
             "date": headers.get("date", ""),
             "internal_date": _internal_date(msg),
@@ -981,7 +1071,7 @@ async def get_message_metadata(message_id: str) -> Optional[dict]:
     try:
         return await asyncio.to_thread(_get)
     except Exception as e:
-        print(f"[Gmail] Metadata fetch failed for {message_id}: {e}")
+        print(f"[Gmail] Metadata fetch failed for {message_id}: {http_error_text(e)}")
         return None
 
 
@@ -989,46 +1079,37 @@ async def get_message_metadata(message_id: str) -> Optional[dict]:
 # Audit trail
 # =====================================================================
 
-async def _log_gmail_action(message_id: str, action: str, sender: str = "", subject: str = "") -> None:
-    """Log a Gmail action to the email_actions audit trail."""
-    try:
-        from services.email_management_service import _extract_domain
-
-        async with async_session() as session:
-            from services.database import EmailActionModel
-            row = EmailActionModel(
-                email_rowid=None,
-                sender=sender,
-                sender_domain=_extract_domain(sender),
-                subject=subject[:500] if subject else f"gmail:{message_id}",
-                action=action,
-                action_source="llm",
-                status="completed",
-            )
-            session.add(row)
-            await session.commit()
-    except Exception as e:
-        print(f"[Gmail] Audit log failed: {e}")
-
-
 # =====================================================================
 # History ID persistence
 # =====================================================================
 
-async def get_last_history_id() -> Optional[str]:
-    """Get the stored last_history_id."""
-    row = await _load_credentials_row()
+async def get_last_history_id(account: Optional[str] = None) -> Optional[str]:
+    """One account's stored history cursor (the primary by default)."""
+    row = await _load_credentials_row(account)
     return row.last_history_id if row else None
 
 
-async def update_last_history_id(history_id: str) -> None:
-    """Update the stored last_history_id."""
+async def update_last_history_id(history_id: str, account: Optional[str] = None) -> None:
+    """Store one account's history cursor (the primary by default)."""
+    target = await _resolve_row(account)
+    if target is None:
+        return
     async with async_session() as session:
-        result = await session.execute(
-            select(GmailCredentialsModel).where(GmailCredentialsModel.id == "default")
-        )
-        row = result.scalar_one_or_none()
+        row = (await session.execute(
+            select(GmailCredentialsModel).where(GmailCredentialsModel.id == target.id)
+        )).scalar_one_or_none()
         if row:
             row.last_history_id = history_id
-            row.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)  # naive UTC, the column convention
+            row.updated_at = _naive_utc_now()
+            await session.commit()
+
+
+async def record_sync(account: str) -> None:
+    """Stamp one account's last clean poll (``last_sync_at``, naive UTC)."""
+    async with async_session() as session:
+        row = (await session.execute(
+            select(GmailCredentialsModel).where(GmailCredentialsModel.id == account)
+        )).scalar_one_or_none()
+        if row:
+            row.last_sync_at = _naive_utc_now()
             await session.commit()

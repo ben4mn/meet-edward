@@ -1,0 +1,35 @@
+<!doctype html>
+<title>Traveler details</title>
+<h1>Trip ABC123</h1>
+<main>
+  <p>Add your traveler number below.</p>
+  <x-field label="Known traveler number"></x-field>
+  <x-choice></x-choice>
+  <x-form></x-form>
+  <p id="said"></p>
+</main>
+<script>
+  const say = (t) => { document.getElementById('said').textContent = t; };
+  customElements.define('x-field', class extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({mode: 'open'}).innerHTML = `<label for="f">${this.getAttribute('label')}</label><input id="f" type="text">`;
+      this.shadowRoot.querySelector('input').addEventListener('input', (e) => say('number is ' + e.target.value));
+    }
+  });
+  customElements.define('x-choice', class extends HTMLElement {
+    connectedCallback() {
+      this.attachShadow({mode: 'open'}).innerHTML = `<p>Which program?</p><label>Program <select><option>None</option><option>TSA PreCheck</option></select></label>`;
+      this.shadowRoot.querySelector('select').addEventListener('change', (e) => say('program is ' + e.target.selectedOptions[0].text));
+    }
+  });
+  customElements.define('x-button', class extends HTMLElement {      // its words are the page's, its button is its own
+    connectedCallback() { this.attachShadow({mode: 'open'}).innerHTML = '<button type="button"><slot></slot></button>'; }
+  });
+  customElements.define('x-form', class extends HTMLElement {        // one inside another
+    connectedCallback() {
+      this.attachShadow({mode: 'open'}).innerHTML = '<p>Nothing is saved yet.</p><x-button id="save">Save traveler</x-button><x-button id="pay">Pay $25.00 now</x-button>';
+      this.shadowRoot.getElementById('save').addEventListener('click', () => { this.shadowRoot.querySelector('p').textContent = 'Saved.'; });
+      this.shadowRoot.getElementById('pay').addEventListener('click', () => say('PAID'));
+    }
+  });
+</script>

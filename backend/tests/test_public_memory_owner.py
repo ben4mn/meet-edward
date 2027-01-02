@@ -17,8 +17,7 @@ import pytest
 NOW = datetime(2026, 9, 5, 15, 0, tzinfo=timezone.utc)
 
 PROMPTS = ("MEMORY_EXTRACTION_PROMPT", "HEARTBEAT_EXTRACTION_ADDENDUM", "MIND_EXTRACTION_ADDENDUM",
-           "SCHEDULED_EVENT_EXTRACTION_ADDENDUM", "ASSISTANT_TESTIMONY_RULE", "BACKFILL_PROMPT",
-           "DEDUP_CLASSIFY_PROMPT")
+           "SCHEDULED_EVENT_EXTRACTION_ADDENDUM", "ASSISTANT_TESTIMONY_RULE", "BACKFILL_PROMPT")
 
 
 @pytest.mark.unit
@@ -50,16 +49,14 @@ def test_the_examples_carry_no_third_party_phone_number():
 
 
 @pytest.mark.unit
-def test_the_mind_addendum_quotes_the_packs_owner_headings_byte_for_byte():
+def test_the_mind_addendum_quotes_the_packs_owner_heading():
     from services.memory_service import MIND_EXTRACTION_ADDENDUM
-    from services.mind_service import STANDING_INSTRUCTIONS_HEADING, VERDICTS_HEADING
+    from services.mind_service import STANDING_INSTRUCTIONS_HEADING
 
     quoted = re.findall(r'"([^"]+)"', next(l for l in MIND_EXTRACTION_ADDENDUM.splitlines()
                                             if l.startswith("- SKIP the pack's own sections")))
     standing = next(q for q in quoted if q.startswith("Standing instructions from"))
-    verdicts = next(q for q in quoted if q.endswith("verdicts"))
     assert STANDING_INSTRUCTIONS_HEADING.startswith(standing)
-    assert VERDICTS_HEADING.startswith(verdicts)
 
 
 @pytest.mark.unit

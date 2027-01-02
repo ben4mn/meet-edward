@@ -1,6 +1,6 @@
 """A custom MCP server gets an allowlisted environment, then its own env_vars.
 
-Why (Evolution v2 Phase 0, evolution-v2-design.md §3.2.3, 2026-09-27):
+Why:
 ``_build_server_launch_spec`` built ``env = {**os.environ, **env_vars}``,
 so every ``npx``/``uvx`` server Edward installed — code chosen by a
 package name, restarted on every boot — ran with the backend's whole

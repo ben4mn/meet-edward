@@ -1,4 +1,4 @@
-// Stick-to-bottom for the chat transcript (2026-09-26), as pure decisions.
+// Stick-to-bottom for the chat transcript, as pure decisions.
 //
 // While Edward streams, the transcript follows the newest line. The owner
 // scrolling up — even a nudge — lets go, and nothing yanks them back: new
@@ -7,16 +7,15 @@
 // (scroll events, a ResizeObserver on the content) and writes scrollTop
 // directly when `pin` says so — no smooth scrolling per token.
 //
-// Only the owner lets go (2026-09-26 review). A scroll event carries `user`:
-// whether their hands made it (wheel, touch, a scrolling key, the scrollbar —
-// ChatWindow tracks the intent). Layout clamps are not the owner: the composer
-// re-measuring its height collapses the box for an instant, the transcript
-// grows taller, the browser clamps scrollTop down a line — read as "moved
-// up", that dropped the live turn behind the pill the moment a queued
-// follow-up wrapped to a second line. And opening something in the
-// transcript (a receipt, a pack card) is the owner reading: `toggle` lets go
-// without a pin, so it opens under their finger instead of the pin throwing
-// the header they tapped off the top.
+// Only the owner lets go. A scroll event carries `user`: whether their hands
+// made it (wheel, touch, a scrolling key, the scrollbar — ChatWindow tracks the
+// intent). Layout clamps are not the owner: the composer re-measuring its height
+// collapses the box for an instant, the transcript grows taller, the browser
+// clamps scrollTop down a line — read as "moved up", that dropped the live turn
+// behind the pill the moment a queued follow-up wrapped to a second line. And
+// opening something in the transcript (a receipt, a pack card) is the owner
+// reading: `toggle` lets go without a pin, so it opens under their finger
+// instead of the pin throwing the header they tapped off the top.
 
 /** Within this many px of the bottom counts as "at the bottom". */
 export const STICK_PX = 32;

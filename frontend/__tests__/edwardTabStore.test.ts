@@ -1,4 +1,4 @@
-// R/G red for the Edward tab's shared status store.
+// For the Edward tab's shared status store.
 //
 // The landing's rooms list and the desktop rail both show a live line and
 // a health dot per room. They read one store so the numbers agree and the

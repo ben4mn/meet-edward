@@ -1,5 +1,5 @@
-"""What Ellis said changes only in his own turn — through the memory tools
-too (integration review of the memory audit, 2026-09-27; pre-existing).
+"""What Ellis said changes only in their own turn — through the memory tools
+too.
 
 ``remember_update`` and ``remember_forget`` took any memory id. Both are
 in ``MIND_TOOLS`` and ``FREE_TIME_TOOLS`` (``REFLECT_LITE_TOOLS`` derives
@@ -69,7 +69,7 @@ class _Turn:
     def __enter__(self):
         from services import turn_ledger
 
-        rec = turn_ledger.TurnRecord.start(conversation_id="c-1", source=self.source, model=None, provider=None)
+        rec = turn_ledger.TurnRecord.start(conversation_id="c-1", source=self.source, model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 
@@ -83,12 +83,6 @@ async def _update(memory_id, **args):
     from services.graph.tools import remember_update
 
     return await remember_update.ainvoke({"memory_id": memory_id, **args})
-
-
-async def _forget(memory_id):
-    from services.graph.tools import remember_forget
-
-    return await remember_forget.ainvoke({"memory_id": memory_id})
 
 
 def _past():
@@ -111,42 +105,31 @@ async def test_a_turn_that_is_not_owners_cannot_rewrite_or_retire_his_row(clean_
     assert (row.content, row.valid_until) == (PIN, None), "left exactly as it was"
 
 
-@pytest.mark.parametrize("source", NOT_OWNERS_TURNS)
-@pytest.mark.parametrize("seed", ["pin", "heard"])
-async def test_a_turn_that_is_not_owners_cannot_delete_his_row(clean_db, source, seed):
-    mid = await (_seed_pin() if seed == "pin" else _seed())
-    with _Turn(source):
-        out = await _forget(mid)
-    assert out.startswith("Tool error:"), out
-    assert await _row(mid) is not None, "not deleted"
-
-
 async def test_a_pin_is_refused_whatever_its_labels(clean_db):
     """``owner_confirmed`` is enough on its own: a pin relabelled ``read`` by a
     later pass is still the rule Ellis confirmed."""
     mid = await _seed_pin(origin="read")
     with _Turn("mind"):
         assert (await _update(mid, valid_until=_past())).startswith("Tool error:")
-        assert (await _forget(mid)).startswith("Tool error:")
     assert (await _row(mid)).valid_until is None
 
 
 @pytest.mark.parametrize("source", ["chat", "voice", "widget", "alexa", None])
-async def test_owners_own_turn_still_changes_and_forgets_his_rows(clean_db, source):
+async def test_owners_own_turn_still_changes_and_retires_his_rows(clean_db, source):
     """``None``: no turn on record — the chat stream's later steps and
     direct calls, which the chat profile takes as Ellis's."""
     pin, heard = await _seed_pin(), await _seed(content="Ellis prefers short replies in the morning",
                                                 memory_type="preference")
     if source is None:
         out = await _update(pin, new_content="Skip the pleasantries")
-        gone = await _forget(heard)
+        retired = await _update(heard, valid_until=_past())
     else:
         with _Turn(source):
             out = await _update(pin, new_content="Skip the pleasantries")
-            gone = await _forget(heard)
-    assert (out, gone) == ("ok", "ok")
+            retired = await _update(heard, valid_until=_past())
+    assert out == "ok" and retired.startswith("ok")
     assert (await _row(pin)).content == "Skip the pleasantries"
-    assert await _row(heard) is None
+    assert (await _row(heard)).valid_until is not None
 
 
 @pytest.mark.parametrize("origin,about,memory_type", [
@@ -163,10 +146,6 @@ async def test_a_wake_still_tidies_what_is_not_owners(clean_db, origin, about, m
     to change."""
     mid = await _seed(content="Watch whether Parker confirms Friday", memory_type=memory_type, origin=origin,
                       about=about, temporal_nature="evolving")
-    other = await _seed(content="Parker is at the gym", memory_type=memory_type, origin=origin, about=about,
-                        temporal_nature="temporary")
     with _Turn("mind"):
         assert (await _update(mid, valid_until=_past())).startswith("ok")
-        assert await _forget(other) == "ok"
     assert (await _row(mid)).valid_until is not None
-    assert await _row(other) is None

@@ -195,14 +195,18 @@ describe("the stage's motion", () => {
     assert.match(ruleFor(base, ".st-thought-stream") ?? "", /justify-content:\s*flex-end/);
     // "since 5:42 pm" sits beside the title, not pushed to the lane's far edge over a (dimmed) piece.
     assert.doesNotMatch(ruleFor(base, ".st-thought-head") ?? "", /space-between/);
+    // A thought leaving at the top fades; it is never cut through a line, and no line is squeezed.
+    assert.match(ruleFor(base, ".st-thought-stream") ?? "", /mask-image:\s*linear-gradient/);
+    assert.match(ruleFor(base, ".st-thought-stream > *") ?? "", /flex-shrink:\s*0/);
   });
 
   it("a clock inside an overline keeps its lower-case pm", () => {
     assert.match(ruleFor(base, ".st-overline .st-overline-clock") ?? "", /text-transform:\s*none/);
   });
 
-  it("the compose bar is a layer of its own (a scrim), and nothing in it loops either", () => {
-    assert.match(ruleFor(base, ".st-compose") ?? "", /background:\s*var\(--st-surface\)/);
+  it("talking to him is a layer of its own (a scrim when in use), and nothing in it loops either", () => {
+    assert.match(ruleFor(base, ".st-call") ?? "", /background:\s*var\(--st-surface\)/);
+    assert.match(ruleFor(base, ".st-type-box:focus") ?? "", /background:\s*var\(--st-surface\)/);
     assert.match(ruleFor(base, ".st-root .mc-dot-pulse::after") ?? "", /animation:\s*none/);
   });
 

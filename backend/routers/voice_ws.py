@@ -54,6 +54,12 @@ quiet, spoken first by the next turn when it is busy, and pushed (linking
 the thread) when the session has ended. A new question asked meanwhile
 waits for it — two turns must never write one checkpoint at once. The
 decisions are pure, in ``services/voice/handoff.py``.
+
+Just listening (2026-12-26): while Edward has a log open in this chat
+(``services/listening_log.py``) what is said goes to its file: a
+``transcript`` frame, no turn, no cut to a turn that runs. A line with his
+name in it is an ordinary turn. Words whose turn is cut stay in the thread
+(``keep_if_cut``).
 """
 
 from __future__ import annotations
@@ -64,18 +70,21 @@ import json
 import logging
 import random
 import uuid
+import weakref
 from contextlib import nullcontext
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
-from services import auth_service, display_signals, llm_spend
+from services import auth_service, display_signals, listening_log, llm_spend, session_briefing_service
 from services.conversation_service import (
     conversation_exists,
     create_conversation,
+    owner_said,
     increment_message_count,
 )
 from services.graph import get_graph, stream_with_memory_events
+from services.graph.streaming import keep_words
 from services.settings_service import get_settings
 from services.skills_service import is_skill_enabled
 from services.voice.bridges import DEFAULT_BRIDGE_THRESHOLD_S, bridge_due, pick_bridge
@@ -95,7 +104,8 @@ from services.voice.handoff import (
     result_speech,
     should_hand_off,
 )
-from services.voice.prompt import VOICE_MODEL, voice_system_prompt
+from services.llm_utils import voice_model
+from services.voice.prompt import voice_system_prompt
 from services.voice.scribe_protocol import (
     SCRIBE_SAMPLE_RATE,
     ScribeEvent,
@@ -211,10 +221,27 @@ def _record_handoff(conversation_id: Optional[str], outcome: str, detail: dict, 
         pass
 
 
+# The sessions alive in this process. Weak: a closed session goes.
+LIVE_SESSIONS: "weakref.WeakSet[VoiceSession]" = weakref.WeakSet()
+
+
+async def say_in_session(conversation_id: str, text: str) -> bool:
+    """A note Edward left in this chat while the owner is still talking to him
+    there (2026-12-21: a call asked for by voice ended): said aloud now,
+    or held for the next quiet moment. False when no open session is on
+    that chat — the caller pushes instead."""
+    for s in list(LIVE_SESSIONS):
+        if getattr(s, "conversation_id", None) == conversation_id and s.session_open():
+            await s.deliver_note(text)
+            return True
+    return False
+
+
 class VoiceSession:
     """One browser socket: mic in, Scribe events, turns, PCM out."""
 
     def __init__(self, ws: WebSocket):
+        LIVE_SESSIONS.add(self)
         self.ws = ws
         self.conversation_id: Optional[str] = None
         self.mode = "auto"
@@ -232,6 +259,8 @@ class VoiceSession:
         self._tts = None
         self._last_bridge: Optional[str] = None
         self._conversation_ready = False
+        self._partial = ""  # heard, not committed yet
+        self._waiting_words = ""  # committed, their turn has not begun to run
         # Voice keeps working: at most one handed-off turn at a time (a new
         # turn waits for it), and results waiting for a quiet moment.
         self._detached_task: Optional[asyncio.Task] = None
@@ -242,6 +271,7 @@ class VoiceSession:
         from services.event_ledger import new_voice_stats
         self.stats = new_voice_stats()
         self.stats["handoffs"] = 0
+        self.stats["logged"] = 0
         self._started_mono = _time.monotonic()
         self._summary_done = False
 
@@ -300,6 +330,13 @@ class VoiceSession:
         runs in copies the scope, so a handed-off continuation keeps it."""
         return llm_spend.own_work_scope() if self.surface == "hub" else nullcontext()
 
+    def _warm_briefing(self) -> None:
+        """What he did lately, made while the owner opens the microphone and talks:
+        the turn takes what is ready and never waits (2026-12-21). Not for the
+        hub, where whoever is speaking is not the owner."""
+        if self.turn_source in session_briefing_service.READERS:
+            session_briefing_service.warm(self.conversation_id)
+
     # ---- session lifecycle ---------------------------------------------------
 
     async def start(self, requested_id: Optional[str], mode: str, sensitivity: Optional[str] = None,
@@ -319,6 +356,7 @@ class VoiceSession:
         else:
             self.conversation_id = requested_id or str(uuid.uuid4())
             self._conversation_ready = False
+        self._warm_briefing()
 
         self.active = True
         self.state = "listening"
@@ -342,6 +380,7 @@ class VoiceSession:
         self.active = False
         await self.stop_turn(silent=True)
         await self._close_stt()
+        self._log_partial()
         display_signals.mark_voice_idle()
         # A result that was waiting for a quiet moment will not get one now.
         held, self._held_results = self._held_results, []
@@ -410,6 +449,16 @@ class VoiceSession:
             return
         _conversation_id, answer, failed = self._held_results.pop(0)
         self._say(result_speech(answer, failed=failed))
+
+    async def deliver_note(self, text: str) -> None:
+        """A note left in this chat from elsewhere (a call's report): said
+        now when the session is quiet, else held for the next quiet
+        moment, like a handed-off turn's result."""
+        how = delivery_for(self.session_open(), self._voice_state())
+        if how == "speak":
+            self._say(result_speech(text))
+        else:
+            self._held_results.append((self.conversation_id, text, False))
 
     async def _speak_line(self, text: str, gen: int) -> None:
         """Say ``text`` like a one-sentence turn. Barge-in cancels it; the
@@ -524,6 +573,8 @@ class VoiceSession:
                 async for ev in stt.events():
                     if not self.active:
                         return
+                    if ev.kind in ("partial", "committed") and ev.text:
+                        reconnects = 0  # it hears; the limit is for a line that does not come back
                     if ev.kind == "error" and not is_recoverable_error(ev.code) and ev.code != "connection_closed":
                         await self.send_json({"type": "error", "message": ev.text or ev.code, "code": ev.code})
                         fatal = True
@@ -536,6 +587,7 @@ class VoiceSession:
 
             if fatal or not self.active or self.closed:
                 return
+            self._log_partial()
             reconnects += 1
             if reconnects > MAX_STT_RECONNECTS:
                 await self.send_json({"type": "error", "message": "Transcription connection lost", "code": "stt_unavailable"})
@@ -551,20 +603,51 @@ class VoiceSession:
                 await self.send_json({"type": "error", "message": f"Transcription reconnect failed: {e}", "code": "stt_unavailable"})
                 return
 
+    def _listening(self) -> bool:
+        """He is only taking down what is said here."""
+        try:
+            return listening_log.active(self.conversation_id) is not None
+        except Exception as e:  # noqa: BLE001 — then it is a conversation
+            logger.warning("voice log state unreadable: %s", e)
+            return False
+
+    def _log(self, text: str) -> bool:
+        """Take ``text`` down, when a log is open and it is not said to him."""
+        try:
+            if listening_log.addressed(text) or not listening_log.add(self.conversation_id, text):
+                return False
+        except Exception as e:  # noqa: BLE001 — a full disk: the words go to a turn instead
+            logger.warning("voice log line not written: %s", e)
+            return False
+        self.stats["logged"] += 1
+        return True
+
+    def _log_partial(self) -> None:
+        """The line dropped mid-sentence: what was heard of it is kept."""
+        text, self._partial = self._partial, ""
+        if text.strip():
+            self._log(text)
+
     async def _on_scribe_event(self, ev: ScribeEvent) -> None:
         if ev.kind == "partial":
+            self._partial = ev.text
             new_state, action = decide(
                 self.state, "partial", ev.text,
                 barge_in_min_words=barge_in_min_words(self.sensitivity),
             )
-            if action == "barge_in":
+            if action == "barge_in" and not self._listening():
                 self.stats["barge_ins"] += 1
                 await self.stop_turn(reason="barge_in")
             if ev.text:
+                self._warm_briefing()
                 await self.send_json({"type": "partial_transcript", "text": ev.text})
         elif ev.kind == "committed":
             new_state, action = decide(self.state, "committed", ev.text)
+            self._partial = ""
             if action == "ignore":
+                return
+            if self._log(ev.text):
+                await self.send_json({"type": "transcript", "text": ev.text})
                 return
             if self.detached_running() and is_stop_phrase(ev.text):
                 # "Never mind" while a handed-off turn runs is a command,
@@ -582,6 +665,7 @@ class VoiceSession:
             await self.send_json({"type": "transcript", "text": ev.text})
             await self._set_state("thinking")
             self._turn_gen += 1
+            self._waiting_words = ev.text
             with self._spend_scope():
                 self._turn_task = asyncio.create_task(self._run_turn(ev.text, self._turn_gen))
         # session_started / other: nothing to relay
@@ -616,6 +700,9 @@ class VoiceSession:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        if self._waiting_words:  # cancelled before its first step
+            words, self._waiting_words = self._waiting_words, ""
+            keep_words(await get_graph(), self.conversation_id, words)
         if not silent:
             await self._set_state("listening", reason=reason)
         else:
@@ -623,6 +710,7 @@ class VoiceSession:
 
     async def _run_turn(self, transcript: str, gen: int) -> None:
         me = asyncio.current_task()
+        self._waiting_words = ""
         register = unregister = None
         try:
             from services.heartbeat.heartbeat_service import register_active_chat, unregister_active_chat
@@ -638,6 +726,8 @@ class VoiceSession:
         conversation_id = self.conversation_id
         loop = asyncio.get_running_loop()
         started = loop.time()
+        graph = None
+        asked = False  # the turn has the words; from there it keeps them itself
         # Voice keeps working: once handed off, this turn no longer owns the
         # session's voice. It finishes on its own and reports back.
         handed = {"off": False}
@@ -656,6 +746,8 @@ class VoiceSession:
                 self._conversation_ready = True
             else:
                 await increment_message_count(conversation_id)
+            if self.turn_source == "voice":  # the hub hears whoever is home
+                await owner_said(conversation_id, transcript)
             voice = get_voice_service()
             # Open the TTS socket while settings/graph load and the LLM
             # starts, so the ElevenLabs handshake (~250 ms) overlaps
@@ -772,18 +864,20 @@ class VoiceSession:
                 handoff_task = asyncio.create_task(handoff_watch())
 
                 feed = SentenceFeed()
+                asked = True
                 try:
-                    async for event in stream_with_memory_events(
+                    events = stream_with_memory_events(
                         turn_source=self.turn_source,
                         message=transcript,
                         conversation_id=conversation_id,
                         system_prompt=voice_system_prompt(settings.system_prompt),
-                        model=VOICE_MODEL,
+                        model=voice_model(),
                         temperature=settings.temperature,
                         graph=graph,
-                        provider=settings.provider,
                         fast_context=True,
-                    ):
+                        keep_if_cut=True,
+                    )
+                    async for event in events:
                         if not handed["off"] and (gen != self._turn_gen or self.closed):
                             return
                         etype = event.get("type")
@@ -828,6 +922,9 @@ class VoiceSession:
                                 await speak(rest, True)
                             break
                 finally:
+                    # Closed here, not by the collector: a cut turn writes what
+                    # was said before the next one reads the thread.
+                    await events.aclose()
                     bridge_task.cancel()
                     if not handed["off"]:
                         handoff_task.cancel()
@@ -857,6 +954,8 @@ class VoiceSession:
 
         except asyncio.CancelledError:
             logger.info("Voice turn cancelled (conversation=%s)", conversation_id)
+            if not asked:
+                keep_words(graph or await get_graph(), conversation_id, transcript)
             if handed["off"]:
                 _record_handoff(conversation_id, "cancelled", handoff_detail(), source=self.turn_source)
             raise
@@ -905,6 +1004,10 @@ async def voice_websocket(websocket: WebSocket):
         await websocket.close(code=4003, reason="Voice skill is not enabled")
         return
 
+    # The middleware never sees a socket: name the device its turns come from here.
+    from services import device_service
+
+    device_service.current_device.set(device_service.device_from(websocket.headers))
     session = VoiceSession(websocket)
 
     try:

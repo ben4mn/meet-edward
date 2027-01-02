@@ -1,11 +1,13 @@
-// Loading a conversation into the chat (2026-09-25): the server's messages
-// → Message[], the work rail rebuilt from each turn's stored `trace`, a
-// small LRU of recently opened threads so a sidebar tap renders at once,
-// and the merge that keeps a still-streaming turn on the end of a thread
-// that is re-opened mid-answer. Pure, so it runs under node --test.
+// Loading a conversation into the chat: the server's messages → Message[], the
+// work rail rebuilt from each turn's stored `trace`, a small LRU of recently
+// opened threads so a sidebar tap renders at once, and the merge that keeps a
+// still-streaming turn on the end of a thread that is re-opened mid-answer.
+// Pure, so it runs under node --test.
 
-import type { Message, ProgressStep, ToolActivity, TraceItem } from "./ChatContext";
+import type { CodeBlock, Message, ProgressStep, ToolActivity, TraceItem } from "./ChatContext";
 import type { Conversation, ConversationMessage, ConversationWithMessages } from "./api";
+import { normaliseQuestion } from "./questions";
+import { EXECUTION_TOOLS } from "./turnModel";
 
 /** One tool of a stored turn (GET /api/conversations/{id}, assistant messages). */
 export interface HistoryTraceTool {
@@ -14,6 +16,16 @@ export interface HistoryTraceTool {
   status: "ok" | "error";
   duration_ms?: number | null;
   result_preview?: string | null;
+  // Since 2026-11-10 (backend/services/graph/turn_trace.py), each only where
+  // it says more than the preview; older rows have none.
+  /** The result with its lines, ≤ 3,000 chars. */
+  result_detail?: string | null;
+  /** What a bash/code call ran, the language, and the head and tail of what it printed. */
+  code?: string | null;
+  language?: string | null;
+  output?: string | null;
+  exit_code?: number | null;
+  run_ms?: number | null;
 }
 
 /**
@@ -26,6 +38,8 @@ export interface HistoryTrace {
   memory_hits?: number | null;
   /** Tools past the backend's cap (MAX_TOOLS 40), present only when some were cut. Not shown yet. */
   tools_omitted?: number | null;
+  /** How long the whole turn took (since 2026-11-10): "Thought for 14s" after a reload. */
+  duration_ms?: number | null;
 }
 
 export type HistoryMessage = ConversationMessage & { trace?: HistoryTrace | null };
@@ -61,21 +75,42 @@ export function hydrateHistoryTrace(
   }
 
   const tools = trace.tools ?? [];
-  if (tools.length) {
-    out.toolActivities = tools.map((t, j): ToolActivity => {
-      const a: ToolActivity = {
-        id: `${messageId}-tool-${j}`,
-        tool_name: t.name,
-        status: t.status === "error" ? "error" : "completed",
-        timestamp: 0,
+  const activities: ToolActivity[] = [];
+  const blocks: CodeBlock[] = [];
+  tools.forEach((t, j) => {
+    // A shell call that kept its code or output is the code block it was
+    // live (live, a bash call is a block, never a tool row).
+    if (EXECUTION_TOOLS.has(t.name) && (t.code || t.output)) {
+      const b: CodeBlock = {
+        id: `${messageId}-code-${j}`,
+        code: t.code ?? "",
+        language: t.language || "bash",
+        isExecuting: false,
+        success: t.status !== "error" && (typeof t.exit_code === "number" ? t.exit_code === 0 : true),
       };
-      if (t.args_summary) a.args_summary = t.args_summary;
-      if (t.result_preview) a.result = t.result_preview;
-      if (typeof t.duration_ms === "number") a.duration_ms = t.duration_ms;
-      return a;
-    });
-    for (const a of out.toolActivities) items.push({ kind: "tool", id: a.id });
-  }
+      if (t.output) b.output = t.output;
+      const ms = typeof t.run_ms === "number" ? t.run_ms : t.duration_ms;
+      if (typeof ms === "number") b.duration_ms = ms;
+      blocks.push(b);
+      items.push({ kind: "code", id: b.id });
+      return;
+    }
+    const a: ToolActivity = {
+      id: `${messageId}-tool-${j}`,
+      tool_name: t.name,
+      status: t.status === "error" ? "error" : "completed",
+      timestamp: 0,
+    };
+    if (t.args_summary) a.args_summary = t.args_summary;
+    const result = t.result_detail || t.result_preview;
+    if (result) a.result = result;
+    if (typeof t.duration_ms === "number") a.duration_ms = t.duration_ms;
+    activities.push(a);
+    items.push({ kind: "tool", id: a.id });
+  });
+  if (activities.length) out.toolActivities = activities;
+  if (blocks.length) out.codeBlocks = blocks;
+  if (typeof trace.duration_ms === "number" && trace.duration_ms > 0) out.turnDurationMs = trace.duration_ms;
 
   if (!items.length) return {};
   if (content.trim()) items.push({ kind: "text", text: content });
@@ -87,7 +122,10 @@ export function hydrateHistoryTrace(
 export function mapHistoryMessages(conversationId: string, data: ConversationWithMessages): Message[] {
   const mapped = (data.messages as HistoryMessage[]).map((msg, index) => {
     const id = `${conversationId}-${index}`;
-    const message: Message = { id, role: msg.role as Message["role"], content: msg.content };
+    const content = msg.said ?? msg.content;
+    const message: Message = { id, role: msg.role as Message["role"], content };
+    if (msg.message_id) message.serverId = msg.message_id;
+    if (msg.reactions?.length) message.reactions = msg.reactions;
     if (msg.attachments && msg.attachments.length > 0) {
       message.attachments = msg.attachments.map((att, i) => ({
         id: `${id}-att-${i}`,
@@ -102,8 +140,10 @@ export function mapHistoryMessages(conversationId: string, data: ConversationWit
       message.triggerType = msg.trigger_type;
     }
     if (message.role === "assistant" && msg.trace) {
-      Object.assign(message, hydrateHistoryTrace(id, msg.trace, msg.content || ""));
+      Object.assign(message, hydrateHistoryTrace(id, msg.trace, content || ""));
     }
+    const asks = (msg.asks ?? []).flatMap((a) => normaliseQuestion(a) ?? []);
+    if (asks.length) message.asks = asks;
     return message;
   });
 

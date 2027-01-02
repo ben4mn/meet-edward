@@ -1,24 +1,10 @@
-"""Send-target resolution (2026-07-07 'Nate Brooks' incident).
-
-Edward replied to a heartbeat event with send_imessage(contact="Nate
-Brooks"). AppleScript's `participant "Nate Brooks"` doesn't resolve
-names — Messages created an undeliverable chat addressed to the literal
-text (it shows up in chat.db with chat_identifier "nate brooks") and the
-send reported success.
-
-Guards under test:
-- imessage_service.send_imessage refuses recipients that aren't a phone
-  number or email (never reaches osascript).
-- The graph send_imessage tool resolves bare names via macOS Contacts to a
-  real handle; ambiguous or unresolvable names return an instructive error
-  pointing the model at chat_id / exact handles.
-"""
+"""A send to a contact name resolves to a handle first; a name Messages can't resolve is never
+reported as sent."""
 
 import asyncio
 import threading
 
 import pytest
-from unittest.mock import AsyncMock
 
 from services import imessage_service as imsg
 from services.graph import tools as graph_tools
@@ -94,76 +80,4 @@ def _tool_env(monkeypatch):
 
     monkeypatch.setattr(imsg, "send_imessage", fake_send)
     monkeypatch.setattr(imsg, "is_available", lambda: True)
-
-    import services.heartbeat.triage_service as ts
-
-    monkeypatch.setattr(
-        ts, "register_listening_window_for_chat", AsyncMock(return_value=None)
-    )
     return sent
-
-
-async def test_tool_resolves_name_via_contacts(monkeypatch, _tool_env):
-    import services.contacts_service as contacts
-
-    monkeypatch.setattr(contacts, "lookup_contact", lambda q: {
-        "success": True,
-        "matches": [{"name": "Nate Brooks", "phones": ["+15551230000"], "emails": []}],
-    })
-
-    result = await graph_tools.send_imessage.ainvoke(
-        {"contact": "Nate Brooks", "message": "hey"}
-    )
-
-    assert _tool_env["recipient"] == "+15551230000"
-    assert "+15551230000" in result
-
-
-async def test_tool_errors_on_unresolvable_name(monkeypatch, _tool_env):
-    import services.contacts_service as contacts
-
-    monkeypatch.setattr(contacts, "lookup_contact", lambda q: {
-        "success": True, "matches": [],
-    })
-
-    result = await graph_tools.send_imessage.ainvoke(
-        {"contact": "Zorbo The Unknown", "message": "hey"}
-    )
-
-    assert "recipient" not in _tool_env, "must not send to an unresolved name"
-    assert "chat_id" in result
-
-
-async def test_tool_errors_on_ambiguous_name(monkeypatch, _tool_env):
-    import services.contacts_service as contacts
-
-    monkeypatch.setattr(contacts, "lookup_contact", lambda q: {
-        "success": True,
-        "matches": [
-            {"name": "Nate Brooks", "phones": ["+15551230000"], "emails": []},
-            {"name": "Nate Forrest", "phones": ["+15559990000"], "emails": []},
-        ],
-    })
-
-    result = await graph_tools.send_imessage.ainvoke(
-        {"contact": "Nate", "message": "hey"}
-    )
-
-    assert "recipient" not in _tool_env, "must not guess between multiple matches"
-    assert "multiple" in result.lower()
-
-
-async def test_tool_passes_real_handles_straight_through(monkeypatch, _tool_env):
-    import services.contacts_service as contacts
-
-    def no_lookup(q):
-        raise AssertionError("no Contacts lookup needed for a real handle")
-
-    monkeypatch.setattr(contacts, "lookup_contact", no_lookup)
-
-    result = await graph_tools.send_imessage.ainvoke(
-        {"contact": "+15555550174", "message": "hey"}
-    )
-
-    assert _tool_env["recipient"] == "+15555550174"
-    assert "sent" in result.lower()

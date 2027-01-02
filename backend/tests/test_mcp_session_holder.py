@@ -1,15 +1,6 @@
-"""
-T1 — MCPSessionHolder keeps a single MCP subprocess session open
-across many tool calls, instead of letting MultiServerMCPClient.get_tools()
-spawn a fresh `bun run index.ts` subprocess per call (~5s cold start each).
-
-Real impact in production: apple-mcp logged 8483 restarts in one day —
-that's 8483 cold starts that should have been ~1. Trip-planning chats
-that use 7 calendar tools spent 35s in MCP overhead alone.
-
-After T1 each tool call reuses the open session; throughput goes from
-~5s/call to ~50ms/call.
-"""
+"""T1 — MCPSessionHolder keeps a single MCP subprocess session open across many tool calls, instead of
+letting MultiServerMCPClient.get_tools() spawn a fresh `bun run index.ts` subprocess per call (~5s
+cold start each)."""
 
 from __future__ import annotations
 

@@ -1,8 +1,7 @@
 """Read state, tapbacks and inline replies from the owner's chat.db — read-only.
 
-Why (2026-10-11; docs/architecture/noticing.md): the relays that reviews
-of past behaviour condemned were texts the owner had already read (the
-median read was 2.6 minutes). The noticer's context says "read after 3
+Why (docs/architecture/noticing.md): a relay nobody wants
+is a text the owner has already read, often within minutes. The noticer's context says "read after 3
 min", the gate's settle hold lets that state land, and the outcome
 classifier counts the owner's tapback or inline reply on Edward's own
 message as acting on it.
@@ -20,16 +19,15 @@ import asyncio
 import logging
 import os
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
 CHAT_DB_ENV = "EDWARD_CHAT_DB"
 APPLE_EPOCH_OFFSET = 978307200
-TAPBACK_TYPES = range(2000, 2006)      # love, like, dislike, laugh, emphasize, question
 MAX_IDS = 500
 
 
@@ -98,6 +96,91 @@ def read_state(rowids: Iterable[Any], *, path: Optional[str] = None) -> Dict[int
                                   "from_me": bool(r["is_from_me"])} for r in rows}
     except Exception as exc:  # noqa: BLE001
         logger.warning("chat.db read state failed: %s", exc)
+        return {}
+    finally:
+        conn.close()
+
+
+NO_RECEIPT_AFTER = timedelta(minutes=2)
+FAILED = "failed"
+
+
+def arrival(row: Any, *, sent_at: Optional[datetime], is_group: bool = False,
+            now: Optional[datetime] = None) -> Optional[Tuple[str, str]]:
+    """``(state, words)`` for a line sent from the Mac, or None when chat.db
+    does not say: did it reach them? ``row`` holds ``send_error``, ``is_sent``,
+    ``is_delivered``, ``date_read`` and ``via_service``. Pure (a
+    text to a landline-style number never arrived, the thread showed it like
+    any other, and Edward told the owner they "never quoted")."""
+    if row["send_error"]:
+        return FAILED, f"NOT DELIVERED: Messages could not send it (error {row['send_error']})"
+    if row["is_sent"] is None:
+        return None
+    late = sent_at is None or (now or datetime.now(timezone.utc)) - (
+        sent_at if sent_at.tzinfo else sent_at.replace(tzinfo=timezone.utc)) >= NO_RECEIPT_AFTER
+    if not row["is_sent"]:
+        return ("unsent", "NOT SENT: it has not left this Mac") if late else None
+    if is_group:
+        return None     # a group's bubbles carry no receipt
+    if read_at := apple_to_datetime(row["date_read"]):
+        from services.timezone_utils import utc_to_local
+
+        local = utc_to_local(read_at)
+        return "read", f"read {local:%b} {local.day}, {local.strftime('%-I:%M %p').lower()}"
+    if str(row["via_service"] or "").upper() in ("SMS", "RCS"):
+        return "text", "sent as an ordinary text: no receipt exists"
+    if row["is_delivered"] is None:
+        return None
+    if row["is_delivered"]:
+        return "delivered", "delivered"
+    return ("no_receipt", "sent, but never shown as delivered: they may not have it") if late else None
+
+
+def arrival_notes(messages: Iterable[Dict[str, Any]]) -> Dict[Any, str]:
+    """``{rowid: " [words]"}`` for the lines of a thread worth a mark: every
+    one that failed, every one of Edward's that may not have arrived, and how
+    the newest line from this side of each chat stands. Words that came back
+    after it (an answer, or the owner's note to himself) are the receipt. Pure."""
+    out: Dict[Any, str] = {}
+    newest: Set[Any] = set()
+    answered: Set[Any] = set()
+    for m in sorted(messages, key=lambda m: m.get("rowid") or 0, reverse=True):
+        chat = m.get("chat_identifier")
+        if not m.get("is_from_me"):
+            answered.add(chat)
+            continue
+        last = chat not in newest
+        newest.add(chat)
+        state, words = m.get("arrival") or (None, "")
+        if state == FAILED or (state in ("unsent", "no_receipt") and m.get("by_edward")
+                                  and not (state == "no_receipt" and chat in answered)) or (
+                last and state in ("read", "delivered", "text")):
+            out[m.get("rowid")] = f" [{words}]"
+    return out
+
+
+def arrivals(rowids: Iterable[Any], *, path: Optional[str] = None) -> Dict[int, Tuple[str, str]]:
+    """``arrival`` for lines by their ROWID; the ones chat.db says nothing of are left out."""
+    ids = _clean(rowids, int)
+    if not ids:
+        return {}
+    try:
+        conn = connect(path)
+    except Exception:  # noqa: BLE001
+        return {}
+    try:
+        if not {"error", "is_sent", "is_delivered", "date_read", "service", "date"} <= _columns(conn):
+            return {}
+        rows = conn.execute(
+            "SELECT m.ROWID AS rowid, m.date, m.error AS send_error, m.is_sent, m.is_delivered, m.date_read, "
+            "m.service AS via_service, (SELECT max(c.style) FROM chat_message_join j JOIN chat c ON c.ROWID = j.chat_id "
+            f"WHERE j.message_id = m.ROWID) AS style FROM message m WHERE m.ROWID IN ({','.join('?' * len(ids))}) "
+            "AND m.is_from_me = 1", ids).fetchall()
+        found = {int(r["rowid"]): arrival(r, sent_at=apple_to_datetime(r["date"]), is_group=r["style"] == 43)
+                 for r in rows}
+        return {k: v for k, v in found.items() if v}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("chat.db arrivals failed: %s", exc)
         return {}
     finally:
         conn.close()

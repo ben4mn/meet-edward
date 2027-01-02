@@ -1,4 +1,4 @@
-"""The legacy tool bodies (``services/graph/tools.py``) name and recognise the
+"""The tool bodies (``services/graph/tools.py``) name and recognise the
 owner from the environment, never a literal.
 
 * A send target names the owner by one of ``EDWARD_OWNER_NAME`` /
@@ -93,42 +93,16 @@ async def test_all_handles_keep_the_imessage_handles_when_mail_fails(monkeypatch
     assert await tools._owner_all_handles() == ["+12015550100"]
 
 
-def test_the_refusals_name_the_owner_from_conftest():
-    # conftest sets EDWARD_OWNER_NAME=Ellis before anything imports.
-    assert tools.TEXT_TO_OWNER_REFUSAL == (
-        "Tool error: Ellis is reached by send_push_notification (if it can't wait) or leave_note — not by text. "
-        "If you meant someone else named Ellis, use their full name or number.")
-    assert "{OWNER}" not in tools.HUB_LEGACY_REFUSAL and "{what}" in tools.HUB_LEGACY_REFUSAL
-    assert "act as Ellis" in tools.HUB_LEGACY_REFUSAL
-
-
-def _manuals():
-    return {
-        "memory": tools.get_memory_tools_description(),
-        "contacts": tools.get_contacts_tools_description(),
-        "web": tools.get_web_tools_description(),
-        "documents": tools.get_document_tools_description(),
-        "mind": tools.get_mind_tools_description(),
-        "wishlist": tools.get_wishlist_tools_description(),
-        "product": tools.get_product_tools_description(
-            {"set_goal", "suggest_idea", "how_do_i_know", "forget_about"}),
-        "provenance": tools.PROVENANCE_GUIDANCE,
-    }
-
-
-@pytest.mark.parametrize("name", sorted(_manuals()))
-def test_no_manual_keeps_a_token(name):
-    text = _manuals()[name]
-    assert "{OWNER}" not in text and "{SCREEN_URL}" not in text
-
-
-def test_no_tool_description_keeps_a_token():
+def test_no_tool_description_or_manual_keeps_a_token():
     from langchain_core.tools import BaseTool
 
-    described = [v for v in vars(tools).values() if isinstance(v, BaseTool)]
-    assert len(described) > 40
+    from services.toolset import all_tools
+    from services.toolset.manual import TOOL_MANUAL
+
+    bodies = [v for v in vars(tools).values() if isinstance(v, BaseTool)]
+    described = [*bodies, *all_tools().values()]
+    assert described
     for t in described:
         d = t.description or ""
         assert "{OWNER}" not in d and "{SCREEN_URL}" not in d, t.name
-    assert "Ellis's Chrome" in tools.browser_open.description
-    assert "/screen" in tools.bring_up_screen.description
+    assert "Ellis" in TOOL_MANUAL and "{OWNER}" not in TOOL_MANUAL and "{SCREEN_URL}" not in TOOL_MANUAL

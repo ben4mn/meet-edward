@@ -1,8 +1,6 @@
-"""The late-dose alert, in code (proactivity rebuild, 2026-10-11).
+"""The late-dose alert, in code.
 
-The judgement check's ``late_dose`` scenario used to ask a model, in an
-evening wake, to notice that Biscuit's pill had not been logged. A missed dose
-is real harm, so this does not ride an LLM, ``EDWARD_PROACTIVITY`` or the
+A missed dose is real harm, so this does not ride an LLM, ``EDWARD_PROACTIVITY`` or the
 spend cap: the ``*/5`` ``proactive_sweep`` calls ``check()``, which reads
 the hub's pet board and pushes the owner once when a timed dose is still unlogged
 45 minutes after it was due.
@@ -16,7 +14,7 @@ The hub's own rules stand (``hub_pet_service``):
   ignore the colour.
 
 One alert per pet and slot, not per drug: Biscuit's three 6:00 pm items are
-one push ("Carprofen, Probiotic and Melatonin aren't logged"). Someone
+one push ("Joint chew, Probiotic and Heart pill aren't logged"). Someone
 who touched the hub in the last 15 minutes is standing at the station and
 sees its own alert, so the owner is not pushed then. Each alert is a keyed
 ``care_alert`` ledger row (``care:<pet>:<care day>:<HH:MM>``), so a restart
@@ -24,7 +22,7 @@ or the next sweep never re-alerts once a push landed. A push that did not
 land — the transport failed, or reached no device — is not a push:
 ``reach_service`` leaves the owner a note instead (``downgraded``), and the next
 sweep tries the push again, without another note, until it lands or the
-dose is logged or missed (review 2026-10-11: "Left it as a note" used to
+dose is logged or missed ("Left it as a note" used to
 count as pushed, so the alert lived only on Today and was never retried).
 
 Delivery is ``reach_service.tell_owner(..., urgent=True, origin="care")`` —
@@ -36,7 +34,6 @@ is its own kill switch.
 
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone

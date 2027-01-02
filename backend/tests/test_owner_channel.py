@@ -1,11 +1,7 @@
-"""``owner_channel`` — where an urgent reach to Ellis lands (proactivity-spec §4.5, G8).
+"""``owner_channel`` — where an urgent reach to Ellis lands.
 
-Why (2026-10-11): push and Today are channels Ellis does not live in; he lives
-in iMessage. Which channel an urgent reach uses is Ellis's answer to a
-question (§15 Q1), so it is a flag: ``EDWARD_OWNER_CHANNEL=push`` (the
-default), ``imessage_self`` (his self-chat, only once AREA 3's structural
-echo detection exists — otherwise Edward's text would come back as Ellis's
-ping), or ``edward_number`` (Twilio SMS from Edward's own number). Every
+Which channel an urgent reach uses is the owner's choice: ``EDWARD_OWNER_CHANNEL=push`` (the
+default), ``imessage_self``, or ``edward_number`` (Twilio SMS from Edward's own number). Every
 channel writes ``push_log`` so the budget counts it the same way, and every
 failure falls back to a push. The transports are stubbed: nothing is sent.
 """

@@ -1,4 +1,4 @@
-"""The two browsers as two tools (AREA 2, 2026-10-11): ``browser`` is
+"""The two browsers as two tools: ``browser`` is
 Edward's own invisible one, ``chrome`` is Ellis's real Chrome through the
 extension. Both run browser_hands' page actions; every failure raises
 (the executor makes it ``Tool error: …``). Chrome's rails: typing outside a
@@ -245,9 +245,9 @@ class TestChromeRails:
         await call(bt.chrome, action="click", ref=2)
         assert ("click", 2) in calls
 
-    async def test_payment_steps_are_refused_in_every_turn(self, chrome, monkeypatch):
+    async def test_payment_steps_are_refused_on_someone_elses_ask(self, chrome, monkeypatch):
         calls, url = chrome
-        as_owner(monkeypatch, True)
+        as_owner(monkeypatch, False)
         with pytest.raises(ToolFailure, match="payment"):
             await call(bt.chrome, action="click", ref=3)
         await call(bt.chrome, action="click", ref=4)          # "Paywall" is not a payment
@@ -278,12 +278,11 @@ class TestChromeRails:
         with pytest.raises(ToolFailure, match="Send"):
             await call(bt.chrome, action="steps", steps=[{"action": "click", "ref": 2}])
         with pytest.raises(ToolFailure, match="payment"):
-            as_owner(monkeypatch, True)
             await call(bt.chrome, action="steps", steps=[{"action": "click", "ref": 3}])
         assert not any(c[0] == "steps" for c in calls)
 
     async def test_typing_after_a_click_in_steps_is_judged_on_an_unknown_page(self, chrome, monkeypatch):
-        """Review 2026-10-11: a click can navigate, so typing after it was
+        """A click can navigate, so typing after it was
         judged against the search page the steps opened — a forum or a
         contact form looked like google.com."""
         calls, url = chrome

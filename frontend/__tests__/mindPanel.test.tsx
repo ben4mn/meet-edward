@@ -3,8 +3,7 @@
 // - "Wake now" never blocks: POST /api/mind/wake answers 202, the panel
 //   shows "Waking…" at once and polls the log until a wake it did not have
 //   lands; a 5xx while polling means "still running", not "failed".
-// - The verdict is a compact two-option control on its own row under the
-//   meta line, and the meta line no longer repeats it ("you said: …").
+// - Nothing on a wake asks Ellis to grade it ("Right call?" went 2026-12-21).
 // - What he is keeping an eye on shows with its next look.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -19,7 +18,7 @@ const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 function wake(over: Record<string, unknown>) {
   return {
     id: 1, at: iso(3600_000), source: "evening", outcome: "acted", note: "Pushed Ellis about the vet.",
-    tools: ["send_push_notification"], surfaces: [], delivered: true, turn_id: "t", pushes: [], verdict: null,
+    tools: ["send_push_notification"], surfaces: [], delivered: true, turn_id: "t", pushes: [],
     thought_id: null, ...over,
   };
 }
@@ -55,7 +54,6 @@ beforeEach(() => {
       });
     }
     if (url.includes("/api/mind/wake")) return json(202, { accepted: true, reason: "manual", joined: false });
-    if (url.includes("/api/mind/verdict")) return json(200, { id: "sig", kind: "mind_verdict" });
     return json(404, {});
   }) as typeof fetch;
 });
@@ -74,31 +72,17 @@ describe("MindPanel", () => {
     assert.equal(present(screen.queryByText("Next look in 2d")), true);
   });
 
-  it("puts the verdict on its own row as two options, without repeating it in the meta line", async () => {
-    logWakes[0] = { ...logWakes[0], verdict: { verdict: "right_call", note: null } };
+  it("asks him to grade nothing", async () => {
     render(<MindPanel />);
     await screen.findByText("Replied to Parker about Saturday.");
-    const groups = screen.getAllByRole("radiogroup", { name: /right call\?/i });
-    assert.equal(groups.length, 2, "one per wake that decided something");
-    const radios = screen.getAllByRole("radio");
-    assert.equal(radios.length, 4);
-    assert.equal(radios[0].getAttribute("aria-checked"), "true");
-    assert.equal(present(screen.queryByText(/you said/i)), false);
+    assert.equal(present(screen.queryByText(/right call/i)), false);
+    assert.equal(present(screen.queryByRole("radiogroup")), false);
   });
 
   it("links a wake that acted to its thinking", async () => {
     render(<MindPanel />);
     const link = await screen.findByRole("link", { name: /read my thinking/i });
     assert.equal(link.getAttribute("href"), "/chat?c=t-reply-parker");
-  });
-
-  it("posts a verdict at once", async () => {
-    render(<MindPanel />);
-    await screen.findByText("Replied to Parker about Saturday.");
-    fireEvent.click(screen.getAllByRole("radio", { name: "Wrong call" })[0]);
-    await waitFor(() => assert.ok(calls.some((c) => c.url.includes("/api/mind/verdict"))));
-    const post = calls.find((c) => c.url.includes("/api/mind/verdict"))!;
-    assert.deepEqual(post.body, { ledger_id: 12, verdict: "wrong_call", note: null });
   });
 
   it("wakes without blocking and waits for the new wake to land", async () => {

@@ -1,56 +1,11 @@
-"""Entity extraction off the critical path.
-
-27 of 29 entity-extraction calls in the 24h before 2026-09-05 hit the
-8-second ``wait_for``. The call ran inline inside
-``extract_and_store_memories`` on Terra with a 1,024-token budget, while a
-short Terra classification already takes 3.5-4.6 s. Five services read
-entity output (memory retrieval, consolidation, the implication engine,
-episode precedents, the external-intelligence watcher), so the graph layer
-was starving while every extraction paid the prompt cost.
-
-Now: a background task, 30 s budget, Luna by default, both outcomes logged
-with elapsed time so the success rate is greppable.
-"""
+"""Entity extraction off the critical path."""
 
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 
 import pytest
-
-
-def test_timeout_and_model_constants(monkeypatch):
-    from services import entity_service
-
-    # 30 → 90 on purpose (2026-09-25): 30 s sat under the call's p90;
-    # pinned in tests/test_entity_extraction_budget.py.
-    assert entity_service.ENTITY_TIMEOUT_SECONDS == 90
-    assert entity_service.entity_model() == "gpt-5.6-luna"
-    monkeypatch.setenv("EDWARD_ENTITY_MODEL", "gpt-5.6-terra")
-    assert entity_service.entity_model() == "gpt-5.6-terra"
-
-
-async def test_entity_llm_is_built_on_the_entity_model(monkeypatch):
-    from services import entity_service
-
-    built = {}
-
-    class _L:
-        async def ainvoke(self, messages):
-            class R:
-                content = '[{"name": "Rowan", "entity_type": "person", "aliases": []}]'
-            return R()
-
-    def _build(**kw):
-        built.update(kw)
-        return _L()
-
-    monkeypatch.setattr(entity_service, "build_background_llm", _build)
-    out = await entity_service.extract_entities([{"role": "user", "content": "Rowan called"}])
-    assert built["model"] == "gpt-5.6-luna"
-    assert out and out[0]["name"] == "Rowan"
 
 
 async def test_outcomes_are_logged_with_elapsed(monkeypatch, capsys):

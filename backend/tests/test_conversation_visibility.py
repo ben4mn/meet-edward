@@ -1,21 +1,4 @@
-"""Which conversations the sidebar and Today feed show by default.
-
-Edward talks to himself a lot: the expression pulse, the wake-up ticks and
-the scheduled events all leave ``edward_thought`` / ``scheduled_event`` /
-``heartbeat`` conversations behind. On 2026-09-05 34 of the 40 most recent
-conversations were his own thoughts titled "Edward", and Ellis's four chats
-were buried under them.
-
-The rule: a conversation is shown by default when it is Ellis's, or when
-Edward reached out about it (``notified_user``), or when Ellis engaged with
-it (more than two messages). Everything else is a *thought* and is only
-listed on request (``include_scheduled=True``).
-
-The same rule is expressed twice — once as a pure predicate (tested here,
-used by the Today composer) and once as SQL in ``get_conversations`` /
-``search_conversations``. ``EDWARD_OWN_SOURCES`` is the single list both
-read from so they cannot drift.
-"""
+"""Which conversations the sidebar and Today feed show by default."""
 
 from types import SimpleNamespace
 
@@ -80,7 +63,7 @@ def test_sources_for_group_yours_is_owner_and_inbound():
 
 def test_sources_for_group_edwards_is_everything_he_started():
     s = set(svc.sources_for_group("edwards"))
-    assert {"edward_thought", "scheduled_event", "heartbeat", "orchestrator_worker"} <= s
+    assert {"edward_thought", "scheduled_event", "heartbeat"} <= s
     assert "user" not in s and "external_message" not in s
 
 

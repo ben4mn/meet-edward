@@ -1,11 +1,4 @@
-"""The chat.db poll loop must not block on a triage cycle.
-
-Why (2026-09-02): `_poll_once` awaited `trigger_immediate_triage()` inline,
-so a 347-second cycle stalled the 10s poll for its whole duration and
-every message that arrived meanwhile waited. Now the listener *requests*
-a cycle via an asyncio.Event; a single runner task in heartbeat_service
-coalesces bursts and runs it.
-"""
+"""The chat.db poll loop must not block on a triage cycle."""
 
 import asyncio
 import time

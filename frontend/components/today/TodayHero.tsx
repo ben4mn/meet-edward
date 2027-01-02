@@ -1,18 +1,51 @@
 "use client";
 
-// The presence hero at the top of Today (UX pass 2026-09-26): the date,
+// The presence hero at the top of Today (the calm home, 2026-12-26):
 // the one live Edward (mood and beats from real signals) beside his
-// greeting, and one quiet line that says only what the signals say.
+// greeting, and one glance line: what he listens to and what today cost.
 // Tapping him opens the presence sheet: what he did and is doing.
 
 import React, { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { EdwardAvatar } from "@/components/EdwardAvatar";
 import { useEdwardPresence } from "@/lib/presenceHooks";
 import { usePresenceHero, usePresenceSheet } from "@/lib/presenceHero";
 import { useGreeting } from "@/lib/useGreeting";
 import { cn } from "@/lib/utils";
-import { dateOverline, greetingWithout, heroBeat, heroSubline, isContinuation, keepTogether } from "./heroModel";
+import { glanceLine, greetingWithout, heroBeat, isContinuation, keepTogether } from "./heroModel";
 import { needTitle, type TodayDid, type TodayNeed, type TodayPresence } from "./todayModel";
+import { nowStrip } from "@/lib/nowStrip";
+import { NowEnded, useNowEnded } from "./NowEnded";
+import Link from "next/link";
+import { awayLine, useLastVisit, type AwayLineView } from "./awayLine";
+
+/** "While you were away I drafted a reply to Jordan and moved the vet to
+ *  Tuesday." — each clause his thread ((1E)). */
+function AwaySentence({ view }: { view: AwayLineView }) {
+  const n = view.clauses.length;
+  return (
+    <p data-away-line="" className="mt-2 text-callout text-text-secondary text-pretty">
+      {view.lead}{" "}
+      {view.clauses.map((c, i) => (
+        <React.Fragment key={c.href + i}>
+          {i > 0 ? (i === n - 1 && !view.more ? " and " : ", ") : null}
+          <Link href={c.href} className="text-text-primary underline decoration-terminal/40 underline-offset-2 hover:decoration-terminal">
+            {c.text}
+          </Link>
+        </React.Fragment>
+      ))}
+      {view.more ? `, and ${view.more} more` : ""}.
+    </p>
+  );
+}
+
+// "Now": loaded only while a wake runs, so the tool labels it reads
+// never weigh on /today's first load. Until it arrives, the same headline
+// from mind/now alone (no lines, no tools — never a guess).
+const NowStrip = dynamic(() => import("./NowStrip"), {
+  ssr: false,
+  loading: () => null,
+});
 
 /** After the owner resolves something, wait this long (collapsing a run of
  *  taps) before asking for a fresh greeting. */
@@ -55,14 +88,13 @@ function StreamedLine({ text }: { text: string }) {
 
 export function TodayHero({
   presence: todayPresence,
-  wakes,
   actions,
   tz,
   gone = [],
   live = [],
+  centered = false,
 }: {
   presence: TodayPresence | null;
-  wakes: number | null;
   /** "What I did" rows: an acted look is named by its action. */
   actions: TodayDid[];
   tz: string | undefined;
@@ -70,6 +102,8 @@ export function TodayHero({
   gone?: TodayNeed[];
   /** Needs still waiting. */
   live?: TodayNeed[];
+  /** The desktop home: he stands large in the middle, his line under him. */
+  centered?: boolean;
 }) {
   const ref = useRef<HTMLElement>(null);
   const heroLive = usePresenceHero(ref);
@@ -96,16 +130,15 @@ export function TodayHero({
     text && staleLine && staleLine.startsWith(text) ? greetingWithout(text, gone.map(asText), live.map(asText)) : text;
 
   const beat = heroBeat(presence.beat, mountedAt);
-  const parts = heroSubline({
-    presence: todayPresence,
-    mindNow: presence.mindNow,
-    wakes,
-    mood: presence.mood,
-    status: presence.status,
-    actions,
-    now,
-    tz,
-  });
+  // A wake running now, and he can be heard: the Now strip says what he is
+  // doing. Offline, nothing about now is known (no strip).
+  const waking = presence.online ? presence.mindNow?.waking ?? null : null;
+  const nowShown = Boolean(waking && nowStrip({ waking, live: null, nowMs: Date.now() }));
+  // The wake the strip showed here settles into a receipt when it ends.
+  const ended = useNowEnded(waking, nowShown, presence.online ? presence.mindNow?.last ?? null : null, now.getTime());
+  const lastVisit = useLastVisit();
+  const away = actions ? awayLine({ did: actions, lastVisitMs: lastVisit, nowMs: now.getTime() }) : null;
+  const parts = glanceLine({ presence: todayPresence, mindNow: presence.mindNow, mood: presence.mood, status: presence.status });
 
   return (
     <section ref={ref} aria-label="Edward" className="relative">
@@ -113,14 +146,12 @@ export function TodayHero({
       <div
         aria-hidden
         className={cn(
-          "pointer-events-none absolute -left-10 -top-10 h-44 w-44 rounded-full bg-terminal/[0.07] blur-3xl transition-opacity duration-slow",
+          "pointer-events-none absolute h-44 w-44 rounded-full bg-terminal/[0.07] blur-3xl transition-opacity duration-slow",
+          centered ? "left-1/2 top-0 -translate-x-1/2" : "-left-10 -top-10",
           presence.mood === "think" || presence.mood === "work" ? "opacity-100" : "opacity-60",
         )}
       />
-      <p className="relative text-overline text-text-muted" suppressHydrationWarning>
-        {dateOverline(now, tz)}
-      </p>
-      <div className="relative mt-3 flex items-start gap-3.5">
+      <div className={cn("relative flex", centered ? "flex-col items-center gap-5 text-center" : "items-center gap-4")}>
         <button
           type="button"
           onClick={sheet.open}
@@ -130,7 +161,7 @@ export function TodayHero({
           className="-m-1 flex-none rounded-full p-1 transition-transform duration-press ease-out active:scale-[.94] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60 focus-visible:ring-offset-2 focus-visible:ring-offset-primary-bg"
         >
           <EdwardAvatar
-            size={56}
+            size={centered ? 176 : 84}
             variant="full"
             live={heroLive}
             mood={presence.mood}
@@ -138,11 +169,11 @@ export function TodayHero({
             beatKey={presence.beat?.key}
           />
         </button>
-        <div className="min-w-0 flex-1 pt-0.5">
+        <div className={cn("min-w-0", centered ? "w-full max-w-[34rem]" : "flex-1")}>
           {/* Not a live region: it streams word by word, and a screen reader
-              would read each fragment (review 2026-09-26). It is the first
+              would read each fragment. It is the first
               line of the page; the finished line is announced once below. */}
-          <p data-greeting="" className="text-title3 font-semibold text-text-primary text-pretty">
+          <p data-greeting="" className={cn("font-semibold text-text-primary text-pretty", centered ? "text-title2" : "text-title3")}>
             {shown ? (
               <StreamedLine text={shown} />
             ) : (
@@ -155,9 +186,18 @@ export function TodayHero({
           <span data-greeting-live="" className="sr-only" aria-live="polite" aria-atomic="true">
             {loading ? "" : shown}
           </span>
+          {waking ? <NowStrip waking={waking} onOpen={sheet.open} /> : null}
+          {ended ? <NowEnded view={ended} tz={tz} onOpen={sheet.open} /> : null}
+          {away ? <AwaySentence view={away} /> : null}
           {parts.length ? (
             <p className="mt-1.5 text-footnote text-text-muted [overflow-wrap:anywhere]" suppressHydrationWarning>
-              {parts.map(keepTogether).join(" · ")}
+              {centered
+                ? parts.map(keepTogether).join(" · ")
+                : parts.map((part) => (
+                    <span key={part} className="block">
+                      {part}
+                    </span>
+                  ))}
             </p>
           ) : null}
         </div>

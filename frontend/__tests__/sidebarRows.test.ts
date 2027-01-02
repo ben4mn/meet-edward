@@ -1,11 +1,10 @@
-// R/G red: the conversation list's rows (components/chat/sidebarGroups.ts,
-// 2026-09-26 chat chrome).
+// The conversation list's rows (components/chat/sidebarGroups.ts, 2026-09-26
+// chat chrome).
 //
-// Yours is grouped by date — Today / Yesterday / This week / Older, the
-// last seven days open; each row carries a compact time, a quiet mark for
-// where it came from, and can be deleted only when deleting it loses
-// nothing of Edward's (his long-lived threads and his journal entries are
-// never offered). Touch deletes by swiping the row left.
+// Each row carries a compact time and can be deleted only when deleting it
+// loses nothing of Edward's (his long-lived threads and his journal entries
+// are never offered). Touch deletes by swiping the row left. The list
+// itself, one flow of chats and thoughts since 2026-12-26: flow.test.ts.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -15,11 +14,7 @@ import path from "node:path";
 import {
   PROTECTED_IDS,
   canDelete,
-  dateBucket,
-  groupByDate,
   rowTime,
-  sectionFor,
-  sourceMark,
   swipeSettle,
   drawerDragCloses,
 } from "../components/chat/sidebarGroups.ts";
@@ -40,57 +35,6 @@ const c = (id: string, over: Record<string, unknown> = {}) =>
     message_count: 2,
     ...over,
   }) as never;
-
-describe("dateBucket", () => {
-  it("today, in Ellis's zone (not UTC's)", () => {
-    assert.equal(dateBucket("2026-09-26T13:00:00Z", NOW, TZ), "today");
-    // 00:30 UTC on the 26th is still the 25th in Springfield.
-    assert.equal(dateBucket("2026-09-26T00:30:00Z", NOW, TZ), "yesterday");
-  });
-  it("yesterday, this week (the rest of the last seven days), older", () => {
-    assert.equal(dateBucket("2026-09-25T15:00:00Z", NOW, TZ), "yesterday");
-    assert.equal(dateBucket("2026-09-21T15:00:00Z", NOW, TZ), "week");
-    assert.equal(dateBucket("2026-09-20T15:00:00Z", NOW, TZ), "week");
-    assert.equal(dateBucket("2026-09-19T15:00:00Z", NOW, TZ), "older");
-    assert.equal(dateBucket("2026-06-01T15:00:00Z", NOW, TZ), "older");
-  });
-  it("a naive timestamp is UTC (lib/time contract)", () => {
-    assert.equal(dateBucket("2026-09-26T13:00:00", NOW, TZ), "today");
-  });
-});
-
-describe("groupByDate", () => {
-  it("groups in order with the last seven days open and Older folded", () => {
-    const g = groupByDate(
-      [
-        c("old", { updated_at: "2026-08-01T12:00:00Z" }),
-        c("today", { updated_at: "2026-09-26T18:00:00Z" }),
-        c("yday", { updated_at: "2026-09-25T18:00:00Z" }),
-        c("week", { updated_at: "2026-09-22T18:00:00Z" }),
-      ],
-      NOW,
-      TZ,
-    );
-    assert.deepEqual(g.map((s) => s.label), ["Today", "Yesterday", "This week", "Older"]);
-    assert.deepEqual(g.map((s) => s.collapsed), [false, false, false, true]);
-    assert.deepEqual(g.map((s) => s.items.map((x: { id: string }) => x.id)), [["today"], ["yday"], ["week"], ["old"]]);
-  });
-  it("drops empty groups", () => {
-    const g = groupByDate([c("a", { updated_at: "2026-09-26T18:00:00Z" })], NOW, TZ);
-    assert.deepEqual(g.map((s) => s.key), ["today"]);
-  });
-  it("orders a thread by its latest message when it has one", () => {
-    const g = groupByDate(
-      [
-        c("a", { updated_at: "2026-09-26T19:30:00Z", last_activity_at: "2026-09-26T14:00:00Z" }),
-        c("b", { updated_at: "2026-09-26T15:00:00Z" }),
-      ],
-      NOW,
-      TZ,
-    );
-    assert.deepEqual(g[0].items.map((x: { id: string }) => x.id), ["b", "a"]);
-  });
-});
 
 describe("rowTime", () => {
   it("a clock time today, 'Yesterday', a weekday this week, a date before that", () => {
@@ -122,32 +66,13 @@ describe("canDelete", () => {
   it("never a thought-journal entry (a wake that acted)", () => {
     const entry = c("t-reply-parker", {
       source: "edward_thought",
-      thought: { kind: "mind_action", ledger_id: 3, reason: "mention", acted_at: "2026-09-26T18:00:00Z", outward: true, verdict: null },
+      thought: { kind: "mind_action", ledger_id: 3, reason: "mention", acted_at: "2026-09-26T18:00:00Z", outward: true },
     });
     assert.equal(canDelete(entry), false);
   });
   it("his free-time thread is pinned with the others", () => {
-    assert.equal(sectionFor(c("edward-free-time", { source: "edward_thought", title: "Edward's free time" })), "surfaces");
-    assert.equal(sectionFor(c("x", { source: "edward_thought", title: "Edward's free time" })), "surfaces");
-  });
-});
-
-describe("sourceMark", () => {
-  it("Ellis's own chats carry no mark", () => {
-    assert.equal(sourceMark(c("u")), null);
-  });
-  it("inbound threads are a neutral mark, labelled by channel", () => {
-    assert.deepEqual(sourceMark(c("i", { source: "external_message", channel: "sms" })), { kind: "inbound", label: "Text" });
-    assert.deepEqual(sourceMark(c("w", { source: "external_message", channel: "whatsapp" })), { kind: "inbound", label: "WhatsApp" });
-    assert.deepEqual(sourceMark(c("h", { source: "heartbeat", channel: "imessage" })), { kind: "inbound", label: "iMessage" });
-  });
-  it("what Edward started is his (emerald) mark", () => {
-    assert.deepEqual(sourceMark(c("t", { source: "edward_thought" })), { kind: "edward", label: "Edward" });
-    assert.deepEqual(sourceMark(c("s", { source: "scheduled_event" })), { kind: "edward", label: "Scheduled" });
-    assert.deepEqual(sourceMark(c("o", { source: "orchestrator_worker" })), { kind: "edward", label: "Worker" });
-  });
-  it("a voice chat is Ellis's, marked as voice", () => {
-    assert.deepEqual(sourceMark(c("v", { channel: "voice" })), { kind: "voice", label: "Voice" });
+    assert.equal(canDelete(c("edward-free-time", { source: "edward_thought", title: "Edward's free time" })), false);
+    assert.equal(canDelete(c("x", { source: "edward_thought", title: "Edward's free time" })), false);
   });
 });
 
@@ -167,9 +92,9 @@ describe("swipeSettle (touch delete)", () => {
     assert.equal(swipeSettle(-2.2 * W, 0, W), "delete");
   });
 
-  // L14 (2026-09-27 follow-ups): rename was desktop-only (the "⋯" menu).
-  // On touch the swipe now shows Rename beside Delete, so the row opens to
-  // both actions and a full swipe to delete runs one action further.
+  // Rename was desktop-only (the "⋯" menu). On touch the swipe now shows Rename
+  // beside Delete, so the row opens to both actions and a full swipe to delete
+  // runs one action further.
   it("with two actions it opens to both, and a full swipe still deletes", () => {
     assert.equal(swipeSettle(-60, 0, W, 2), "closed", "short of half the two actions");
     assert.equal(swipeSettle(-100, 0, W, 2), "open");
@@ -179,13 +104,12 @@ describe("swipeSettle (touch delete)", () => {
     assert.equal(swipeSettle(-150, 700, W, 2), "closed");
   });
 
-  // 2026-09-27 review: with Rename beside Delete a full swipe needed 264 px
-  // (both buttons plus one more). The drawer is 86vw, at most 340 px, so a
-  // row is about 306 px on a 375 pt iPhone and a leftward drag stops at the
-  // screen's edge: only a finger starting in the row's last ~50 px could
-  // still delete in one gesture. The full swipe now scales with the row —
-  // past both buttons by at least 24 px and 65 % of the row, never further
-  // than it was.
+  // With Rename beside Delete a full swipe needed 264 px (both buttons plus one
+  // more). The drawer is 86vw, at most 340 px, so a row is about 306 px on a 375
+  // pt iPhone and a leftward drag stops at the screen's edge: only a finger
+  // starting in the row's last ~50 px could still delete in one gesture. The
+  // full swipe now scales with the row — past both buttons by at least 24 px and
+  // 65 % of the row, never further than it was.
   it("on a phone-width row a full swipe fits under the finger", () => {
     assert.equal(swipeSettle(-205, 0, W, 2, 306), "delete", "a 375 pt iPhone's row");
     assert.equal(swipeSettle(-190, 0, W, 2, 306), "open", "just past both buttons still only opens");
@@ -208,7 +132,7 @@ describe("swipeSettle (touch delete)", () => {
 
   it("the drawer's rows pass their measured width", () => {
     const src = readFileSync(path.resolve(__dirname, "../components/chat/ChatSidebar.tsx"), "utf8");
-    assert.match(src, /swipeSettle\(\s*x\.get\(\),\s*info\.velocity\.x,\s*ACTION_W,\s*SWIPE_ACTIONS,\s*rowRef\.current\?\.offsetWidth/);
+    assert.match(src, /swipeSettle\(\s*x\.get\(\),\s*info\.velocity\.x,\s*ACTION_W,\s*swipeActions,\s*rowRef\.current\?\.offsetWidth/);
   });
 });
 
@@ -220,22 +144,5 @@ describe("drawerDragCloses", () => {
   it("a small drag, or a drag right, does not", () => {
     assert.equal(drawerDragCloses(-40, -100, 320), false);
     assert.equal(drawerDragCloses(30, 800, 320), false);
-  });
-});
-
-// Switching Yours ↔ Edward's refetches the list; until it lands the list
-// still holds the other group's rows. That in-between state is loading,
-// not "nothing here" — the empty line is a claim and must be true.
-import { listPhase } from "../components/chat/sidebarGroups.ts";
-
-describe("listPhase", () => {
-  it("rows of this group: rows", () => {
-    assert.equal(listPhase(12, 5), "rows");
-  });
-  it("rows, but none of this group yet: loading (the switch is in flight)", () => {
-    assert.equal(listPhase(12, 0), "loading");
-  });
-  it("nothing at all: empty", () => {
-    assert.equal(listPhase(0, 0), "empty");
   });
 });

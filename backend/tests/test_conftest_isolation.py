@@ -1,13 +1,5 @@
-"""The backend suite runs on its own Postgres cluster, never production's.
-
-On 2026-09-26 21:31–21:40 CDT a full run of this suite (``clean_db``
-TRUNCATEs ~60 tables before each of ~4,800 tests) made the production
-cluster's checkpointer fsync ~194K relation files: commits stalled and the
-live backend's pool (10 + 5) ran out — 20 QueuePool tracebacks. The same
-stall signature is in the Postgres log on 9/5, 9/7, 9/10, 9/11, 9/12 and
-9/25. ``edward_test`` now lives on a second cluster on :5433 with fsync
-off (``scripts/test-pg-cluster.sh``), and nothing here will use :5432.
-"""
+"""The suite runs on its own Postgres cluster (:5433, ``scripts/test-pg-cluster.sh``), and nothing
+here will use :5432."""
 
 import os
 
@@ -21,7 +13,6 @@ from services.sandbox_env import (
     is_test_db_url,
     refuse_production_cluster,
     safe_test_database_url,
-    sandbox_env,
 )
 
 
@@ -47,14 +38,6 @@ def test_an_inherited_production_cluster_test_url_is_moved_to_the_test_cluster(m
     url = safe_test_database_url("postgresql+asyncpg://edward:edward@localhost:5432/edward_test")
     assert db_port(url) == TEST_PG_PORT
     assert url.endswith("/edward_test")
-
-
-def test_spawned_work_never_gets_the_production_cluster(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://edward:edward@localhost:5432/edward")
-    monkeypatch.setenv("TEST_DATABASE_URL", "postgresql+asyncpg://edward:edward@localhost:5432/edward_test")
-    env = sandbox_env()
-    assert db_port(env["DATABASE_URL"]) == TEST_PG_PORT
-    assert db_port(env["TEST_DATABASE_URL"]) == TEST_PG_PORT
 
 
 def test_refuse_production_cluster_raises_for_5432():

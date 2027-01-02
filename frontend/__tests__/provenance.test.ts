@@ -1,4 +1,4 @@
-// R/G red for "Where this came from" in the Memory room (plan Phase 5).
+// For "Where this came from" in the Memory room.
 //
 // The backend returns only stored records; the panel turns them into a
 // few labelled lines and never invents a source that is not there.

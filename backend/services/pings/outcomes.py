@@ -1,10 +1,10 @@
-"""How a ping turn ended, and what the runner does next (AREA 3, 2026-10-11).
+"""How a ping turn ended, and what the runner does next.
 
 Pure. ``decide`` reads the ping's shared context — the sends the transport
-noted (``hooks.note_send_end``), the tools AREA 2's loop noted
+noted (``hooks.note_send_end``), the tools the loop noted
 (``hooks.note_tool``) and the loop's stop record (``hooks.note_stop``) —
 with the turn's final text and exception. First match wins
-(docs/architecture/pings.md, with the 2026-10-11 review):
+(docs/architecture/pings.md):
 
 1. an ok send that is not an ack, and the turn ended cleanly (or the send
    was still landing when it was cut: path (d)) → **answered**; a send and
@@ -15,21 +15,20 @@ with the turn's final text and exception. First match wins
 2. a stand-down for this chat → **declined**; a ``tell_owner`` too, unless
    the ping must be answered and the turn ended cleanly with a meaningful
    final text — "I'm checking with <the owner>" is the reply the prompt asks for
-   (THIRD_PARTY, MUST_ANSWER), so it goes to rule 9 (review 2026-10-11:
-   Parker was left on read);
+   (THIRD_PARTY, MUST_ANSWER), so it goes to rule 9 (or the
+   friend is left on read);
 3. the daily spend cap → the cap text (must answer) or **declined**: the
    cap's own sentence (the owner's dollars, the knob's name) only in the
    owner's chat with themselves; anywhere else the plain line, and the owner
    gets the sentence
    (``spend_cap_group``). The loop's per-turn dollar cap
    (``turn_budget``) is not the day's: its closing words are delivered
-   like a graceful deadline's (review 2026-10-11);
+   like a graceful deadline's;
 4. a transient failure with attempts left → **retry**;
 5. a timeout → the ``timeout`` template, or **declined**;
 6. any other failure, or an honest ending the loop wrote over a model
-   failure (that text is never posted: AREA 2's loop says so in its stop
-   record, the legacy loop only in the text's fixed opening, ``I stopped
-   before finishing:``) → a template, or **declined**; such an ending is
+   failure (that text is never posted: the loop says so in its stop record,
+   and the text opens ``I stopped before finishing:``) → a template, or **declined**; such an ending is
    retryable, like the model failure under it;
 7. may-answer and nothing sent → **declined**;
 8. a refusal note or a ``max_tokens`` partial → a template;
@@ -55,7 +54,7 @@ from services import tool_markup
 
 MAX_ATTEMPTS = 2
 
-# AREA 4's adapter appends this when the model declined on a safety check
+# the adapter appends this when the model declined on a safety check
 # (``services.claude_chat_model.REFUSAL_NOTE``); read lazily, this literal
 # only when that module can't be imported.
 _REFUSAL_NOTE_FALLBACK = "I can't help with that one: my model declined the request on a safety check."
@@ -106,9 +105,8 @@ def honest_prefix() -> str:
 
 def honest_ending_class(text: Optional[str], stop: Dict[str, Any]) -> Optional[str]:
     """The error class behind an honest ending the loop wrote instead of an
-    answer, or None. AREA 2's loop says so (``outcome="honest_ending"``);
-    the legacy loop only writes the text (a model-call deadline, a failed
-    summary call). Pure but for the lazy prefix."""
+    answer, or None. The loop says so (``outcome="honest_ending"``), and
+    the text has a fixed opening. Pure but for the lazy prefix."""
     t = str(text or "").strip()
     honest_text = bool(t) and t.startswith(honest_prefix())
     if not honest_text and stop.get("outcome") != "honest_ending":
@@ -139,8 +137,7 @@ def _class_names(exc: Optional[BaseException]) -> set:
 
 
 # How the loop ended short but on purpose: its closing words are meant for
-# the chat. ``turn_budget`` is the turn's own dollar cap (``TurnPolicy.
-# turn_cap_usd``), never the day's.
+# the chat. ``turn_budget`` was the turn's own dollar cap (older stop records still carry it), never the day's.
 GRACEFUL_CUTS = ("deadline", "turn_budget")
 
 
@@ -149,6 +146,16 @@ def is_cap(error: Optional[BaseException], stop: Dict[str, Any]) -> bool:
     says so). Never the turn's own budget (``turn_budget``)."""
     return ("LLMSpendCapReached" in _class_names(error) or stop.get("outcome") == "cap"
             or stop.get("error_class") == "LLMSpendCapReached")
+
+
+def _failover_on() -> bool:
+    """``EDWARD_LLM_FAILOVER`` is not ``off``."""
+    try:
+        from services import llm_spend
+
+        return llm_spend.failover_mode() != "off"
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def private_to_owner(ctx: Dict[str, Any]) -> bool:
@@ -248,7 +255,7 @@ def _after_progress(send: Dict[str, Any], cut: str, error: Optional[BaseExceptio
         return _cap_outcome(error, ctx, why=why, send=send)
     closing = tool_markup.clean_reply(text) if text else None
     if cut in GRACEFUL_CUTS and closing is not None and closing.meaningful:
-        # AREA 2's graceful deadline or the turn's own budget: its closing
+        # the graceful deadline or the turn's own budget: its closing
         # words are meant for the chat (never a tool call written in them).
         return Outcome(status="deliver", purpose="reply", text=closing.text, why=why, send=send)
     if is_timeout(error):
@@ -283,7 +290,7 @@ def decide(ctx: Dict[str, Any], final_text: Optional[str], error: Optional[BaseE
     honest = honest_ending_class(text, stop)
     if honest is not None:
         stop.setdefault("error_class", honest)
-        stop.setdefault("retryable", True)  # AREA 2's record may say otherwise
+        stop.setdefault("retryable", True)  # the record may say otherwise
 
     # 1. Answered by the turn's own send, when the turn ended cleanly.
     send = answering_send(ctx)
@@ -302,6 +309,13 @@ def decide(ctx: Dict[str, Any], final_text: Optional[str], error: Optional[BaseE
     declined = declined_by_tool(ctx)
     if declined and not (declined == "tell_owner" and _tell_owner_then_reply(ctx, text, error, stop)):
         return Outcome(status="declined", why=declined)
+
+    # 3a. The credit ran out under this turn: with the
+    # failover on, the next attempt runs on the backup model — try again
+    # once rather than answer with the cap text.
+    if (error is not None and "CreditExhausted" in _class_names(error) and attempts < MAX_ATTEMPTS
+            and _failover_on()):
+        return Outcome(status="retry", why="credit out: retrying on the backup model")
 
     # 3. The day's spend cap: no retry.
     if is_cap(error, stop):

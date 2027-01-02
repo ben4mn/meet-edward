@@ -1,6 +1,6 @@
 """The offer grammar: the one shape a reach to the owner from Edward's own turns takes.
 
-Why (2026-10-11; docs/architecture/noticing.md): none of the 33 pushes in
+Why (docs/architecture/noticing.md): none of the 33 pushes in
 the evidence window was opened. The reaches the owner valued had one shape
 — what Edward saw and where it came from (whose message, when), what it
 means, what is missing, what he prepared with the irreversible step held
@@ -88,7 +88,7 @@ def lint(text: Optional[str], *, who: Sequence[str] = (), kind: str = "push") ->
     * ``note`` — a note that tells (a follow-through's report, the
       nightly's one note, a friend's relay): 600 characters, no greeting or
       filler, and "not sent" when something was prepared — no source or
-      question required (review 2026-10-11: the grammar was kept for
+      question required (the grammar was kept for
       can't-wait reach; on every note it refused statements that ask
       nothing);
     * ``title`` — 60 characters, no greeting."""

@@ -1,30 +1,22 @@
 "use client";
 
-// Settings → Work → Wishlist. Edward logs features he wants the owner to
-// build; the owner reads, reprioritises, moves them along and adds their own. Grouping,
-// order and wording live in lib/wishlist.ts. A delete is undoable: the wish
-// leaves at once and the DELETE waits out the Undo window. ?id= (the Work
-// room's timeline) unfolds that wish's section, scrolls to it and marks it.
+// Settings → Work → Improving myself (slug `wishlist`). Edward's own list of
+// changes to himself: he builds and ships them, so nothing here waits for
+// the owner. The owner asks for one, puts one first, or drops one — dropping is a
+// status, so it can be undone and Edward knows it was the owner. Grouping, order
+// and wording live in lib/wishlist.ts. ?id= (the Work room's timeline)
+// unfolds that wish's section, scrolls to it and marks it.
 
 import { setVisibleInterval } from "@/lib/visibleInterval";
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Lightbulb, MessageSquare, Plus, Trash2 } from "lucide-react";
-import { createWish, deleteWish, getWishlist, updateWish } from "@/lib/api";
+import { GitPullRequest, Lightbulb, MessageSquare, Plus } from "lucide-react";
+import { createWish, getWishlist, updateWish } from "@/lib/api";
 import { useBuildReloadHold } from "@/lib/buildReload";
 import { clearUrlParams, readParam } from "@/lib/deepLink";
-import {
-  cyclePriority,
-  describeWish,
-  foldsDetail,
-  groupWishes,
-  PRIORITY_LABEL,
-  STATUS_OPTIONS,
-  type WishItem,
-  type WishPriority,
-  type WishStatus,
-} from "@/lib/wishlist";
+import { getMadeWidgets } from "@/lib/made";
+import { describeWish, foldsDetail, groupWishes, type WishItem } from "@/lib/wishlist";
 import {
   Button,
   Card,
@@ -35,35 +27,17 @@ import {
   Pill,
   Row,
   SectionLabel,
-  Segment,
   Sheet,
   Skeleton,
-  TOAST_UNDO_DURATION_MS,
   cn,
   useToast,
-  type Tone,
 } from "@/components/ui";
 
 const POLL_MS = 30_000;
 
-const STATUS_TONE: Record<WishStatus, Tone> = {
-  open: "edward",
-  planned: "info",
-  building: "warn",
-  done: "ok",
-  declined: "neutral",
-};
-
-const PRIORITY_OPTIONS: { value: "1" | "2" | "3"; label: string }[] = [
-  { value: "1", label: "High" },
-  { value: "2", label: "Normal" },
-  { value: "3", label: "Low" },
-];
-
 export interface WishlistPanelProps {
   isExpanded?: boolean;
   hideHeader?: boolean;
-  undoMs?: number;
   /** Tests: the ?id= deep link without a router. */
   initialId?: string | null;
 }
@@ -86,16 +60,14 @@ const wishDomId = (id: string) => `wish-${id}`;
 /** How long a deep-linked wish stays marked. */
 const HIGHLIGHT_MS = 4000;
 
-function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPanelProps) {
+function WishlistBody({ initialId }: WishlistPanelProps) {
   const params = useSearchParams();
   const deepId = initialId ?? readParam(params, "id");
   const [highlight, setHighlight] = useState<string | null>(null);
   const { toast } = useToast();
   const [items, setItems] = useState<WishItem[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
   const [openSections, setOpenSections] = useState<Set<string>>(() => new Set());
-  const pending = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; commit: () => void }>());
 
   const load = useCallback(async () => {
     try {
@@ -111,62 +83,23 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
     return setVisibleInterval(load, POLL_MS);
   }, [load]);
 
-  // Leaving the page commits what is pending rather than losing it.
-  useEffect(() => {
-    const map = pending.current;
-    return () => {
-      map.forEach((p) => {
-        clearTimeout(p.timer);
-        p.commit();
-      });
-      map.clear();
-    };
-  }, []);
-
   const patch = async (id: string, change: Partial<Pick<WishItem, "status" | "priority">>) => {
     setItems((prev) => prev?.map((i) => (i.id === id ? { ...i, ...change } : i)) ?? prev);
     try {
       await updateWish(id, change);
     } catch (e) {
-      toast({ title: "I couldn't update that wish.", body: e instanceof Error ? e.message : undefined, tone: "bad" });
+      toast({ title: "I couldn't change that one.", body: e instanceof Error ? e.message : undefined, tone: "bad" });
     } finally {
       load();
     }
   };
 
-  const unhide = (id: string) =>
-    setHidden((h) => {
-      const next = new Set(h);
-      next.delete(id);
-      return next;
-    });
-
-  const remove = (item: WishItem) => {
-    setHidden((h) => new Set(h).add(item.id));
-    const commit = () => {
-      pending.current.delete(item.id);
-      deleteWish(item.id)
-        .then(() => {
-          setItems((prev) => prev?.filter((i) => i.id !== item.id) ?? prev);
-          unhide(item.id);
-        })
-        .catch(() => {
-          unhide(item.id);
-          toast({ title: "I couldn't delete that wish.", tone: "bad" });
-        });
-    };
-    const timer = setTimeout(commit, undoMs);
-    pending.current.set(item.id, { timer, commit });
+  const drop = (item: WishItem) => {
+    patch(item.id, { status: "declined" });
     toast({
-      title: "Wish deleted",
+      title: "Dropped",
       body: item.title,
-      duration: undoMs,
-      undo: () => {
-        const p = pending.current.get(item.id);
-        if (p) clearTimeout(p.timer);
-        pending.current.delete(item.id);
-        unhide(item.id);
-      },
+      undo: () => patch(item.id, { status: "open" }),
     });
   };
 
@@ -178,7 +111,7 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
     clearUrlParams(["id"]);
     const section = groupWishes(items).find((sec) => sec.items.some((i) => i.id === deepId));
     if (!section) {
-      toast({ title: "That wish isn't on my list any more.", tone: "neutral" });
+      toast({ title: "That one isn't on my list any more.", tone: "neutral" });
       return;
     }
     if (section.folded) setOpenSections((o) => new Set(o).add(section.id));
@@ -203,9 +136,7 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
     return () => clearTimeout(t);
   }, [highlight]);
 
-  const visible = (items ?? []).filter((i) => !hidden.has(i.id));
-  const sections = groupWishes(visible);
-  const openCount = visible.filter((i) => i.status === "open").length;
+  const sections = groupWishes(items ?? []);
 
   return (
     <div className="space-y-6">
@@ -214,7 +145,7 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
       {failed && !items ? (
         <Notice
           tone="bad"
-          title="I can't read my wishlist right now."
+          title="I can't read my list right now."
           action={
             <Button variant="ghost" size="sm" onClick={load}>
               Try again
@@ -232,7 +163,7 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
         </div>
       ) : sections.length === 0 ? (
         <Card>
-          <EmptyState icon={<Lightbulb />}>Nothing yet. When I wish I could do something, it lands here.</EmptyState>
+          <EmptyState icon={<Lightbulb />}>Nothing to change right now. What I want to do better lands here, and I build it myself.</EmptyState>
         </Card>
       ) : (
         sections.map((s) => {
@@ -256,7 +187,7 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
                   />
                 </Card>
               ) : (
-                <SectionLabel action={s.id === "open" ? openCount : s.items.length}>{s.label}</SectionLabel>
+                <SectionLabel action={s.items.length}>{s.label}</SectionLabel>
               )}
               {folded
                 ? null
@@ -271,35 +202,57 @@ function WishlistBody({ undoMs = TOAST_UNDO_DURATION_MS, initialId }: WishlistPa
                         highlight === i.id && "ring-2 ring-terminal/50 ring-offset-2 ring-offset-primary-bg",
                       )}
                     >
-                      <WishCard item={i} onPatch={patch} onDelete={() => remove(i)} />
+                      <WishCard item={i} onPatch={patch} onDrop={() => drop(i)} />
                     </div>
                   ))}
             </section>
           );
         })
       )}
+      <MadeLink />
     </div>
+  );
+}
+
+/** The way to the small pages he made (/made); nothing while there are none. */
+function MadeLink() {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    getMadeWidgets()
+      .then((w) => alive && setCount(w.length))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  if (!count) return null;
+  return (
+    <Card className="px-3 py-0">
+      <Row title="Pages I've made" trailing={count} href="/made" />
+    </Card>
   );
 }
 
 function WishCard({
   item,
   onPatch,
-  onDelete,
+  onDrop,
 }: {
   item: WishItem;
   onPatch: (id: string, change: Partial<Pick<WishItem, "status" | "priority">>) => void;
-  onDelete: () => void;
+  onDrop: () => void;
 }) {
   const [showDetail, setShowDetail] = useState(false);
   const closed = item.status === "done" || item.status === "declined";
+  const next = item.status === "open" || item.status === "planned";
   const folds = foldsDetail(item.detail);
   return (
     <Card as="article" className={cn("space-y-3 p-4", closed && "opacity-80")}>
       <div className="space-y-1">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-callout text-text-primary [overflow-wrap:anywhere]">{item.title}</span>
-          {item.priority === 1 ? <Pill tone="warn">high</Pill> : null}
+          {next && item.priority === 1 ? <Pill tone="info">first</Pill> : null}
         </div>
         <p className="text-footnote text-text-secondary [overflow-wrap:anywhere]">{item.why}</p>
         {item.detail ? (
@@ -316,7 +269,6 @@ function WishCard({
           )
         ) : null}
         <div className="flex flex-wrap items-center gap-x-2 text-caption text-text-muted">
-          {closed ? <Pill tone={STATUS_TONE[item.status]}>{item.status}</Pill> : null}
           <span>{describeWish(item)}</span>
           {item.conversation_id ? (
             <Link
@@ -326,25 +278,45 @@ function WishCard({
               <MessageSquare className="h-3 w-3" /> open the chat
             </Link>
           ) : null}
+          {item.pr_url ? (
+            <a
+              href={item.pr_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex min-h-[32px] items-center gap-1 font-medium text-text-secondary hover:text-text-primary"
+            >
+              <GitPullRequest className="h-3 w-3" /> see the change
+            </a>
+          ) : null}
         </div>
       </div>
 
-      <Segment<WishStatus>
-        label={`Status of ${item.title}`}
-        value={item.status}
-        onChange={(status) => onPatch(item.id, { status })}
-        options={STATUS_OPTIONS}
-        className="text-caption [&>button]:px-1"
-      />
-
-      <div className="flex items-center gap-2">
-        <Button variant="ghost" size="sm" className="-ml-3" onClick={() => onPatch(item.id, { priority: cyclePriority(item.priority) })}>
-          Priority: {PRIORITY_LABEL[item.priority]}
+      {next ? (
+        <div className="flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-ml-3"
+            onClick={() => onPatch(item.id, { priority: item.priority === 1 ? 2 : 1 })}
+            aria-label={`${item.priority === 1 ? "No rush" : "Do this first"}: ${item.title}`}
+          >
+            {item.priority === 1 ? "No rush" : "Do this first"}
+          </Button>
+          <Button variant="ghost" size="sm" className="-mr-3 ml-auto hover:text-bad" onClick={onDrop} aria-label={`Drop ${item.title}`}>
+            Drop it
+          </Button>
+        </div>
+      ) : item.status === "declined" ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="-ml-3"
+          onClick={() => onPatch(item.id, { status: "open" })}
+          aria-label={`Bring back ${item.title}`}
+        >
+          Bring it back
         </Button>
-        <Button variant="ghost" size="sm" icon={<Trash2 />} className="-mr-3 ml-auto hover:text-bad" onClick={onDelete} aria-label={`Delete ${item.title}`}>
-          Delete
-        </Button>
-      </div>
+      ) : null}
     </Card>
   );
 }
@@ -354,27 +326,25 @@ function AddWish({ onAdded }: { onAdded: () => void }) {
   const [open, setOpen] = useState(false);
   const [title, setTitle] = useState("");
   const [why, setWhy] = useState("");
-  const [priority, setPriority] = useState<WishPriority>(2);
   const [busy, setBusy] = useState(false);
   const ready = title.trim().length > 0 && why.trim().length > 0;
   // A deploy's reload waits while a wish is half written in the open sheet
-  // (lib/buildReload.ts): its fields are one-line inputs, which count only
-  // while focused, and the phone drops focus in the background (2026-09-27).
+  // (lib/buildReload.ts): its fields are one-line inputs, which count only while
+  // focused, and the phone drops focus in the background.
   useBuildReloadHold(open && (title.trim() !== "" || why.trim() !== ""));
 
   const submit = async () => {
     if (!ready || busy) return;
     setBusy(true);
     try {
-      await createWish({ title: title.trim(), why: why.trim(), priority });
+      await createWish({ title: title.trim(), why: why.trim() });
       setTitle("");
       setWhy("");
-      setPriority(2);
       setOpen(false);
-      toast({ title: "Added to my wishlist", tone: "ok" });
+      toast({ title: "On my list", tone: "ok" });
       onAdded();
     } catch (e) {
-      toast({ title: "I couldn't add that wish.", body: e instanceof Error ? e.message : undefined, tone: "bad" });
+      toast({ title: "I couldn't add that.", body: e instanceof Error ? e.message : undefined, tone: "bad" });
     } finally {
       setBusy(false);
     }
@@ -383,15 +353,15 @@ function AddWish({ onAdded }: { onAdded: () => void }) {
   return (
     <>
       <Button variant="secondary" size="sm" icon={<Plus />} onClick={() => setOpen(true)}>
-        Add a wish
+        Ask for a change
       </Button>
       <Sheet
         open={open}
         onClose={() => setOpen(false)}
-        title="Add a wish"
-        description="Something you'd like me to be able to do."
+        title="Ask for a change"
+        description="What should I do better? I pick it up in my own time, build it, test it and tell you when it's live."
         footer={
-          <Button variant="primary" className="w-full" onClick={submit} disabled={!ready} loading={busy} aria-label="Add wish">
+          <Button variant="primary" className="w-full" onClick={submit} disabled={!ready} loading={busy} aria-label="Add it">
             Add
           </Button>
         }
@@ -408,14 +378,6 @@ function AddWish({ onAdded }: { onAdded: () => void }) {
                 if (e.key === "Enter") submit();
               }}
               placeholder="So I can tell you when a package lands"
-            />
-          </Field>
-          <Field label="Priority">
-            <Segment<"1" | "2" | "3">
-              label="Priority"
-              value={String(priority) as "1" | "2" | "3"}
-              onChange={(v) => setPriority(Number(v) as WishPriority)}
-              options={PRIORITY_OPTIONS}
             />
           </Field>
         </div>

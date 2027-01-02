@@ -1,4 +1,4 @@
-// The chat's own API calls (2026-09-26 review).
+// The chat's own API calls.
 //
 // - A conversation delete may be sent as the page goes away (the undo
 //   window flushed on pagehide / hidden): it must be a keepalive request, or

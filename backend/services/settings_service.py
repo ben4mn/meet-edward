@@ -1,8 +1,10 @@
+"""The one ``settings`` row: the owner's identity prompt for Edward, their timezone and home city, the old model fields."""
+
 from sqlalchemy import select
 
 from models import Settings, SettingsUpdate
 from services.database import async_session, SettingsModel
-from services.timezone_utils import default_timezone, set_user_tz
+from services.timezone_utils import default_timezone, set_home_city, set_user_tz
 
 
 def _model_to_pydantic(db_settings: SettingsModel) -> Settings:
@@ -15,6 +17,7 @@ def _model_to_pydantic(db_settings: SettingsModel) -> Settings:
         system_prompt=db_settings.system_prompt,
         debug_streaming=bool(getattr(db_settings, "debug_streaming", False) or False),
         timezone=getattr(db_settings, "timezone", None) or default_timezone(),
+        home_city=getattr(db_settings, "home_city", None) or "",
     )
 
 
@@ -60,5 +63,6 @@ async def update_settings(settings_update: SettingsUpdate) -> Settings:
         tz_value = getattr(db_settings, "timezone", None)
         if tz_value:
             set_user_tz(tz_value)
+        set_home_city(getattr(db_settings, "home_city", None))
 
         return _model_to_pydantic(db_settings)

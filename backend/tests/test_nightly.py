@@ -1,23 +1,4 @@
-"""The 03:00 nightly: a silent reflection that skips empty days
-(proactivity spec §2.3(b), G15; 2026-10-11).
-
-It replaces the surplus queue's reflect_lite and the Sunday 09:00 reflect.
-
-* **Pre-check in code** (``nightly_has_material``): something happened
-  since the last nightly — a noticing, a ping, a verdict, a lapsed
-  intention, Ellis talking to him, a new thing Ellis said. Otherwise one
-  ledger row ("nothing new since last night") and no model call. Decay
-  still runs on Sundays.
-* **The turn**: ``wake("nightly")`` in ``edward-nightly``, 600 s (900 s on
-  Sunday), a 48K window, a policy that reaches nobody — not Ellis's phone,
-  not a chat.
-* **The pack**: weekdays the day's asks (reflect_lite's), Sundays the
-  week's (reflect's), and the noticing digest code wrote, read-only.
-* **After**: Sunday's decay pass with its stamp; contradiction triage by
-  note (one question at most). The surfaces pulse for the morning scene
-  is the scheduler's, once, after the tick's wake returns
-  (``test_proactivity_modes``) — never a second one from inside the wake.
-"""
+"""Tests for ``nightly``."""
 
 from __future__ import annotations
 
@@ -27,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.area1_fakes import fake_module, install_turn_policy
+from tests.policy_fakes import fake_module, install_turn_policy
 from tests.test_mind_service import _S, _const, _pack
 
 WEDNESDAY = datetime(2026, 10, 7, 8, 0, tzinfo=timezone.utc)  # 03:00 Wed in Springfield
@@ -48,7 +29,7 @@ def _reset(monkeypatch):
 
 class _After:
     def __init__(self):
-        self.decay, self.triage, self.pulses = [], [], []
+        self.decay, self.tidy, self.pulses = [], [], []
 
 
 def _stub(monkeypatch, ms, chat, *, now, material=True, reason="nightly"):
@@ -66,14 +47,18 @@ def _stub(monkeypatch, ms, chat, *, now, material=True, reason="nightly"):
         after.decay.append(dry_run)
         return {"candidates": 4, "retired": 1, "stamp": "2026-10-11T08:00:01"}
 
-    async def triage(limit=5, **kw):
-        after.triage.append({"limit": limit, **kw})
-        return []
+    async def tidy(**kw):
+        after.tidy.append(kw)
+        return {}
+
+    async def upkeep():
+        return None
 
     monkeypatch.setattr(ms, "decay_stale_memories", decay)
-    from services import contradiction_triage_service, expression_service
+    from services import expression_service, memory_tidy
 
-    monkeypatch.setattr(contradiction_triage_service, "triage_unresolved", triage)
+    monkeypatch.setattr(memory_tidy, "tidy", tidy)
+    monkeypatch.setattr(ms, "_sleep_upkeep", upkeep)
     monkeypatch.setattr(expression_service, "pulse_in_background", lambda reason: after.pulses.append(reason))
     recorded = []
 
@@ -107,7 +92,7 @@ async def test_no_material_is_a_ledger_row_and_no_model(monkeypatch):
     assert out["ok"] and out["skipped"]
     assert recorded == [{"source": "nightly", "outcome": "left_alone", "note": "nothing new since last night",
                          "tools": []}]
-    assert after.decay == [] and after.triage == [] and after.pulses == []
+    assert after.decay == [] and after.tidy == [] and after.pulses == []
 
 
 @pytest.mark.unit
@@ -147,17 +132,14 @@ async def test_a_weeknight_reflects_on_the_day_and_reaches_nobody(monkeypatch):
     assert kw["max_history_chars"] == 48_000
     p = kw["policy"]
     assert (p.may_reach_people, p.may_push, p.owner_asked) == (False, False, False)
-    assert p.deadline_s == 600 - 30
-    assert tuple(kw["allowed_tools"]) == ms.LEGACY_QUIET_TOOLS
+    assert p.deadline_s == ms.NIGHTLY_TIMEOUT_SECONDS - 30
     msg = kw["message"]
     assert "This is your nightly reflection" in msg
     assert "Sunday" not in msg.split("This is your nightly reflection")[1]
     assert "goal" not in msg.lower()
     assert after.decay == [], "decay is Sunday's"
-    assert after.triage == [{"limit": 5, "priority": "background", "purpose": "mind:nightly", "ask_via": "note",
-                             "max_asks": 1}]
-    assert after.pulses == [], ("the scheduler's nightly tick pulses once, after the wake returns; a second "
-                                "pulse from inside the wake ran the surfaces turn twice (integration, 2026-10-11)")
+    assert len(after.tidy) == 1, "sleep reads the day's memories again every night"
+    assert after.pulses == [], ("the scheduler's nightly tick pulses once, after the wake returns")
     assert recorded[-1]["source"] == "nightly"
 
 
@@ -177,10 +159,10 @@ async def test_sunday_reflects_on_the_week_and_runs_decay(monkeypatch):
     await _settle()
     msg = calls[0]["message"]
     assert "This is your Sunday reflection" in msg
-    assert calls[0]["policy"].deadline_s == 900 - 30
+    assert calls[0]["policy"].deadline_s == ms.NIGHTLY_SUNDAY_TIMEOUT_SECONDS - 30
     assert after.decay == [False]
     assert recorded[-1]["detail"]["decay"] == {"candidates": 4, "retired": 1, "stamp": "2026-10-11T08:00:01"}
-    assert after.triage and after.pulses == []
+    assert after.tidy and after.pulses == []
 
 
 @pytest.mark.unit
@@ -223,7 +205,7 @@ async def test_an_eval_nightly_with_its_own_pack_runs_no_after_steps(monkeypatch
                         record=False, skip_extraction=True)
     await _settle()
     assert out["ok"] and calls, "a caller's own pack is not pre-checked"
-    assert after.decay == [] and after.triage == [] and after.pulses == []
+    assert after.decay == [] and after.tidy == [] and after.pulses == []
 
 
 @pytest.mark.unit
@@ -235,8 +217,8 @@ def test_the_nightly_asks_render_from_the_reason():
     assert "Your day (the last 24 hours):" in weekday and "nightly reflection" in weekday
     assert "Your week (the last seven days):" in sunday and "Sunday reflection" in sunday
     for text in (weekday, sunday):
-        assert "Nobody is awake" in text
-        assert "do not push" in text.lower() or "never a push" in text.lower()
+        assert "Ellis is asleep" in text
+        assert "never a push" not in text.lower()
 
 
 # --------------------------------------------- nightly_has_material --
@@ -265,10 +247,10 @@ async def test_material_since_the_last_nightly(clean_db):
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("kind", ["heard", "verdict", "lapsed"])
+@pytest.mark.parametrize("kind", ["heard", "lapsed"])
 async def test_each_kind_of_material_counts(clean_db, kind):
     import services.mind_service as ms
-    from services.database import MemoryModel, UserSignalModel, async_session
+    from services.database import MemoryModel, async_session
 
     now = datetime.now(timezone.utc)
     naive = now.replace(tzinfo=None)
@@ -276,10 +258,32 @@ async def test_each_kind_of_material_counts(clean_db, kind):
         if kind == "heard":
             s.add(MemoryModel(content="Ellis: no pushes about soccer", memory_type="instruction", origin="heard",
                               about="owner"))
-        elif kind == "verdict":
-            s.add(UserSignalModel(kind="mind_verdict", ref_id="12", detail_json='{"verdict": "wrong_call"}'))
         else:
             s.add(MemoryModel(content="watch the delivery", memory_type="intention", origin="thought", about="self",
                               created_at=naive - timedelta(days=3), valid_until=naive - timedelta(hours=1)))
         await s.commit()
     assert await ms.nightly_has_material(now) is True
+
+
+# ---------------------------------------------------------------------------
+# The pages every turn reads: six of the ten were long over
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+async def test_the_nightly_sees_which_pages_ride_in_every_turn(clean_db):
+    from services import mind_service as ms
+    from services.database import DocumentModel, async_session
+
+    async with async_session() as s:
+        for i, (title, tags) in enumerate((("Trip: Lakeside, Nov 13-15, 2026", "state,project,trip"),
+                                           ("Edward: state", "state"), ("Edward: about Ellis", "state,profile"),
+                                           ("Edward: playbook", "state"), ("Paint colours", "reference"))):
+            s.add(DocumentModel(id=f"doc-{i}", title=title, content="x", tags=tags))
+        await s.commit()
+    lines = await ms._state_pages_source(WEDNESDAY)
+    assert len(lines) == 1 and "Lakeside" in lines[0] and "doc-0" in lines[0] and "state,project,trip" in lines[0]
+    text = ms.render_pack(_pack(reason="nightly", now=WEDNESDAY, state_pages=lines))
+    assert "Pages that ride in every turn" in text and "takes it out of your turns and keeps the page" in text
+    assert "Pages that ride" not in ms.render_pack(_pack(reason="nightly", now=WEDNESDAY))
+    assert "Pages that ride" not in ms.render_pack(_pack(reason="self", now=WEDNESDAY, state_pages=lines))

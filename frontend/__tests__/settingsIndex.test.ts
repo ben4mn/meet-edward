@@ -1,7 +1,6 @@
-// R/G red for the Edward tab's index — the light, render-free list of
-// panels the rail, the landing, the rooms and the A–Z page read. The
-// panels' code only loads on a panel page (settingsConfig), never with the
-// rail on every settings route.
+// For the Edward tab's index — the light, render-free list of panels the rail,
+// the landing, the rooms and the A–Z page read. The panels' code only loads on a
+// panel page (settingsConfig), never with the rail on every settings route.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -22,7 +21,10 @@ describe("SETTINGS_INDEX", () => {
   });
   it("keeps the old names findable", () => {
     assert.match(indexItem("heartbeat")!.keywords ?? "", /heartbeat/);
-    assert.match(indexItem("orchestrator")!.keywords ?? "", /orchestrator/);
+    // Workers is retired; "orchestrator" and "workers" find the sessions.
+    assert.equal(indexItem("orchestrator"), undefined);
+    assert.match(indexItem("sessions")!.keywords ?? "", /orchestrator/);
+    assert.match(indexItem("sessions")!.keywords ?? "", /workers/);
     assert.match(indexItem("mcp")!.keywords ?? "", /mcp/i);
   });
 });

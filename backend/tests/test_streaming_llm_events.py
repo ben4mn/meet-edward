@@ -110,9 +110,8 @@ async def test_stream_llm_collects_tool_calls_into_final_message() -> None:
 
 @pytest.mark.asyncio
 async def test_stream_llm_passes_tool_args_delta_through() -> None:
-    """Codex's _astream surfaces partial tool-call JSON via
-    additional_kwargs['tool_args_delta']. _stream_llm_with_events must
-    forward those as typed events so the chat loop can emit them as
+    """The adapter's _astream surfaces partial tool-call JSON via additional_kwargs['tool_args_delta'].
+    _stream_llm_with_events must forward those as typed events so the chat loop can emit them as
     EventType.TOOL_ARGS_DELTA SSE events."""
     from services.graph.streaming import _stream_llm_with_events
 

@@ -1,5 +1,5 @@
 """services/pings/fallback.py — what Edward posts when the reply turn could
-not produce an answer (pings-media-spec Appendix A10)."""
+not produce an answer."""
 
 import pytest
 
@@ -20,7 +20,7 @@ class TestTemplates:
             "incomplete", "scope_unavailable", "rate", "skills_off", "garbled"}
 
     def test_garbled_says_nothing_was_posted_and_promises_nothing_of_owner(self):
-        """A reply that was only a tool call written as text (bench §6.1)."""
+        """A reply that was only a tool call written as text."""
         text = fallback.fallback_text("garbled")
         assert "garbled" in text and "ask me again" in text.lower()
         assert "Ellis" not in text and "<" not in text
@@ -39,7 +39,7 @@ class TestTemplates:
         assert "let Ellis know" in fallback.fallback_text("spend_cap_friend")
 
     def test_unfinished_follows_a_progress_line_honestly(self):
-        """Review 2026-10-11: after "On it", a crash or the bound must say so —
+        """After "On it", a crash or the bound must say so —
         and the words stay true when the earlier send was a whole answer."""
         text = fallback.fallback_text("unfinished", detail="RuntimeError")
         assert "RuntimeError" in text and "cut off" in text and "ask me again" in text.lower()

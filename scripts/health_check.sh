@@ -26,12 +26,24 @@
 
 set -uo pipefail
 
+# ── PATH ──────────────────────────────────────────────────────────────
+# Set here, before anything runs (review 2026-10-12): the watchdog runs
+# outside Edward's sandbox and restarts things, and his shell (running as
+# the owner) can write ~/.local/bin, ~/bin and Homebrew's bin. What it runs by
+# bare name -- curl, launchctl, pgrep, lsof, gzip -- is the system's, whatever
+# PATH launchd or a terminal hands it: the system's directories first, then
+# Postgres 16's tools and Homebrew's (scripts/lib/edward-env.sh:
+# edward_service_path).
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+HEALTH_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$HEALTH_HERE/lib/edward-env.sh"
+PATH="$(edward_service_path)"
+export PATH
+
 # ── Config ────────────────────────────────────────────────────────────
 # Everything host-specific comes from the environment, then the checkout's
 # .env (launchd gives this script neither), then a default that fits a
 # fresh install (setup.sh + scripts/install-launchagents.sh).
-HEALTH_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-. "$HEALTH_HERE/lib/edward-env.sh"
 PROJECT_DIR="$EDWARD_REPO"
 BREW_PREFIX="$(edward_brew_prefix)"
 PG_BIN="$(edward_env EDWARD_PG_BIN "$BREW_PREFIX/opt/postgresql@16/bin")"
@@ -40,7 +52,6 @@ PG_LOG="$(edward_env EDWARD_PG_LOG "$BREW_PREFIX/var/log/postgresql@16.log")"
 PG_LABEL="homebrew.mxcl.postgresql@16"   # `brew services start postgresql@16`
 BACKEND_LABEL="$(edward_label backend)"
 FRONTEND_LABEL="$(edward_label frontend)"
-WORKER_LABEL="$(edward_label graph-worker)"
 # A tunnel in front of Edward (Cloudflare, ngrok …) is optional: with no
 # EDWARD_TUNNEL_LABEL there is nothing to check or restart.
 TUNNEL_LABEL="$(edward_env EDWARD_TUNNEL_LABEL "")"
@@ -101,6 +112,17 @@ BACKEND_LOG="${EDWARD_BACKEND_LOG:-/tmp/edward-backend.log}"
 BACKEND_ERROR_WINDOW_MIN=10
 SERVER_ERROR_BURST=5
 HUB_SILENT_MAX_H=6      # deep check (EDWARD_HEALTH_HUB_KIOSK): the kiosk's /api/hub/ polls stopped this long ago
+# Host pressure (deep, report only -- never a restart): swap used %,
+# the 15-min load average and the tunnel's "connection with edge closed" drops.
+SWAP_WARN_PCT=80
+CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+LOAD15_WARN="$(edward_env EDWARD_HEALTH_LOAD_WARN "$CORES")"
+TUNNEL_EDGE_WARN_PER_DAY=20
+TUNNEL_LOG="$(edward_env EDWARD_TUNNEL_LOG "")"   # cloudflared's log, when there is one
+# The rescue net (below) moves git branches in this checkout. On by itself
+# only when Edward may change his own live code (EDWARD_GUARDRAILS=off).
+RESCUE="$(edward_env EDWARD_HEALTH_RESCUE "")"
+if [ -z "$RESCUE" ] && [ "$(edward_env EDWARD_GUARDRAILS on)" = off ]; then RESCUE=on; fi
 BACKEND_ERROR_TAIL_BYTES=8388608
 
 DRY_RUN=false
@@ -294,48 +316,40 @@ checkpoint_tables_too_big() {
     [ "$bytes" -gt $(( max_gb * 1024 * 1024 * 1024 )) ]
 }
 
-# memory_pipeline_unhealthy ENTITY_TIMEOUTS ENTITY_TOTAL BUDGET_EXHAUSTED CYCLES
-# -> 0 when more than half of entity-extraction calls timed out, or more than
-# half of consolidation cycles exhausted their LLM budget, over the window
-# counted. Too few samples (under 5) is not a verdict. Pure, so testable.
+# memory_pipeline_unhealthy ENTITY_TIMEOUTS ENTITY_TOTAL
+# -> 0 when more than half of entity-extraction calls timed out over the
+# window counted. Too few samples (under 5) is not a verdict. Pure, so testable.
 memory_pipeline_unhealthy() {
-    local timeouts="${1:-0}" total="${2:-0}" exhausted="${3:-0}" cycles="${4:-0}"
-    timeouts="${timeouts:-0}"; total="${total:-0}"; exhausted="${exhausted:-0}"; cycles="${cycles:-0}"
-    if [ "$total" -ge 5 ] && [ $(( timeouts * 2 )) -gt "$total" ]; then return 0; fi
-    if [ "$cycles" -ge 5 ] && [ $(( exhausted * 2 )) -gt "$cycles" ]; then return 0; fi
-    return 1
+    local timeouts="${1:-0}" total="${2:-0}"
+    [ "$total" -ge 5 ] && [ $(( timeouts * 2 )) -gt "$total" ]
 }
 
 # memory_pipeline_window_counts  (stdin: a log window)
-# Prints "T N E C t n e c <restart>": entity timeouts / entity calls,
-# consolidation budget exhaustions / cycles over the whole window, the same
-# four since the last backend restart in it (the whole window when there is
-# none), and that restart's time -- the stamped line just before uvicorn's
-# "Started server process", i.e. when the old process stopped -- or nothing.
+# Prints "T N t n <restart>": entity timeouts / entity calls over the whole
+# window, the same two since the last backend restart in it (the whole window
+# when there is none), and that restart's time -- the stamped line just before
+# uvicorn's "Started server process", i.e. when the old process stopped -- or
+# nothing.
 memory_pipeline_window_counts() {
     awk '
         /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/ { t = substr($0, 1, 19) }
-        /Started server process \[/ { restart = t; st = 0; sn = 0; se = 0; sc = 0; next }
+        /Started server process \[/ { restart = t; st = 0; sn = 0; next }
         /\[ENTITY\] timed out/     { T++; N++; st++; sn++ }
         /\[ENTITY\] ok /           { N++; sn++ }
-        /LLM budget exhausted/     { E++; se++ }
-        /consolidation cycle complete/ { C++; sc++ }
-        END { printf "%d %d %d %d %d %d %d %d %s\n", T, N, E, C, st, sn, se, sc, restart }
+        END { printf "%d %d %d %d %s\n", T, N, st, sn, restart }
     '
 }
 
-# memory_pipeline_verdict T N E C t n e c <restart>
+# memory_pipeline_verdict T N t n <restart>
 # Prints one line; returns 0 (fine) or 1 (a problem). The window is judged
-# by memory_pipeline_unhealthy. When a restart falls inside it and every
-# failing measure has had no failure since (2026-09-27 08:00: "entity
-# timeouts 18/29" in 24h, all before the 23:50 deploy, 0/23 after), the line
-# says so; it stops being a problem only once each failing measure has five
-# clean samples since, so a restart minutes before the check hides nothing.
+# by memory_pipeline_unhealthy. When a restart falls inside it and nothing
+# has failed since, the line says so; it stops being a problem only once
+# there are five clean samples since, so a restart minutes before the check
+# hides nothing.
 memory_pipeline_verdict() {
-    local T="${1:-0}" N="${2:-0}" E="${3:-0}" C="${4:-0}" t="${5:-0}" n="${6:-0}" e="${7:-0}" c="${8:-0}" restart="${9:-}"
-    local counts="entity timeouts ${T}/${N}, consolidation budget exhausted ${E}/${C} in 24h"
-    local since="since then entity timeouts ${t}/${n}, budget exhausted ${e}/${c}"
-    if ! memory_pipeline_unhealthy "$T" "$N" "$E" "$C"; then
+    local T="${1:-0}" N="${2:-0}" t="${3:-0}" n="${4:-0}" restart="${5:-}"
+    local counts="entity timeouts ${T}/${N} in 24h" since="since then ${t}/${n}"
+    if ! memory_pipeline_unhealthy "$T" "$N"; then
         echo "$counts"
         return 0
     fi
@@ -343,22 +357,11 @@ memory_pipeline_verdict() {
         echo "$counts"
         return 1
     fi
-    local entity_bad=false budget_bad=false predate=true settled=true
-    if [ "$N" -ge 5 ] && [ $(( T * 2 )) -gt "$N" ]; then entity_bad=true; fi
-    if [ "$C" -ge 5 ] && [ $(( E * 2 )) -gt "$C" ]; then budget_bad=true; fi
-    if [ "$entity_bad" = true ]; then
-        [ "$t" -eq 0 ] || predate=false
-        [ "$n" -ge 5 ] || settled=false
-    fi
-    if [ "$budget_bad" = true ]; then
-        [ "$e" -eq 0 ] || predate=false
-        [ "$c" -ge 5 ] || settled=false
-    fi
-    if [ "$predate" != true ]; then
+    if [ "$t" -gt 0 ]; then
         echo "$counts ($since, the backend restart at ${restart})"
         return 1
     fi
-    if [ "$settled" = true ]; then
+    if [ "$n" -ge 5 ]; then
         echo "$counts -- all before the backend restart at ${restart}; $since"
         return 0
     fi
@@ -434,17 +437,15 @@ stamp_epoch() {
 # too -- the Edward tab and the House room read /api/hub/health on every
 # open, Today's "Log given" posts /api/hub/care, the Hub Photos panel lists,
 # uploads and deletes /api/hub/photos -- and the first version counted any
-# of it: replayed on the 2026-09-27 08:00 log, with the kiosk dark 36 h+, it
-# said "last polled 0h ago" because the owner had opened the Edward tab at
-# 07:13.
+# of it, so a phone opening the app hid a kiosk that had been dark for a day.
 #
 # ADAPT: assumes the hub is a dedicated kiosk that polls these routes.
 #   How it works here: a wall tablet or Raspberry Pi runs /hub full screen;
-#   its board, canvas, who, lists, settings and screensaver polls are the
+#   its board, canvas, who, lists, settings, live and screensaver polls are the
 #   only requests counted, so a phone opening the app never hides a dark kiosk.
 #   To adapt: set EDWARD_HEALTH_HUB_KIOSK=1 to turn the check on; change
 #   HUB_KIOSK_REQUEST if your kiosk polls other routes.
-HUB_KIOSK_REQUEST='"[A-Z]+ /api/hub/((board|canvas|who|lists|settings)[ ?/]|photos[?]seed=)'
+HUB_KIOSK_REQUEST='"[A-Z]+ /api/hub/((board|canvas|who|lists|settings|live)[ ?/]|photos[?]seed=)'
 hub_kiosk_verdict() {
     local max="$1" now="${2:-$(date +%s)}" seen first last secs age_h
     seen="$(awk -v kiosk="$HUB_KIOSK_REQUEST" '
@@ -553,6 +554,284 @@ email_verdict() {
     esac
 }
 
+# ── The rescue net (2026-11-23) ─────────────────────────────────────────
+# With EDWARD_GUARDRAILS=off Edward may change his own live code. A change
+# that stops the backend booting must not stop him for good, and must never
+# cost work, so this runs then (or with EDWARD_HEALTH_RESCUE=on), and never
+# otherwise: it moves git branches in this checkout.
+# While the backend answers and the checkout is clean, HEAD is stamped as
+# the last good commit. When the backend has failed RESCUE_AFTER_RESTARTS
+# restarts in the window and the checkout differs from that commit (another
+# HEAD, or uncommitted changes), the rescue: stash every uncommitted change
+# (untracked files too), check the last good commit out on a new
+# rescue/<stamp> branch (the old branch keeps its commits), kickstart the
+# backend, and leave a note saying exactly that -- in the state dir and in
+# Edward's home (RESCUE.md). One rescue at a time: rescue-active holds until
+# someone removes it (the note says how). Nothing is ever deleted or reset.
+RESCUE_AFTER_RESTARTS="${EDWARD_RESCUE_AFTER_RESTARTS:-2}"
+
+_rescue_log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "${LOG_FILE:-/dev/null}" 2>/dev/null; }
+
+# stamp_last_good <repo>: the commit the RUNNING backend booted from ->
+# $STATE_DIR/last-good-commit, and only once it has been healthy on it for
+# two checks in a row. The backend writes "<sha> clean|dirty <pid>" to
+# $STATE_DIR/boot-commit at every start (services/boot_stamp.py), so a HEAD
+# committed while an old process kept answering -- one that never booted --
+# is never stamped; nor is a boot from a dirty tree (not a commit anyone can
+# go back to), nor a checkout that is dirty or has moved on now.
+stamp_last_good() {
+    local repo="$1" head boot_sha boot_state prev
+    read -r boot_sha boot_state _ < "$STATE_DIR/boot-commit" 2>/dev/null || return 1
+    boot_sha="$(printf %s "$boot_sha" | tr -dc '0-9a-f')"
+    if [ -z "$boot_sha" ] || [ "$boot_state" != clean ]; then forget_healthy_streak; return 1; fi
+    head="$(git -C "$repo" rev-parse HEAD 2>/dev/null)" || return 1
+    if [ "$head" != "$boot_sha" ] || [ -n "$(git -C "$repo" status --porcelain 2>/dev/null)" ]; then
+        forget_healthy_streak; return 1
+    fi
+    mkdir -p "$STATE_DIR"
+    prev="$(head -1 "$STATE_DIR/healthy-on" 2>/dev/null)"
+    printf '%s\n' "$boot_sha" > "$STATE_DIR/healthy-on"
+    [ "$prev" = "$boot_sha" ] || return 1   # the first healthy check on this boot: wait for the next
+    printf '%s\n' "$boot_sha" > "$STATE_DIR/last-good-commit"
+}
+
+# forget_healthy_streak: a check that wasn't healthy (or can't count) ends
+# the run of healthy checks.
+forget_healthy_streak() { rm -f "$STATE_DIR/healthy-on" 2>/dev/null; return 0; }
+
+# rescue_due <state_dir> [service]: 0 when the backend (or service) has had RESCUE_AFTER_RESTARTS
+# restarts within RESTART_WINDOW.
+rescue_due() {
+    local f="$1/restarts-${2:-backend}" now ts recent=0
+    [ -f "$f" ] || return 1
+    now="$(date +%s)"
+    while read -r ts; do
+        [ -n "$ts" ] || continue
+        [ $(( now - ts )) -lt "${RESTART_WINDOW:-3600}" ] && recent=$(( recent + 1 ))
+    done < "$f"
+    [ "$recent" -ge "$RESCUE_AFTER_RESTARTS" ]
+}
+
+# ── A change of Edward's own going live (scripts/self_rollout.py) ─────
+# It runs from the copy beside its state, which his sandboxed shell cannot
+# write. A rollout that died (a reboot, a kill) is ended here by going back;
+# so is one that broke a service within a day of going live.
+ROLLOUT_DIR="$(edward_expand_home "$(edward_env EDWARD_COMPUTER_DIR "$HOME/.edward-computer")")/rollout"
+
+# rollout <verb...>: 1 when there is nothing to do, else its own exit code
+# (3 alive, 10 went back, 11 needs a person).
+rollout() {
+    [ -f "$ROLLOUT_DIR/current.json" ] && [ -f "$ROLLOUT_DIR/self_rollout.py" ] || return 1
+    local py="$PROJECT_DIR/backend/.venv/bin/python" rc
+    [ -x "$py" ] || py=python3
+    "$py" "$ROLLOUT_DIR/self_rollout.py" "$@" >> "$ROLLOUT_DIR/watchdog.log" 2>&1; rc=$?
+    [ "$rc" -eq 0 ] && return 1
+    return "$rc"
+}
+
+# rollout_busy: 0 while a change is being put live. Before it touches the
+# checkout ("checking") the watchdog goes on as usual.
+rollout_busy() {
+    rollout finish
+    case $? in
+        3) ! grep -q '"phase": "checking"' "$ROLLOUT_DIR/current.json" ;;
+        10) repaired "a change to Edward's own code was cut off half way, so it was taken back"; return 1 ;;
+        1) return 1 ;;
+        *) problem "a change to Edward's own code was cut off half way and could not be taken back -- see $ROLLOUT_DIR/watchdog.log"; return 1 ;;
+    esac
+}
+
+# rollout_back <backend|frontend>: 0 when the service was down because of a
+# change of his from the last day, and the version before answers again.
+rollout_back() {
+    rescue_due "$STATE_DIR" "$1" || return 1
+    rollout back "$1" --why "the $1 stopped answering"
+    case $? in
+        10) repaired "took back Edward's last change to himself: the $1 had stopped answering"; return 0 ;;
+        11) problem "took back Edward's last change to himself, and the $1 still does not answer -- see $ROLLOUT_DIR/watchdog.log" ;;
+    esac
+    return 1
+}
+
+# rescue_backend <repo>: 0 when it rescued and the backend answers, 2 when it
+# rescued and the backend still doesn't (the note says so), 1 when there was
+# nothing to do.
+rescue_backend() {
+    local repo="$1" good head dirty branch stamp note stash_line="" came_up=no i
+    if [ -f "$STATE_DIR/rescue-active" ]; then
+        _rescue_log "rescue: one is already active ($(head -1 "$STATE_DIR/rescue-active")) -- not again"
+        return 1
+    fi
+    good="$(head -1 "$STATE_DIR/last-good-commit" 2>/dev/null | tr -dc '0-9a-f')"
+    if [ -z "$good" ]; then
+        _rescue_log "rescue: no last good commit recorded -- nothing to go back to"
+        return 1
+    fi
+    head="$(git -C "$repo" rev-parse HEAD 2>/dev/null)" || return 1
+    dirty="$(git -C "$repo" status --porcelain 2>/dev/null)"
+    if [ "$head" = "$good" ] && [ -z "$dirty" ]; then
+        _rescue_log "rescue: the code is the last good commit -- not a code problem"
+        return 1
+    fi
+    branch="$(git -C "$repo" rev-parse --abbrev-ref HEAD 2>/dev/null)"
+    stamp="$(date +%Y%m%d-%H%M%S)"
+    if [ "${DRY_RUN:-false}" = true ]; then
+        _rescue_log "DRY-RUN rescue: would stash, check out $good on rescue/$stamp and restart"
+        return 1
+    fi
+    if [ -n "$dirty" ]; then
+        git -C "$repo" stash push -u -m "edward-rescue $stamp: uncommitted changes when the backend would not boot" \
+            >/dev/null 2>&1 || { _rescue_log "rescue: git stash failed -- stopping, nothing changed"; return 1; }
+        stash_line="$(git -C "$repo" stash list 2>/dev/null | grep -m1 "edward-rescue $stamp" | cut -d: -f1)"
+    fi
+    if ! git -C "$repo" checkout -q -b "rescue/$stamp" "$good" >/dev/null 2>&1; then
+        _rescue_log "rescue: git checkout of $good failed${stash_line:+ (your changes are in $stash_line)}"
+        return 1
+    fi
+    printf '%s\n' "$stamp" > "$STATE_DIR/rescue-active"
+    launchctl kickstart -k "gui/$(id -u)/${BACKEND_LABEL:-com.meet-edward.backend}" >/dev/null 2>&1
+    for i in $(seq 1 45); do
+        sleep 2
+        if [[ "$(curl -s -o /dev/null -w '%{http_code}' -m 5 http://localhost:8000/api/auth/status 2>/dev/null)" =~ ^[23] ]]; then
+            came_up=yes; break
+        fi
+    done
+    note="$STATE_DIR/rescue-note.md"
+    {
+        echo "# The watchdog rescued the backend ($stamp)"
+        echo
+        echo "The backend would not come up after $RESCUE_AFTER_RESTARTS restarts, and the code in $repo had"
+        echo "changed since the last commit that ran healthy. What the watchdog did, and nothing else:"
+        echo
+        if [ -n "$stash_line" ]; then
+            echo "1. Stashed every uncommitted change, untracked files too: $stash_line (\"edward-rescue $stamp\")."
+        else
+            echo "1. There were no uncommitted changes to stash."
+        fi
+        echo "2. Checked out the last good commit $good on a new branch rescue/$stamp."
+        echo "   ${branch:-the old branch} still points at $head -- nothing was deleted or reset."
+        echo "3. Restarted the backend: it $([ "$came_up" = yes ] && echo "is answering again" || echo "is STILL NOT answering -- this is not (only) the code; see /tmp/edward-backend.log")."
+        echo
+        echo "To go back once the problem is fixed:"
+        echo "    cd $repo && git checkout ${branch:-main}${stash_line:+ && git stash pop}"
+        echo "    (git checkout main if the branch above was detached), then fix, commit, and restart."
+        echo "Then remove $STATE_DIR/rescue-active so the watchdog can rescue again."
+        echo "The last lines of /tmp/edward-backend.log usually say what broke."
+    } > "$note"
+    if [ -n "${EDWARD_HOME:-}" ] || [ -d "$HOME/edward-home" ]; then
+        cp "$note" "${EDWARD_HOME:-$HOME/edward-home}/RESCUE.md" 2>/dev/null || true
+    fi
+    _rescue_log "RESCUED backend: $head${dirty:+ (+uncommitted, stashed)} -> $good on rescue/$stamp; up=$came_up; note $note"
+    [ "$came_up" = yes ] && return 0
+    return 2
+}
+
+# ── Host pressure (deep) ───────────────────────────────────────
+# Warnings, not problems: a hot or swapping Mac, or a tunnel whose edge
+# connections keep dropping, is worth a line in the morning log and in
+# status.json's "warnings", never a restart and never "unhealthy". Every
+# reading comes from a bare
+# name (sysctl, uptime, ps) so the tests can stub it.
+WARNINGS=()
+_hp_log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "${LOG_FILE:-/dev/null}"; }
+warn() { WARNINGS+=("$1"); _hp_log "WARN     $1"; }
+
+check_swap() {
+    local line pct
+    line="$(sysctl vm.swapusage 2>/dev/null)"
+    pct="$(echo "$line" | awk '{
+        for (i = 1; i <= NF; i++) {
+            if ($i == "total") { t = $(i + 2) } else if ($i == "used") { u = $(i + 2) }
+        }
+        t += 0; u += 0
+        if (t > 0) printf "%d %d %d", u * 100 / t, u, t }')"
+    if [ -z "$pct" ]; then
+        _hp_log "swap ok: no swap in use (${line:-no reading})"
+        return 0
+    fi
+    set -- $pct
+    if [ "$1" -ge "$SWAP_WARN_PCT" ]; then
+        warn "SWAP ${1}% used (${2} of ${3} MB; warn at ${SWAP_WARN_PCT}%) -- this Mac is short of memory"
+    else
+        _hp_log "swap ok: ${1}% used (${2} of ${3} MB)"
+    fi
+}
+
+check_load() {
+    local load15 top
+    load15="$(uptime 2>/dev/null | awk '{ sub(/.*load averages?: */, ""); gsub(/,/, " "); print $3 }')"
+    if [ -z "$load15" ]; then _hp_log "load: no reading"; return 0; fi
+    if awk -v l="$load15" -v w="$LOAD15_WARN" 'BEGIN { exit !(l + 0 >= w + 0) }'; then
+        top="$(ps -Ao pcpu,comm -r 2>/dev/null | awk 'NR > 1 && n < 3 {
+            c = $2; for (i = 3; i <= NF; i++) c = c " " $i
+            sub(/.*\//, "", c); printf "%s%s %s%%", (n ? ", " : ""), c, $1; n++ }')"
+        warn "LOAD 15-min average ${load15} (warn at ${LOAD15_WARN} on ${CORES} cores); top CPU: ${top:-unknown}"
+    else
+        _hp_log "load ok: 15-min average ${load15}"
+    fi
+}
+
+# Counts the tunnel's dropped edge connections written since the last deep
+# check. cloudflared logs each drop twice ("Serve tunnel error" then
+# "Connection terminated"); only the first is counted. The mark file holds the
+# log's inode and size at the last check: a new inode or a shorter file
+# (rotated or truncated) is read from its start.
+check_tunnel_edge() {
+    local log="$TUNNEL_LOG" mark="$STATE_DIR/tunnel-edge.mark" inode size m_inode=0 m_size=0 count days limit
+    if [ ! -f "$log" ]; then _hp_log "tunnel edge: no log at $log"; return 0; fi
+    inode="$(file_inode "$log")"; size="$(file_size "$log")"
+    if [ -f "$mark" ]; then
+        read -r m_inode m_size < "$mark" 2>/dev/null
+        days=$(( ( $(date +%s) - $(file_mtime "$mark") ) / 86400 ))
+    fi
+    [ "${days:-0}" -lt 1 ] && days=1
+    if [ "$m_inode" != "$inode" ] || [ "${m_size:-0}" -gt "$size" ] 2>/dev/null; then m_size=0; fi
+    count="$(tail -c +"$(( m_size + 1 ))" "$log" 2>/dev/null | grep -c 'Serve tunnel error.*connection with edge closed')"
+    echo "$inode $size" > "$mark" 2>/dev/null
+    limit=$(( TUNNEL_EDGE_WARN_PER_DAY * days ))
+    if [ "${count:-0}" -gt "$limit" ]; then
+        warn "TUNNEL ${count} edge connections closed since the last check (${days}d; warn above ${TUNNEL_EDGE_WARN_PER_DAY}/day) -- see $log"
+    else
+        _hp_log "tunnel edge ok: ${count:-0} edge connections closed since the last check (${days}d)"
+    fi
+}
+
+http_ok() {  # url -- accepts 2xx/3xx (Edward redirects unauthenticated to /login)
+    local code
+    code="$(curl -s -o /dev/null -w '%{http_code}' -m "${2:-15}" "$1" 2>/dev/null)"
+    [[ "$code" =~ ^[23] ]]
+}
+
+# ── Tier 1: Backend ───────────────────────────────────────────────────
+# One failed probe is not a dead backend (2026-12-21): under load a single
+# 15 s probe timed out and the watchdog restarted a live backend. A miss is
+# probed again after BACKEND_REPROBE_S, in the same run (the next run is 5 min
+# away, and launchd's KeepAlive already respawns a backend that exits), and
+# only two misses in a row restart it.
+BACKEND_REPROBE_S="${EDWARD_HEALTH_BACKEND_REPROBE_S:-20}"
+check_backend() {
+    if http_ok "http://localhost:8000/api/auth/status"; then return 0; fi
+    log "backend missed one probe on :8000 -- probing again in ${BACKEND_REPROBE_S}s"
+    sleep "$BACKEND_REPROBE_S"
+    if http_ok "http://localhost:8000/api/auth/status"; then
+        log "backend answered the second probe -- slow, not down; not restarting"
+        return 0
+    fi
+    detected "backend is not responding on :8000 (two probes in a row)"
+    kickstart "$BACKEND_LABEL" backend || return 1
+    local i
+    BACKEND_RESTARTED=true
+    for i in $(seq 1 45); do
+        sleep 2
+        if http_ok "http://localhost:8000/api/auth/status" 5; then
+            repaired "backend restarted and responding"
+            return 0
+        fi
+    done
+    problem "backend still down after restart -- see /tmp/edward-backend.log"
+    return 1
+}
+
 [ -n "${HEALTH_CHECK_LIB_ONLY:-}" ] && return 0
 
 # ── Reporting ─────────────────────────────────────────────────────────
@@ -600,13 +879,6 @@ kickstart() {
 launchd_pid() {
     launchctl list 2>/dev/null | awk -v l="$1" '$3==l {print $1}'
 }
-
-http_ok() {  # url -- accepts 2xx/3xx (Edward redirects unauthenticated to /login)
-    local code
-    code="$(curl -s -o /dev/null -w '%{http_code}' -m "${2:-15}" "$1" 2>/dev/null)"
-    [[ "$code" =~ ^[23] ]]
-}
-
 # ── Tier 0: PostgreSQL ────────────────────────────────────────────────
 pg_up() { "$PG_BIN/pg_isready" -q -h "$DB_HOST" -p "$DB_PORT" 2>/dev/null; }
 
@@ -647,24 +919,6 @@ check_postgres_query() {
         problem "PostgreSQL is listening but the '$DB_NAME' database is not queryable"
         return 1
     fi
-}
-
-# ── Tier 1: Backend ───────────────────────────────────────────────────
-check_backend() {
-    if http_ok "http://localhost:8000/api/auth/status"; then return 0; fi
-    detected "backend is not responding on :8000"
-    kickstart "$BACKEND_LABEL" backend || return 1
-    local i
-    BACKEND_RESTARTED=true
-    for i in $(seq 1 45); do
-        sleep 2
-        if http_ok "http://localhost:8000/api/auth/status" 5; then
-            repaired "backend restarted and responding"
-            return 0
-        fi
-    done
-    problem "backend still down after restart -- see /tmp/edward-backend.log"
-    return 1
 }
 
 # ── Tier 2: Frontend ──────────────────────────────────────────────────
@@ -719,31 +973,6 @@ check_tunnel() {
     fi
     problem "public URL still unreachable after tunnel restart"
     return 1
-}
-
-# ── Tier 4: graph worker ──────────────────────────────────────────────
-# Optional (scripts/install-launchagents.sh --with-graph): checked only when
-# its LaunchAgent is loaded and GRAPHITI_ENABLED is on -- with the flag off
-# the worker exits by design (backend/start-graph-worker.sh).
-check_worker() {
-    edward_launchd_loaded "$WORKER_LABEL" || return 0
-    case "$(edward_env GRAPHITI_ENABLED false)" in
-        1|true|yes|on) ;;
-        *) return 0 ;;
-    esac
-    local pid
-    pid="$(launchd_pid "$WORKER_LABEL")"
-    if [ -z "$pid" ] || [ "$pid" = "-" ]; then
-        detected "graph-worker is not running"
-        kickstart "$WORKER_LABEL" worker || return 1
-        sleep 5
-        pid="$(launchd_pid "$WORKER_LABEL")"
-        if [ -n "$pid" ] && [ "$pid" != "-" ]; then
-            repaired "graph-worker restarted"
-        else
-            problem "graph-worker still not running after restart"
-        fi
-    fi
 }
 
 # ── Deep checks (daily) ───────────────────────────────────────────────
@@ -819,16 +1048,14 @@ check_checkpoint_bloat() {
 }
 
 check_memory_pipeline() {
-    # Counts over the last 24h of the backend log. Entity extraction timed
-    # out 27 times in 29 and 8 of 24 consolidation cycles ran out of budget
-    # before the 2026-09-05 remediation; nobody noticed for weeks. The
-    # window keeps bare lines by the stamp above them (log_window) and is
-    # split at the last backend restart, so problems a deploy already ended
-    # say so (memory_pipeline_verdict).
+    # Counts over the last 24h of the backend log. The window keeps bare
+    # lines by the stamp above them (log_window) and is split at the last
+    # backend restart, so problems a restart already ended say so
+    # (memory_pipeline_verdict).
     [ -f "$BACKEND_LOG" ] || return 0
     local verdict
     # Log prefixes are local time, so the window boundary must be too.
-    # shellcheck disable=SC2046  # the nine counts are meant to split
+    # shellcheck disable=SC2046  # the five counts are meant to split
     if verdict="$(memory_pipeline_verdict $(log_window "$(stamp_minutes_ago 1440)" < "$BACKEND_LOG" \
                   | memory_pipeline_window_counts))"; then
         log "memory pipeline ok: $verdict"
@@ -886,7 +1113,7 @@ check_hub_kiosk() {
     # Reported, never repaired: the kiosk is a device on the LAN, nothing on
     # the host Mac can turn it back on. Only the kiosk's own polls count (see
     # hub_kiosk_verdict), so the phone opening the Edward tab no longer hides
-    # a dark Pi; a /hub page left open in a browser elsewhere still would --
+    # a dark kiosk; a /hub page left open in a browser elsewhere still would --
     # a silence detector, not a roll call.
     [ -f "$BACKEND_LOG" ] || return 0
     local verdict
@@ -937,6 +1164,11 @@ done
 
 log "=== health check start (deep=$DEEP dry-run=$DRY_RUN) ==="
 
+if [ "$DRY_RUN" != true ] && rollout_busy; then
+    log "a change to Edward's own code is going live -- nothing is restarted meanwhile"
+    exit 0
+fi
+
 # Dependency order: repair the floor before the storeys above it.
 if check_postgres; then
     check_postgres_query
@@ -945,12 +1177,23 @@ if check_postgres; then
     # backend that answers -- a dead backend is its own problem.
     if check_backend; then
         BACKEND_OK=true
+        [ "$RESCUE" = on ] && stamp_last_good "$PROJECT_DIR"
         check_scheduler
         check_backend_errors
+    else
+        forget_healthy_streak
     fi
-    check_frontend
+    if [ "$BACKEND_OK" != true ] && [ "$DRY_RUN" != true ] && rollout_back backend; then BACKEND_OK=true; fi
+    if [ "$RESCUE" = on ] && [ "$BACKEND_OK" != true ] && [ "$DRY_RUN" != true ] && rescue_due "$STATE_DIR"; then
+        rescue_backend "$PROJECT_DIR"
+        case $? in
+            0) BACKEND_OK=true
+               repaired "rescued the backend onto the last good commit -- see $STATE_DIR/rescue-note.md" ;;
+            2) problem "rescued the code onto the last good commit but the backend is still down -- see $STATE_DIR/rescue-note.md" ;;
+        esac
+    fi
+    check_frontend || { [ "$DRY_RUN" != true ] && rollout_back frontend && FRONTEND_OK=true; }
     check_tunnel
-    check_worker
 else
     log "skipping app checks -- Postgres is down, restarting the app cannot help"
 fi
@@ -964,6 +1207,9 @@ if [ "$DEEP" = true ]; then
     check_memory_pipeline
     check_proactivity
     [ -n "$HEALTH_HUB_KIOSK" ] && check_hub_kiosk
+    check_swap
+    check_load
+    [ -n "$TUNNEL_LOG" ] && check_tunnel_edge
     # Asked only of a backend that answered: a dead backend is its own problem.
     [ -n "$HEALTH_EMAIL" ] && [ "$BACKEND_OK" = true ] && check_email
 fi
@@ -979,6 +1225,8 @@ fi
     for i in "${!REPAIRS[@]}"; do [ "$i" -gt 0 ] && printf ','; printf '"%s"' "${REPAIRS[$i]//\"/}"; done
     printf '],"problems":['
     for i in "${!PROBLEMS[@]}"; do [ "$i" -gt 0 ] && printf ','; printf '"%s"' "${PROBLEMS[$i]//\"/}"; done
+    printf '],"warnings":['
+    for i in "${!WARNINGS[@]}"; do [ "$i" -gt 0 ] && printf ','; printf '"%s"' "${WARNINGS[$i]//\"/}"; done
     printf ']}\n'
 } > "$STATUS_FILE"
 

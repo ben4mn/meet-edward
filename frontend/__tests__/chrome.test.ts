@@ -1,4 +1,4 @@
-// R/G red for the phone "focus mode" in chat.
+// For the phone "focus mode" in chat.
 //
 // On a phone the header and the bottom dock eat a third of the screen once
 // the keyboard is up. When Ellis taps into the composer on /chat, both fold
@@ -23,10 +23,9 @@ describe("shouldHideChrome", () => {
   });
 });
 
-// The notification prompt must never sit over the dock or the composer
-// (2026-09-26): on the phone it rides above the dock, except on chat where
-// the composer lives there, so it goes under the presence bar; while Ellis is
-// typing it waits.
+// The notification prompt must never sit over the dock or the composer: on the
+// phone it rides above the dock, except on chat where the composer lives there,
+// so it goes under the presence bar; while Ellis is typing it waits.
 import { promptPlacement, shellBottomInset } from "../lib/chrome.ts";
 
 describe("promptPlacement", () => {

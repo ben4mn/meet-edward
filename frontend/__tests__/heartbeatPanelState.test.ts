@@ -1,4 +1,4 @@
-// R/G red for the display heartbeat panel's interactive state.
+// For the display heartbeat panel's interactive state.
 //
 // Extracted into a pure module so the React component stays a thin
 // shell. Reducer + filter helper live in

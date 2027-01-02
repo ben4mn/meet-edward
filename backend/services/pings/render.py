@@ -1,5 +1,5 @@
 """The ping turn's trigger: what Edward reads when someone asks him something
-in an iMessage chat (AREA 3, 2026-10-11; docs/architecture/pings.md).
+in an iMessage chat (docs/architecture/pings.md).
 
 Pure. The runner gathers (the thread, the roster, the media, the links) and
 this lays it out:
@@ -129,10 +129,10 @@ def _from_line(*, kind: str, from_owner: bool, sender_label: str, sender_known: 
         return f"From: {owner}, in their own chat with you"
     if from_owner:
         if kind == "reply_to_edward":
-            return f"From: {owner} (they replied to one of your messages)"
-        return f"From: {owner} (they wrote @Edward)"
-    who = (f"{sender_label}, a contact (not {owner})" if sender_known
-           else f"{sender_label} (not in {owner}'s contacts — not {owner})")
+            return f"From: {owner_name()} (they replied to one of your messages)"
+        return f"From: {owner_name()} (they wrote @Edward)"
+    who = (f"{sender_label}, not {owner_name()} (the number is saved, so likely someone {owner_name()} knows)" if sender_known
+           else f"{sender_label}, not {owner_name()} (the number is not saved)")
     if kind == "reply_to_edward":
         return (f"From: {who} — replied to one of your messages, which to them came from {owner}'s phone, "
                 f"so it may be meant for {owner}")
@@ -149,14 +149,16 @@ def _speaker(line: Mapping[str, Any], names: Mapping[str, str]) -> tuple[str, bo
 
 def _thread_lines(thread: Sequence[Mapping[str, Any]], *, names: Mapping[str, str], tz: tzinfo,
                   ref: datetime, skip_rowid: Optional[int]) -> list[str]:
-    lines = []
+    from services.imessage_read_state import arrival_notes
+
+    lines, arrived = [], arrival_notes(thread)
     for item in thread:
         if skip_rowid is not None and item.get("rowid") == skip_rowid:
             continue
         ts = item.get("timestamp")
         when = _when(_local(ts, tz), ref) if isinstance(ts, datetime) else "?"
         label, trusted = _speaker(item, names)
-        text = _clip(item.get("text") or "", LINE_MAX)
+        text = _clip(item.get("text") or "", LINE_MAX) + arrived.get(item.get("rowid"), "")
         lines.append(f"  {when} {label}: {text}" if trusted else f"  {when} {untrusted(text, label)}")
     lines = lines[-THREAD_LINES:]
     kept: list[str] = []
@@ -189,10 +191,10 @@ def build_trigger(*, text: Optional[str] = None, asked_at: Optional[datetime] = 
                   pending: Sequence[str] = (),
                   known: Sequence[str] = (), attempt: Optional[int] = None, max_attempts: int = 2,
                   last_error: Any = None, now: Optional[datetime] = None, tz: Optional[tzinfo] = None,
-                  channel: str = "iMessage", legacy: Optional[bool] = None,
+                  channel: str = "iMessage",
                   ping: Optional[Mapping[str, Any]] = None, row: Optional[Mapping[str, Any]] = None,
                   participants: Sequence[Mapping[str, Any]] = (), attachment_lines: Sequence[str] = (),
-                  safe_memories: Sequence[str] = (), attempts: Optional[int] = None) -> str:
+                  safe_memories: Sequence[str] = (), attempts: Optional[int] = None, lately: str = "") -> str:
     """The trigger message for one ping. ``asked_at``/``now`` naive are UTC.
 
     ``thread`` is ``get_chat_thread``'s dicts (``by_edward`` marks Edward's
@@ -201,7 +203,7 @@ def build_trigger(*, text: Optional[str] = None, asked_at: Optional[datetime] = 
     to attach; ``pending`` the labels of media that was still being
     converted when the turn began; ``links`` are ``media.links.read_links``
     results; ``known`` is optional lines Edward may know (rendered only when
-    given).
+    given); ``lately`` is ``recent_self``'s block for whoever reads the answer.
 
     The runner may instead pass the ping row itself (``ping``/``row``), the
     roster as ``participants`` (``{"handle", "name"}``), the media labels as
@@ -241,7 +243,7 @@ def build_trigger(*, text: Optional[str] = None, asked_at: Optional[datetime] = 
 
     out = [f"[PING] {_clock(asked_local)}, {asked_local.strftime('%a %b')} {asked_local.day} — {channel}",
            _chat_line(chat_identifier=chat_identifier, chat_name=chat_name, is_group=is_group, roster=roster,
-                      kind=kind, sender_label=sender_label, reply_call=tool_names(legacy)["reply_call"]),
+                      kind=kind, sender_label=sender_label, reply_call=tool_names()["reply_call"]),
            _from_line(kind=kind, from_owner=from_owner, sender_label=sender_label, sender_known=sender_known)]
     if attempt and attempt > 1:
         out.append(f"(Retry {attempt} of {max_attempts} — the last attempt stopped: {_class_name(last_error)}. "
@@ -268,17 +270,18 @@ def build_trigger(*, text: Optional[str] = None, asked_at: Optional[datetime] = 
         out += ["", "Links in the message (read for you):", *(_link_block(link) for link in links)]
     if known:
         out += ["", "What you may know here:", *(f"  - {k}" for k in known)]
+    if lately:
+        out += ["", lately]
     return "\n".join(out)
 
 
-def instructions_block(lines: Optional[Sequence[str]], *, legacy: Optional[bool] = None) -> str:
-    """The owner's own standing instructions for a friend's ping turn (review
-    2026-10-11: the mention wake's pack opened with them, and they outrank a
+def instructions_block(lines: Optional[Sequence[str]]) -> str:
+    """The owner's own standing instructions for a friend's ping turn (they outrank a
     mention). ``None``: they could not be read, and the turn is told so.
     Pure but for the toolset check and the owner's name."""
     from services.pings.prompt import tool_names
 
-    names = tool_names(legacy)
+    names = tool_names()
     stand_down, tell = names["stand_down"], names["tell_owner_short"]
     owner = owner_name()
     if lines is None:

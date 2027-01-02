@@ -1,33 +1,4 @@
-"""R/G TDD red for P4 — stop the default sink.
-
-690 of 1710 live rows sit at exactly ``context`` + ``timeless`` +
-``importance 0.5``: the value every validator falls back to. Among them,
-"Parker said he is at the gym right now" — filed as timeless, so under P2 it
-would outlive most facts about people.
-
-Two causes, both in the validation block of ``extract_and_store_memories``:
-
-  * ``temporal_nature`` defaults to ``"timeless"`` when the extractor omits
-    it or returns something unrecognized. That is the worst possible default:
-    timeless is the longest-lived class, so every extractor slip produces a
-    memory that never fades.
-  * The coercion is silent. An extractor that stopped emitting the field
-    would look identical to one working perfectly.
-
-The fix is to make the default depend on what kind of memory it is, and to
-make the miss visible:
-
-  * ``context`` is situational by definition — a note about what someone is
-    doing right now. Its safe default is ``temporary``.
-  * ``fact`` and ``instruction`` describe things that persist. Their safe
-    default stays ``timeless``. (A ``preference`` defaults to ``evolving``
-    since 2026-09-27 — tastes change, and a one-off is ``temporary``; see
-    ``test_a_preference_defaults_to_evolving`` below.)
-  * Every fallback is counted so the extractor's health is observable.
-
-Defaults should fail toward forgetting. A wrongly-forgotten context note
-costs one re-ask; a wrongly-immortal one pollutes retrieval forever.
-"""
+"""Extraction defaults: a memory is not filed as a timeless ``context`` row for want of a type."""
 
 from __future__ import annotations
 
@@ -56,8 +27,7 @@ def test_default_depends_on_memory_type(memory_type, expected):
 
 
 def test_a_preference_defaults_to_evolving():
-    """A preference with no stated nature was ``timeless`` (memory audit,
-    preferences, 2026-09-27). ``remember`` has no ``temporal_nature``
+    """A preference with no stated nature was ``timeless``. ``remember`` has no ``temporal_nature``
     argument, so every preference Ellis stated through it was user_stated +
     timeless — the one pair the decay pass holds forever
     (``memory_decay_service.is_protected``). Tastes change; timeless is

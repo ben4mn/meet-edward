@@ -13,7 +13,7 @@ import { fetchGreeting, fetchGreetingStream } from "@/lib/api";
  *   * fetched again when the owner comes back to the app and the line is over 30
  *     minutes old or the part of the day changed ("Morning" at 7 pm
  *     is a lie). The old line stays until the new one's first words land.
- *   * `refresh()` (review 2026-09-26): fetched again at once, asking the
+ *   * `refresh()`: fetched again at once, asking the
  *     server for a fresh line (`?fresh=1`) — Today calls it after the owner
  *     resolves something the greeting may name.
  *

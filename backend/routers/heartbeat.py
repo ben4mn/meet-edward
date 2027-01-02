@@ -3,17 +3,14 @@
 import json
 from typing import Optional
 
-from pydantic import BaseModel
 from fastapi import APIRouter, HTTPException, Query
 
 from services.timezone_utils import format_iso_utc
 
 from services.heartbeat.models import (
     HeartbeatEventSchema,
-    TriageCycleSchema,
     HeartbeatConfigSchema,
     HeartbeatConfigUpdate,
-    HeartbeatStatusSchema,
 )
 
 router = APIRouter()
@@ -44,27 +41,6 @@ def _event_to_schema(event) -> HeartbeatEventSchema:
     )
 
 
-def _triage_to_schema(result) -> TriageCycleSchema:
-    """Convert a SQLAlchemy TriageResultModel to a Pydantic schema."""
-    return TriageCycleSchema(
-        id=result.id,
-        cycle_number=result.cycle_number,
-        events_total=result.events_total or 0,
-        events_rule_filtered=result.events_rule_filtered or 0,
-        events_dismissed=result.events_dismissed or 0,
-        events_noted=result.events_noted or 0,
-        events_acted=result.events_acted or 0,
-        events_escalated=result.events_escalated or 0,
-        layer_reached=result.layer_reached or 1,
-        haiku_input_tokens=result.haiku_input_tokens or 0,
-        haiku_output_tokens=result.haiku_output_tokens or 0,
-        sonnet_wakes=result.sonnet_wakes or 0,
-        duration_ms=result.duration_ms or 0,
-        summary=result.summary,
-        created_at=format_iso_utc(result.created_at) if result.created_at else "",
-    )
-
-
 @router.get("/heartbeat/status")
 async def get_status():
     """Get current heartbeat system status."""
@@ -76,7 +52,7 @@ async def get_status():
 
 @router.post("/heartbeat/triage/run")
 async def run_triage_now():
-    """Ask the running heartbeat loop for an immediate triage cycle.
+    """Ask the running heartbeat loop for an immediate cycle (the mind path).
 
     Goes through ``request_triage`` (same path an inbound message uses) so
     the request coalesces with listener bursts and never runs a cycle
@@ -120,31 +96,12 @@ async def get_events(
         return [_event_to_schema(e) for e in events]
 
 
-@router.get("/heartbeat/triage")
-async def get_triage_cycles(
-    limit: int = Query(20, ge=1, le=100),
-):
-    """List recent triage cycles."""
-    from sqlalchemy import select
-    from services.database import async_session, TriageResultModel
-
-    async with async_session() as session:
-        result = await session.execute(
-            select(TriageResultModel)
-            .order_by(TriageResultModel.created_at.desc())
-            .limit(limit)
-        )
-        cycles = list(result.scalars().all())
-
-        return [_triage_to_schema(c) for c in cycles]
-
-
 @router.get("/heartbeat/recent-senders")
 async def get_recent_senders(
     limit: int = Query(50, ge=1, le=200),
 ):
     """Return unique recent senders from heartbeat events for autocomplete."""
-    from sqlalchemy import select, distinct
+    from sqlalchemy import select
     from services.database import async_session, HeartbeatEventModel
 
     async with async_session() as session:
@@ -301,61 +258,6 @@ async def _sync_listeners(config, prev_imessage: bool, prev_email: bool) -> None
         await start_email_listener(config)
     elif not config.email_enabled and prev_email:
         await stop_email_listener()
-
-
-@router.get("/heartbeat/jarvis-metrics")
-async def get_jarvis_metrics(days: int = Query(7, ge=1, le=90)):
-    """Owner-preempt rate: how often Edward acted on a thread the owner was
-    already answering (``decision_trail``)."""
-    from services.heartbeat.decision_trail import compute_preempt_metric, load_preempt_inputs
-
-    actions, replies = await load_preempt_inputs(days)
-    return {"days": days, **compute_preempt_metric(actions, replies).as_dict()}
-
-
-@router.get("/heartbeat/act-queue")
-async def get_act_queue_status():
-    """Settle-before-act worker: retired with the legacy triage engine (the
-    mind path holds nothing), so always empty. The shape stays for old
-    clients."""
-    return {
-        "worker_alive": False,
-        "queued": 0,
-        "queued_ids": [],
-        "pending_batch": 0,
-        "next_due_at": None,
-        "last_orphan_sweep_age_s": None,
-        "settle": {},
-        "retired": True,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Feedback — "right call?" from the heartbeat digest view
-# ---------------------------------------------------------------------------
-
-class FeedbackBody(BaseModel):
-    verdict: str
-    note: Optional[str] = None
-
-
-@router.post("/heartbeat/events/{event_id}/feedback")
-async def event_feedback(event_id: str, body: FeedbackBody):
-    from services.heartbeat_feedback_service import record_feedback
-
-    try:
-        return await record_feedback(event_id, body.verdict, body.note)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    except LookupError:
-        raise HTTPException(status_code=404, detail="event not found")
-
-
-@router.get("/heartbeat/feedback")
-async def feedback_list(limit: int = Query(200, ge=1, le=1000)):
-    from services.heartbeat_feedback_service import list_feedback
-
-    return await list_feedback(limit=limit)
 
 
 async def _sync_gmail_listener(config, prev_gmail: Optional[bool]) -> None:

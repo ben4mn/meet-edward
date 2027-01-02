@@ -13,14 +13,13 @@ one broken source degrades the feed instead of taking it down.
 
 Ranking (highest first):
   1. overdue *timed* pet dose         (warn)   free-fed items never appear
-  2. escalated heartbeat, last 24h    (warn)
+  2. a text the owner missed, an email      (warn)   what they missed is Edward's call
   3. open loop, not snoozed, >= .5    (warn)   by priority, max 3
   4. one-shot event in next 24h       (info)   recurring housekeeping never
-  5. worker finished, last 24h        (edward)
-  6. timed dose due within 45 min     (info)
+  5. timed dose due within 45 min     (info)
 
-The digest also carries what Edward wished for today (``wishes``): he
-cannot change his own code, so a wish is a note to the owner, never a decision.
+The digest also carries what Edward put on his list of changes to himself
+today (``wishes``): he builds them himself, so a row is news, never a decision.
 
 And every wake that chose to act in the last 24 h (``actions``, the
 thought journal, 2026-09-25): one row per entry, titled like the entry,
@@ -33,8 +32,12 @@ UX pass (2026-09-25, from an audit of a live day):
   ``MAX_NOTE_NEEDS`` note cards and ``MAX_HEARTBEAT_NEEDS`` threads, the
   rest counted in ``overflow``. Every note and message card has a
   mutating "Done" (a note expires now; a message thread is stamped as
-  seen, the mark the mind already uses). A contradiction question carries
-  a ``choice`` the owner can answer in place.
+  seen, the mark the mind already uses). A note that still links to a
+  contradiction flag (``?flag=``) is dropped: the flags left with the
+  old consolidation loop (2026-10-25).
+* A text is a card only when Edward says the owner missed it (2026-12-29,
+  ``services/missed_texts.py``). It used to be one while no pass had read it
+  yet, so every new text said "<name> needs a reply" for a minute or two.
 * A calendar row is a ``calendar`` need ("Dentist in 25 min"), never
   "someone needs a reply" — ``calendar_urgent`` from the old triage, or any
   row from the calendar listener (the mind path escalates those too).
@@ -51,10 +54,11 @@ UX pass (2026-09-25, from an audit of a live day):
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from services.owner import household
@@ -65,7 +69,8 @@ logger = logging.getLogger(__name__)
 # never need the owner, however soon the next fire is.
 MAX_OPEN_LOOPS = 3
 MAX_EVENTS = 3
-MAX_WORKERS = 2
+MAX_SESSIONS = 3
+SESSION_DONE_HOURS = 12
 MAX_CONVERSATIONS = 8
 MAX_DID = 12
 ACTION_WINDOW_HOURS = 24
@@ -75,6 +80,9 @@ ACTION_WINDOW_HOURS = 24
 # neither a need nor history.
 IDEA_KIND = "idea"
 OPEN_LOOP_MIN_PRIORITY = 0.5
+# A question of Edward's comes before the open loops (rank 3): one tap answers
+# it, and the page shows five cards before "Show N more" (2026-12-21).
+ASK_RANK = 2.7
 DOSE_HEADS_UP_MINUTES = 45
 # The flood caps (UX pass 2026-09-25): past these the rest is a count.
 MAX_NOTE_NEEDS = 4
@@ -113,13 +121,12 @@ class TodayInputs:
     heartbeat: List[Dict[str, Any]] = field(default_factory=list)
     open_loops: List[Dict[str, Any]] = field(default_factory=list)
     events: List[Dict[str, Any]] = field(default_factory=list)
-    workers: List[Dict[str, Any]] = field(default_factory=list)
     fired_events: List[Dict[str, Any]] = field(default_factory=list)
     triage_counts: Dict[str, int] = field(default_factory=dict)
     conversations: List[Dict[str, Any]] = field(default_factory=list)
     status: Dict[str, Any] = field(default_factory=dict)
-    # Edward's wishlist (2026-09-12, replaces evolution proposals): what he
-    # wished for in the last 24h, shown in the digest for the owner to read.
+    # Edward's wishlist: the changes to himself he put on his list in the
+    # last 24h, shown in the digest for the owner to read.
     wishes: List[Dict[str, Any]] = field(default_factory=list)
     # Edward's notes (2026-09-12): the templated services speak here now.
     # A note that needs the owner and has not expired is a need; the rest is digest.
@@ -133,11 +140,17 @@ class TodayInputs:
     # The mind's ledger (mind_service.recent): id, at, source (the reason),
     # outcome, note (his closing line). Newest first.
     wakes: List[Dict[str, Any]] = field(default_factory=list)
-    # The memory flags live notes point at (``?flag=<id>``): id ->
-    # {resolved, memory_a, memory_b}. None when they could not be read
-    # (the notes then stay, without an inline choice); a flag missing from
-    # a dict that was read is answered or gone, and its note leaves Today.
-    flags: Optional[Dict[str, Dict[str, Any]]] = None
+    # What he is working at over days (2026-11-08): open pursuits, newest
+    # first, each already rendered by ``pursuit_logic.today_card``.
+    pursuits: List[Dict[str, Any]] = field(default_factory=list)
+    # Phone calls that ended today (2026-12-20): one "What I did" row each,
+    # linking to the call and its transcript.
+    calls: List[Dict[str, Any]] = field(default_factory=list)
+    # Coding sessions: ``sessions_view.shape`` rows from the cached
+    # listing, each with ``asked_by_owner``. None = no listing yet.
+    sessions: Optional[List[Dict[str, Any]]] = None
+    # Dollars since local midnight, for the home's one glance line. None = unread.
+    spent_today: Optional[float] = None
 
 
 # --------------------------------------------------------------------------
@@ -289,6 +302,10 @@ def _is_calendar(e: Dict[str, Any]) -> bool:
     return e.get("triage_status") == "calendar_urgent" or e.get("source") == "calendar"
 
 
+def _is_text(e: Dict[str, Any]) -> bool:
+    return not _is_calendar(e) and e.get("source") not in EMAIL_SOURCES
+
+
 def _live_escalations(events: List[Dict[str, Any]], now: datetime, statuses: Tuple[str, ...],
                       calendar: bool = False) -> List[tuple]:
     """Unseen rows in ``statuses`` from the last 24 h, newest first: only
@@ -296,12 +313,14 @@ def _live_escalations(events: List[Dict[str, Any]], now: datetime, statuses: Tup
     cutoff = now - timedelta(hours=24)
     live: List[tuple] = []
     for e in events:
-        if e.get("triage_status") not in statuses or _is_calendar(e) != calendar:
+        if ("missed" not in e and e.get("triage_status") not in statuses) or _is_calendar(e) != calendar:
             continue
-        if not _unseen_by_the_mind(e):
+        if "missed" in e:
+            pass    # Edward read it and says the owner missed it: ``missed_texts.current`` keeps its own time
+        elif not _unseen_by_the_mind(e) or (_is_text(e) and e.get("triage_status") == "escalated"):
             continue
         at = _parse(e.get("created_at"))
-        if at is None or at < cutoff:
+        if at is None or (at < cutoff and "missed" not in e):
             continue
         live.append((at, e))
     live.sort(key=lambda pair: pair[0], reverse=True)
@@ -338,6 +357,22 @@ def email_title(e: Dict[str, Any]) -> str:
     return title
 
 
+def message_title(e: Dict[str, Any], who: str) -> str:
+    """A text's card title. The other kind is an ``@edward`` that waits for his
+    own answer (only while ``EDWARD_PINGS`` is off). Pure."""
+    return f"You may have missed {who}" if "missed" in e else f"{who} asked for me"
+
+
+def message_detail(e: Dict[str, Any]) -> str:
+    """What they want, in Edward's words, and in which group; else the text. Pure."""
+    want = str(e.get("missed") or "").strip()
+    if not want:
+        return (e.get("summary") or "")[:140]
+    want = want[0].upper() + want[1:]
+    group = e.get("chat_name")
+    return (f"{group}: {want}" if group and group != e.get("contact_name") else want)[:140]
+
+
 def _heartbeat_needs(events: List[Dict[str, Any]], now: datetime) -> Tuple[List[dict], int]:
     """One need per *thread*, carried by its newest escalated message.
 
@@ -360,8 +395,7 @@ def _heartbeat_needs(events: List[Dict[str, Any]], now: datetime) -> Tuple[List[
         who = e.get("contact_name") or e.get("chat_name") or e.get("sender") or "Someone"
         conv = e.get("conversation_id")
         href = f"/chat?c={conv}" if conv else "/settings/heartbeat"
-        # The mind path escalates mail too: an email is not "needs a reply",
-        # and its summary is only the subject again (2026-09-26).
+        # An email's summary is only the subject again (2026-09-26).
         is_email = e.get("source") in EMAIL_SOURCES
         need = {
             "id": f"heartbeat:{e.get('id')}",
@@ -369,8 +403,8 @@ def _heartbeat_needs(events: List[Dict[str, Any]], now: datetime) -> Tuple[List[
             "tone": "warn",
             "rank": 2,
             "priority": 0.9,
-            "title": email_title(e) if is_email else f"{who} needs a reply",
-            "detail": "" if is_email else (e.get("summary") or "")[:140],
+            "title": email_title(e) if is_email else message_title(e, who),
+            "detail": "" if is_email else message_detail(e),
             "href": href,
             "at": _iso(at),
             "actions": [_open_link("open", href, "Open thread")],
@@ -449,6 +483,14 @@ def _calendar_needs(events: List[Dict[str, Any]], now: datetime, tz: ZoneInfo) -
     return out
 
 
+def waiting_events(events: List[Dict[str, Any]], now: datetime, tz: ZoneInfo) -> List[Dict[str, Any]]:
+    """The rows behind Today's message and calendar cards, uncapped: what
+    /screen counts as "needs you" (``stage_facts.listening``). Pure."""
+    said = [e for _at, e in _live_escalations(events, now, ("escalated", "mention"))]
+    soon = [e for e in events if _is_calendar(e) and _calendar_needs([e], now, tz)]
+    return said + soon
+
+
 def _open_loop_needs(loops: List[Dict[str, Any]], now: datetime, tz: ZoneInfo) -> List[dict]:
     live: List[Dict[str, Any]] = []
     for l in loops:
@@ -499,6 +541,8 @@ def _event_needs(events: List[Dict[str, Any]], now: datetime) -> List[dict]:
             continue  # a wake Edward asked for is his, not the owner's
         if (e.get("status") or "pending") != "pending":
             continue
+        if e.get("today_done_at"):
+            continue  # The owner's "Done": off Today; the reminder still fires
         at = _parse(e.get("next_fire_at"))
         if at is None or at > horizon or at < now - timedelta(minutes=5):
             continue
@@ -518,39 +562,98 @@ def _event_needs(events: List[Dict[str, Any]], now: datetime) -> List[dict]:
             "detail": f"Scheduled {when}.",
             "href": "/settings/events",
             "at": _iso(at),
-            "actions": [_open_link("open", "/settings/events", "Open events")],
+            # Every need ships with its Done (2026-12-20: a reminder he set
+            # sat in the tab bar's count for a day with only "Open events").
+            # Done hides the card; it never cancels the reminder.
+            "actions": [_open_link("open", "/settings/events", "Open events"),
+                        _action("done", "Done", "POST", f"/api/today/event/{quote(str(e['id']), safe='')}/done",
+                                primary=True)],
         })
     return out
 
 
-def _worker_needs(workers: List[Dict[str, Any]], now: datetime) -> List[dict]:
-    cutoff = now - timedelta(hours=24)
-    done: List[tuple] = []
-    for w in workers:
-        if w.get("status") != "completed":
-            continue
-        at = _parse(w.get("completed_at"))
-        if at is None or at < cutoff:
-            continue
-        done.append((at, w))
-    done.sort(key=lambda p: p[0], reverse=True)
+# A coding session of Edward's reaches the owner only for what only the owner can give
+# it: a login, a key, a password. Anything else it asks, Edward
+# answers himself. The owner's own sessions waiting on them are always theirs.
+_ONLY_OWNER = re.compile(r"/login|log ?in|sign ?in|authenticat|password|api key|token|credential|secret|"
+                       r"verification code|2fa|one-time code|passkey", re.I)
+
+
+def _session_needs(sessions: Optional[List[Dict[str, Any]]], now: datetime) -> List[dict]:
+    """One card per session that needs the owner, or that finished something they
+    asked for (12 h, until their Done). Never a running one, never a stale
+    listing (the Air asleep: old news). Pure."""
+    from urllib.parse import quote
+
     out: List[dict] = []
-    for at, w in done[:MAX_WORKERS]:
-        conv = w.get("worker_conversation_id")
-        href = f"/chat?c={conv}" if conv else "/settings/orchestrator"
+    seen: set = set()
+    for s in sessions or []:
+        ref = s.get("ref")
+        if not ref or ref in seen or s.get("stale"):
+            continue
+        name = (s.get("name") or s.get("task") or "a session")[:80]
+        task = (s.get("task") or name)[:110]
+        owners = s.get("owner") == "owner"
+        here = f"/settings/room/work?session={quote(str(ref), safe='')}"
+        if s.get("state") == "blocked":
+            asks = " ".join(str(s.get("waiting_for") or s.get("last_line") or "").split())
+            if not owners and not _ONLY_OWNER.search(f"{s.get('waiting_for') or ''} {s.get('last_line') or ''}"):
+                continue
+            if s.get("today_done_asks") is not None and s["today_done_asks"] == asks:
+                continue  # The owner put this question away; a new one is a new card
+            seen.add(ref)
+            who = "Your session" if owners else "My coding session"
+            prompt = quote(f"About the {name} session ({ref}): ", safe="")
+            out.append({
+                "id": f"session:{ref}",
+                "kind": "session",
+                "tone": "warn",
+                "rank": 2.5,
+                "priority": 0.7,
+                "title": f"{who} \u201c{name}\u201d is waiting on you",
+                "detail": (f"It asks: {asks}" if asks else "It stopped to ask you something.")[:160],
+                "href": here,
+                "at": s.get("started_at"),
+                "actions": [_open_link("answer", here, "Answer"),
+                            _open_link("ask", f"/chat?prompt={prompt}", "Ask Edward"),
+                            _action("done", "Done", "POST",
+                                    f"/api/agents/sessions/{quote(str(ref), safe=':')}/done")],
+            })
+            continue
+        if owners or s.get("state") != "done" or not s.get("asked_by_owner") or s.get("today_done_at"):
+            continue
+        at = _parse(s.get("finished_at"))
+        if at is None or at < now - timedelta(hours=SESSION_DONE_HOURS):
+            continue
+        seen.add(ref)
+        conv = s.get("conversation_id")
+        href = f"/chat?c={conv}" if conv else here
+        cost = s.get("cost_usd")
+        detail = " · ".join(p for p in (
+            " ".join(str(s.get("last_line") or "").split())[:110] or None,
+            f"${cost:.2f}" if isinstance(cost, (int, float)) else None) if p)
         out.append({
-            "id": f"worker:{w['id']}",
-            "kind": "worker",
+            "id": f"session:{ref}",
+            "kind": "session",
             "tone": "edward",
             "rank": 6,
-            "priority": 0.4,
-            "title": f"Finished: {(w.get('task_description') or 'a task')[:110]}",
-            "detail": (w.get("result_summary") or "Output is in the thread.")[:140],
+            "priority": 0.5,
+            "title": f"Finished: {task}",
+            "detail": detail or "It's done — the details are in the session.",
             "href": href,
             "at": _iso(at),
-            "actions": [_open_link("open", href, "Open")],
+            "actions": [_open_link("open", href, "Open"),
+                        _action("done", "Done", "POST", f"/api/agents/sessions/{quote(str(ref), safe=':')}/done")],
         })
-    return out
+    return out[:MAX_SESSIONS]
+
+
+def _sessions_presence(sessions: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, int]]:
+    """How many coding sessions he is watching work right now (the hero's
+    "watching 2 coding sessions"). None before the first listing."""
+    if sessions is None:
+        return None
+    return {"working": sum(1 for s in sessions if s.get("state") == "working" and not s.get("stale"))}
 
 
 # --------------------------------------------------------------------------
@@ -561,17 +664,9 @@ def _worker_needs(workers: List[Dict[str, Any]], now: datetime) -> List[dict]:
 _NOTE_HREF_BY_KIND = {"mind": "/chat?c=edward-mind", "whisper": "/settings/heartbeat"}
 
 
-# Contradiction questions used to link here; the flag lives in the Dreaming
-# panel (``/settings/dreaming?flag=<id>``), which opens it.
-_LEGACY_FLAG_PATH = "/settings/memories"
-FLAG_PATH = "/settings/dreaming"
-
-
 def _note_href(n: dict) -> str:
     href = n.get("href")
     if isinstance(href, str) and href and href != "/today":
-        if href.startswith(_LEGACY_FLAG_PATH + "?") and "flag=" in href:
-            return FLAG_PATH + href[len(_LEGACY_FLAG_PATH):]
         return href
     return _NOTE_HREF_BY_KIND.get(str(n.get("kind") or ""), "/today")
 
@@ -591,57 +686,76 @@ def _title_key(title: Any) -> str:
     return " ".join(str(title or "").lower().split())
 
 
-def _flag_choice(fid: str, question: str, flag: Dict[str, Any]) -> Optional[Tuple[dict, List[dict]]]:
-    """The two memories as options the owner can pick between, each resolving the
-    flag through ``POST /api/consolidation/flags/<id>/resolve {keep}`` (the
-    Dreaming panel's own call: keep one, retire the other)."""
-    a, b = flag.get("memory_a"), flag.get("memory_b")
-    if not a or not b:
-        return None
-    url = f"/api/consolidation/flags/{fid}/resolve"
-    options = [
-        {"id": "a", "label": "Keep this", "text": str(a)[:300], "action_id": "keep_a"},
-        {"id": "b", "label": "Keep this", "text": str(b)[:300], "action_id": "keep_b"},
-    ]
-    actions = [
-        _action("keep_a", "First is right", "POST", url, {"keep": "a"}),
-        _action("keep_b", "Second is right", "POST", url, {"keep": "b"}),
-    ]
-    return {"flag_id": fid, "question": question, "options": options}, actions
+def _pursuit_wait_needs(pursuits: List[Dict[str, Any]], now: datetime) -> List[dict]:
+    """What waits on the owner in a task they handed over: one card per open
+    pursuit with a question, titled by the task, with the question to answer
+    (``ask``). It stays until they answer — a note would expire. Pure."""
+    out: List[dict] = []
+    for p in pursuits or []:
+        w = p.get("waiting_on_owner")
+        if p.get("status") not in ("active", "paused") or not isinstance(w, dict) or not w.get("question"):
+            continue
+        href = f"/settings/pursuits?p={p.get('id')}"
+        at = _parse(w.get("asked_at"))
+        out.append({
+            "id": f"pursuit_wait:{p.get('id')}",
+            "kind": "pursuit_wait",
+            "tone": "edward",
+            "title": p.get("title") or "Something I'm working on",
+            "detail": str(w.get("question"))[:200],
+            "href": href,
+            "at": _iso(at) if at else None,
+            "priority": 0.65,
+            "rank": ASK_RANK,
+            "pursuit_id": p.get("id"),
+            # The question as a card, answered where it is (2026-12-21); its
+            # page is one tap away for the rest of the task.
+            "ask": {k: v for k, v in w.items() if k != "since"},
+            "actions": [{"id": "open", "label": "Open", "method": "GET", "url": href, "primary": False}],
+        })
+    return out
 
 
-def _note_needs(notes: List[dict], now: datetime,
-                flags: Optional[Dict[str, Dict[str, Any]]] = None) -> Tuple[List[dict], int]:
+def _is_the_wait(note: dict, wait: Optional[dict]) -> bool:
+    """Is this the note that asked what its task waits on: by its id, or its
+    words for a wait from before questions had one. Pure."""
+    return bool(wait) and (note.get("id") == wait.get("id") or note.get("body") == wait.get("question"))
+
+
+def _note_needs(notes: List[dict], now: datetime) -> Tuple[List[dict], int]:
     """A need always carries ``href`` and ``tone``: the page hands ``href`` to
     Next's <Link>, which throws on undefined in a production build — the
     mind's link-less notes turned the PWA's start page into "Application
     error" on 2026-09-21/22.
 
     Notes sharing a title are one card (the newest carries it, ``count``
-    says how many, "Done" clears them all); at most ``MAX_NOTE_NEEDS``
-    cards, newest first. Returns (needs, how many more cards)."""
+    says how many, "Done" clears them all), but one with choices is its own:
+    each is a fork of its own. So is each question about a task: they all
+    bear its title. ``ask`` is the question to answer, where there is one
+    (2026-12-21). At most ``MAX_NOTE_NEEDS`` cards, questions first, then
+    newest first. Returns (needs, how many more cards)."""
     live: List[tuple] = []
     for n in notes:
-        if not n.get("needs_you") or n.get("kind") == IDEA_KIND:
+        if not n.get("needs_you") or n.get("kind") == IDEA_KIND or n.get("resolved"):
             continue
         exp = _parse(n.get("expires_at"))
         if exp is not None and exp <= now:
             continue
-        fid, ask = note_flag(n.get("href"))
-        if fid and flags is not None:
-            flag = flags.get(fid)
-            if flag is None or flag.get("resolved"):
-                continue  # answered (here or in Dreaming), or the flag is gone
-        live.append((_parse(n.get("created_at")) or now, n, fid, ask))
+        if note_flag(n.get("href"))[0]:
+            continue  # a contradiction question: its flag left with consolidation
+        live.append((_parse(n.get("created_at")) or now, n))
     live.sort(key=lambda t: t[0], reverse=True)
 
     groups: Dict[str, List[tuple]] = {}
     for item in live:
-        groups.setdefault(_title_key(item[1].get("title")), []).append(item)
+        n = item[1]
+        ask = n.get("ask") or {}
+        own = ask.get("choices") or (ask and n.get("pursuit_id"))
+        groups.setdefault(str(n["id"]) if own else _title_key(n.get("title")), []).append(item)
 
     out: List[dict] = []
     for members in groups.values():
-        at, n, fid, ask = members[0]
+        at, n = members[0]
         href = _note_href(n)
         ids = [m[1]["id"] for m in members]
         detail = (n.get("body") or "")[:200]
@@ -654,20 +768,42 @@ def _note_needs(notes: List[dict], now: datetime,
             "href": href,
             "at": _iso(at),
             "priority": 0.6,
-            "rank": 3.5,
+            "rank": ASK_RANK if n.get("ask") else 3.5,
             "count": len(ids),
             "note_ids": ids,
             "actions": [{"id": "open", "label": "Open", "method": "GET", "url": href, "primary": False}],
+            **({"ask": n["ask"]} if n.get("ask") else {}),
         }
-        choice = None
-        if fid and flags is not None and ask != "rewrite":
-            choice = _flag_choice(fid, n.get("body") or n.get("title") or "", flags[fid])
-        if choice is not None:
-            need["choice"], keep_actions = choice
-            need["actions"] += keep_actions
-        need["actions"].append(_done(f"/api/notes/{ids[0]}/dismiss", ids[1:], primary=choice is None))
+        need["actions"].append(_done(f"/api/notes/{ids[0]}/dismiss", ids[1:], primary=True))
         out.append(need)
+    out.sort(key=lambda n: "ask" not in n)
     return out[:MAX_NOTE_NEEDS], max(0, len(out) - MAX_NOTE_NEEDS)
+
+
+def _answered(ask: Optional[dict]) -> Optional[str]:
+    """What became of a question the owner answered, for its row in "What I did":
+    every device says what they picked (2026-12-21). Pure."""
+    said = (ask or {}).get("answer")
+    if not said:
+        return None
+    if said.get("choice") is not None:
+        return f"You picked {said.get('text')}."
+    return f"You said “{str(said['text'])[:120]}”" if said.get("text") else "You answered it in the chat."
+
+
+def _answer_href(ask: Optional[dict]) -> Optional[str]:
+    """The chat his answer went to: where Edward is at work on it. Pure."""
+    thread = ((ask or {}).get("answer") or {}).get("thread")
+    return f"/chat?c={thread}" if thread else None
+
+
+# The owner's finished and stopped pursuits stay in "What I did" this long.
+PURSUIT_DID_DAYS = 2
+
+
+def _midnight(now: datetime, tz: ZoneInfo) -> datetime:
+    """When the owner's day began."""
+    return now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
 
 def did_since(now: datetime, tz: ZoneInfo) -> datetime:
@@ -675,17 +811,19 @@ def did_since(now: datetime, tz: ZoneInfo) -> datetime:
     when that is earlier — at 8 pm the day so far, at 7 am last evening
     too. One window for every row (it used to mix since-midnight counts
     with rolling 24 h lists). Pure."""
-    midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
-    return min(midnight.astimezone(timezone.utc), now - timedelta(hours=DID_MIN_HOURS))
+    return min(_midnight(now, tz), now - timedelta(hours=DID_MIN_HOURS))
 
 
 def _times(n: int) -> str:
     return {1: "once", 2: "twice"}.get(n, f"{n} times")
 
 
-def _wakes_row(wakes: List[Dict[str, Any]]) -> Optional[dict]:
+def _wakes_row(wakes: List[Dict[str, Any]], midnight: datetime) -> Optional[dict]:
     """Every wake of the mind in the window as one row: "Woke 6 times ·
-    acted on 2". A wake skipped for quota did not happen."""
+    acted on 2". A wake skipped for quota did not happen. ``count_today``
+    and ``acted_today`` are the ones since ``midnight``: the window reaches
+    back into yesterday until six in the evening, and the app's "I've woken
+    28 times today" must not (2026-12-21)."""
     rows = []
     for w in wakes:
         at = _parse(w.get("at"))
@@ -706,6 +844,7 @@ def _wakes_row(wakes: List[Dict[str, Any]]) -> Optional[dict]:
     if failed:
         parts.append(f"{failed} failed")
     latest_at, _ = rows[0]
+    today = [w for at, w in rows if at >= midnight]
     # What he last *said*: a failed wake's note is an error class, and the
     # title already counts the failures (review 2026-09-26).
     said = next((w for _, w in rows if w.get("outcome") != "failed"), {})
@@ -717,6 +856,8 @@ def _wakes_row(wakes: List[Dict[str, Any]]) -> Optional[dict]:
         "at": _iso(latest_at),
         "href": "/settings/thoughts",
         "count": n,
+        "count_today": len(today),
+        "acted_today": sum(1 for w in today if w.get("outcome") == "acted"),
         "sort": latest_at,
     }
 
@@ -746,9 +887,9 @@ def _did(inputs: TodayInputs, now: datetime, tz: ZoneInfo) -> List[dict]:
             "id": f"note:{n['id']}",
             "kind": "note",
             "title": n.get("title") or "A note from Edward",
-            "detail": (n.get("body") or "")[:160],
+            "detail": _answered(n.get("ask")) or (n.get("body") or "")[:160],
             "at": _iso(at),
-            "href": _note_href(n),
+            "href": _answer_href(n.get("ask")) or _note_href(n),
             "count": 1,
             "sort": at,
         }
@@ -782,7 +923,7 @@ def _did(inputs: TodayInputs, now: datetime, tz: ZoneInfo) -> List[dict]:
             "sort": latest,
         })
 
-    wakes = _wakes_row([w for w in inputs.wakes if (_parse(w.get("at")) or since) >= since])
+    wakes = _wakes_row([w for w in inputs.wakes if (_parse(w.get("at")) or since) >= since], _midnight(now, tz))
     if wakes is not None:
         out.append(wakes)
 
@@ -830,19 +971,79 @@ def _did(inputs: TodayInputs, now: datetime, tz: ZoneInfo) -> List[dict]:
             "sort": at,
         })
 
+    # The owner's pursuits that finished or stopped in the last two days:
+    # every end shows, the result as detail, the page as the link.
+    for g in inputs.pursuits:
+        at = _parse(g.get("closed_at"))
+        if g.get("mine") or g.get("status") not in ("done", "given_up") or at is None:
+            continue
+        if at < now - timedelta(days=PURSUIT_DID_DAYS):
+            continue
+        if g.get("status") == "done":
+            word = "Finished for you"
+        elif g.get("closed_by") == "owner":
+            word = "Stopped as you asked"
+        else:
+            word = "Stopped"
+        out.append({
+            "id": f"pursuit:{g.get('id')}",
+            "kind": "pursuit",
+            "title": f"{word}: {g.get('title') or 'a task'}",
+            "detail": " ".join(str(g.get("result") or "").split())[:160],
+            "at": _iso(at),
+            "href": f"/settings/pursuits?p={g.get('id')}",
+            "sort": at,
+        })
+
+    # A goal of his own he finished or gave up on: his, so the owner sees
+    # him being someone.
+    for g in inputs.pursuits:
+        at = _parse(g.get("closed_at"))
+        if not g.get("mine") or g.get("status") not in ("done", "given_up") or at is None or at < since:
+            continue
+        word = "Finished" if g.get("status") == "done" else "Put down"
+        out.append({
+            "id": f"own_goal:{g.get('id')}",
+            "kind": "own_goal",
+            "title": f"{word} something of my own: {g.get('title') or 'a goal'}",
+            "detail": (g.get("result") or "")[:160],
+            "at": _iso(at),
+            "href": "/settings/room/work",
+            "sort": at,
+        })
+
+    for c in inputs.calls:
+        at = _parse(c.get("ended_at"))
+        if at is None or c.get("status") not in ("done", "failed"):
+            continue
+        result = str(c.get("call_result") or c.get("status") or "").replace("_", " ").replace("-", " ")
+        whom = c.get("who") or c.get("to_number")
+        out.append({
+            "id": f"call:{c.get('id')}",
+            "kind": "call",
+            "title": (f"{whom or 'Someone'} rang me" if c.get("direction") == "inbound"
+                      else f"Called {whom or 'someone'}" + (f" · {result}" if result else "")),
+            "detail": " ".join(str(c.get("summary") or c.get("goal") or "").split())[:160],
+            "at": _iso(at),
+            "href": f"/settings/calls?call={c.get('id')}",
+            "sort": at,
+        })
+
     for w in inputs.wishes:
         at = _parse(w.get("created_at")) or now
         out.append({
             "id": f"wish:{w.get('id')}",
             "kind": "wish",
-            "title": f"Wished for: {w.get('title') or 'untitled'}",
+            "title": f"On my list: {w.get('title') or 'untitled'}",
             "detail": (w.get("why") or "")[:160],
             "at": _iso(at),
-            "href": "/settings/wishlist",
+            "href": f"/settings/wishlist?id={w.get('id')}",
             "sort": at,
         })
 
-    out = [d for d in out if d["sort"] >= since]
+    # One window for every row, but an end of the owner's task stays two days
+    #: a task that stopped overnight is still news the next evening.
+    out = [d for d in out if d["sort"] >= since or d["kind"] == "pursuit"]
     out.sort(key=lambda d: d["sort"], reverse=True)
     for d in out:
         d.pop("sort", None)
@@ -852,6 +1053,44 @@ def _did(inputs: TodayInputs, now: datetime, tz: ZoneInfo) -> List[dict]:
 # --------------------------------------------------------------------------
 # compose
 # --------------------------------------------------------------------------
+
+# "This week, for you" (2026-12-21): on Sundays in the owner's zone, each of
+# their tasks with its last line — open ones, and those that ended this week.
+# A view of the data, never a push; his own goals are not in it.
+WEEK_DAYS = 7
+MAX_WEEK_ITEMS = 8
+_LOG_STAMP = re.compile(r"^\s*\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?Z?\]\s*")
+
+
+def _this_week(pursuits: List[Dict[str, Any]], now: datetime, tz: ZoneInfo) -> Optional[dict]:
+    if now.astimezone(tz).weekday() != 6:
+        return None
+    open_items: List[dict] = []
+    ended: List[Tuple[datetime, dict]] = []
+    for g in pursuits or []:
+        if g.get("mine"):
+            continue
+        status = g.get("status")
+        item = {"id": g.get("id"), "title": g.get("title") or "a task", "status": status,
+                "href": f"/settings/pursuits?p={g.get('id')}"}
+        if status in ("active", "paused"):
+            last = _LOG_STAMP.sub("", str(g.get("last_note") or "")).strip()
+            item["line"] = " ".join(last.split())[:200] or "Started; nothing on its log yet."
+            open_items.append(item)
+        elif status in ("done", "given_up"):
+            at = _parse(g.get("closed_at"))
+            if at is None or at < now - timedelta(days=WEEK_DAYS):
+                continue
+            word = "Finished" if status == "done" else "Stopped"
+            result = " ".join(str(g.get("result") or "").split())[:200]
+            item["line"] = f"{word}: {result}" if result else word
+            ended.append((at, item))
+    ended.sort(key=lambda x: x[0], reverse=True)
+    items = (open_items + [i for _at, i in ended])[:MAX_WEEK_ITEMS]
+    if not items:
+        return None
+    return {"title": "This week, for you", "items": items}
+
 
 def _approval_needs(rows: List[Dict[str, Any]], now: datetime) -> List[dict]:
     """A send the taint gate held is the owner's to answer: Approve / Deny / Open.
@@ -902,6 +1141,8 @@ def _presence(inputs: TodayInputs, now: datetime) -> Dict[str, Any]:
             "next_wake_at": _iso(next_at),
             "next_wake_reason": next_reason,
         },
+        "sessions": _sessions_presence(inputs.sessions),
+        "spent_today_usd": None if inputs.spent_today is None else round(inputs.spent_today, 2),
     }
 
 
@@ -923,14 +1164,20 @@ def compose_today(inputs: TodayInputs, now: Optional[datetime] = None, tz_name: 
         tz = ZoneInfo("UTC")
 
     heartbeat_needs, more_threads = _heartbeat_needs(inputs.heartbeat, now)
-    note_needs, more_notes = _note_needs(inputs.notes, now, inputs.flags)
+    wait_needs = _pursuit_wait_needs(inputs.pursuits, now)
+    # A waiting question's own note is the same card; what else he
+    # asked about that task is a card of its own (2026-12-21).
+    waits = {n["pursuit_id"]: n["ask"] for n in wait_needs}
+    note_needs, more_notes = _note_needs([n for n in inputs.notes
+                                          if not _is_the_wait(n, waits.get(n.get("pursuit_id")))], now)
     needs: List[dict] = []
     needs += _dose_needs(inputs.board or {}, now, tz)
     needs += _calendar_needs(inputs.heartbeat, now, tz)
     needs += heartbeat_needs
     needs += _open_loop_needs(inputs.open_loops, now, tz)
     needs += _event_needs(inputs.events, now)
-    needs += _worker_needs(inputs.workers, now)
+    needs += _session_needs(inputs.sessions, now)
+    needs += wait_needs
     needs += note_needs
     needs += _approval_needs(inputs.approvals, now)
     needs.sort(key=lambda n: (n["rank"], -n["priority"]))
@@ -960,6 +1207,10 @@ def compose_today(inputs: TodayInputs, now: Optional[datetime] = None, tz_name: 
         "needs": needs,
         # Cards past the caps, by kind: "and 3 more notes".
         "overflow": {"note": more_notes, "heartbeat": more_threads},
+        # "Working on" (2026-11-08): the long jobs, not needs — the owner
+        # does not have to do anything about them, which is the point.
+        "working_on": [w for w in (inputs.pursuits or []) if w.get("status") in ("active", "paused")],
+        "this_week": _this_week(inputs.pursuits, now, tz),
         "did": _did(inputs, now, tz),
         "did_since": _iso(did_since(now, tz)),
         "conversations": convs,
@@ -988,6 +1239,7 @@ async def _board():
 
 async def _heartbeat(now: datetime):
     from sqlalchemy import select, desc, or_
+    from services import missed_texts
     from services.database import async_session, HeartbeatEventModel, IMessageChatConversationModel
 
     cutoff = (now - timedelta(hours=24)).replace(tzinfo=None)
@@ -996,6 +1248,8 @@ async def _heartbeat(now: datetime):
             select(HeartbeatEventModel)
             .where(HeartbeatEventModel.created_at >= cutoff)
             .where(HeartbeatEventModel.triage_status.in_(["escalated", "mention", "calendar_urgent"]))
+            # A text is there only when the owner missed it (below).
+            .where(or_(HeartbeatEventModel.source != "imessage", HeartbeatEventModel.triage_status != "escalated"))
             # Filtered here too so what the mind already saw cannot crowd
             # the unseen out (see _unseen_by_the_mind).
             .where(or_(HeartbeatEventModel.notified_at.is_(None),
@@ -1005,6 +1259,8 @@ async def _heartbeat(now: datetime):
             # afterwards, and ten rows let one chatty thread hide the rest.
             .limit(HEARTBEAT_READ_ROWS)
         )).scalars().all()
+        missed = {r.id: (r, want) for r, want in await _safe("missed texts", missed_texts.current(now), [])}
+        rows = [r for r, _ in missed.values()] + [r for r in rows if r.id not in missed]
         chat_ids = {r.chat_identifier for r in rows if r.chat_identifier}
         conv_by_chat: Dict[str, str] = {}
         if chat_ids:
@@ -1027,7 +1283,15 @@ async def _heartbeat(now: datetime):
         "conversation_id": conv_by_chat.get(r.chat_identifier or ""),
         "notified_at": r.notified_at,
         "notification_batch_id": r.notification_batch_id,
+        **({"missed": missed[r.id][1]} if r.id in missed else {}),
     } for r in rows]
+
+
+async def events_waiting(now: datetime) -> List[Dict[str, Any]]:
+    """``waiting_events`` over the stored rows, on the owner's clock."""
+    from services.timezone_utils import get_user_tz
+
+    return waiting_events(await _heartbeat(now), now, get_user_tz())
 
 
 def _naive_utc(dt: datetime) -> datetime:
@@ -1057,32 +1321,8 @@ async def _triage_counts(start: datetime):
 
 async def _notes():
     from services.notes_service import note_dict, recent_notes
+
     return [note_dict(n) for n in await recent_notes(hours=24, limit=60)]
-
-
-async def _note_flags(notes: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """The memory flags live notes link to, with both memories' text, so a
-    contradiction can be answered on Today. A flag that no longer exists is
-    absent (its note leaves Today)."""
-    from sqlalchemy import select
-    from services.database import async_session, MemoryFlagModel, MemoryModel
-
-    ids = {fid for n in notes for fid in [note_flag(n.get("href"))[0]] if fid}
-    if not ids:
-        return {}
-    async with async_session() as session:
-        flags = (await session.execute(
-            select(MemoryFlagModel).where(MemoryFlagModel.id.in_(list(ids)))
-        )).scalars().all()
-        mem_ids = {f.memory_id for f in flags} | {f.related_memory_id for f in flags if f.related_memory_id}
-        mems = {}
-        if mem_ids:
-            mems = {m.id: m.content for m in (await session.execute(
-                select(MemoryModel).where(MemoryModel.id.in_(list(mem_ids)))
-            )).scalars().all()}
-    return {f.id: {"resolved": bool(f.resolved), "memory_a": mems.get(f.memory_id),
-                   "memory_b": mems.get(f.related_memory_id) if f.related_memory_id else None}
-            for f in flags}
 
 
 async def mark_heartbeat_done(event_id: str, also: List[str] = ()) -> Optional[int]:
@@ -1105,11 +1345,12 @@ async def mark_heartbeat_done(event_id: str, also: List[str] = ()) -> Optional[i
             return None
         done = 0
         for r in rows:
-            if r.notified_at is None or r.notification_batch_id == GAVE_UP_BATCH_ID:
+            if r.notification_batch_id != OWNER_DONE_BATCH_ID:    # the noticer has stamped a missed text already
                 r.notified_at = now
                 r.notification_batch_id = OWNER_DONE_BATCH_ID
                 done += 1
         await session.commit()
+    forget_needs_count()
     return done
 
 
@@ -1157,8 +1398,28 @@ async def _events():
             "created_by": e.created_by,
             "type": meta.get("type"),
             "kind": meta.get("kind"),
+            "today_done_at": meta.get("today_done_at"),
         })
     return out
+
+
+async def mark_event_done(event_id: str) -> bool:
+    """The owner pressed "Done" on a reminder's card: ``today_done_at`` goes into
+    the event's metadata, so the card leaves Today (and the badge's count).
+    The event stays pending and fires as planned. False when unknown."""
+    import json
+    from services.database import async_session, ScheduledEventModel
+
+    async with async_session() as session:
+        row = await session.get(ScheduledEventModel, event_id)
+        if row is None:
+            return False
+        meta = _event_meta(row.event_metadata)
+        meta["today_done_at"] = _iso(datetime.now(timezone.utc))
+        row.event_metadata = json.dumps(meta)
+        await session.commit()
+    forget_needs_count()
+    return True
 
 
 async def _fired_events(start: datetime):
@@ -1197,9 +1458,30 @@ async def _mind_wakes(start: datetime):
     return rows or await mind_service.recent(limit=1)
 
 
-async def _workers():
-    from services.orchestrator_service import list_tasks
-    return await list_tasks(limit=20)
+async def _agent_sessions():
+    """The cached coding-session listing (never a wait on a host), each
+    marked ``asked_by_owner`` when the thread that asked is the owner's own."""
+    from services.agents import sessions_view
+
+    rows = sessions_view.cached()
+    if rows is None:
+        return None
+    out = [dict(r) for r in rows]
+    convs = {r["conversation_id"] for r in out if r.get("state") == "done" and r.get("conversation_id")}
+    owners: set = set()
+    if convs:
+        from services.conversation_service import get_conversation
+
+        for cid in convs:
+            try:
+                conv = await get_conversation(cid)
+            except Exception:  # noqa: BLE001
+                conv = None
+            if conv is not None and (getattr(conv, "source", None) or "user") in OWNER_SOURCES:
+                owners.add(cid)
+    for r in out:
+        r["asked_by_owner"] = r.get("conversation_id") in owners or str(r.get("asked_by") or "").lower().startswith("owner")
+    return out
 
 
 async def _conversations():
@@ -1256,10 +1538,47 @@ async def _mind_actions(now: datetime):
     return await recent_action_entries(hours=ACTION_WINDOW_HOURS, now=now)
 
 
+async def _pursuits(now: datetime):
+    """Open pursuits as Today's cards (``pursuit_logic.today_card``)."""
+    from services import pursuit_service
+
+    rows = await pursuit_service.list_pursuits()
+    # Closed lately ride along for "What I did": his own goals and
+    # The owner's finished and stopped ones.
+    # and the week's for Sunday's "This week, for you".
+    rows += await pursuit_service.recent_closed(days=max(PURSUIT_DID_DAYS, WEEK_DAYS), now=now)
+    # Where the owner asked, for the card's link to the thread.
+    rows = await pursuit_service.with_origins(rows)
+    return [pursuit_service.public(p, now) for p in rows]
+
+
+async def _calls(since: datetime):
+    """Calls that ended in the "What I did" window (2026-12-20)."""
+    from sqlalchemy import select
+
+    from services.database import CallModel, async_session
+
+    since_naive = since.astimezone(timezone.utc).replace(tzinfo=None) if since.tzinfo else since
+    async with async_session() as session:
+        rows = (await session.execute(select(CallModel).where(CallModel.ended_at >= since_naive)
+                                      .order_by(CallModel.ended_at.desc()).limit(20))).scalars().all()
+    from services import call_service
+
+    names = await call_service.names_for(r.to_number for r in rows)
+    return [{"id": r.id, "status": r.status, "call_result": r.call_result, "to_number": r.to_number,
+             "direction": r.direction, "who": names.get(r.to_number), "goal": r.goal, "summary": r.summary,
+             "ended_at": r.ended_at.replace(microsecond=0).isoformat() + "Z" if r.ended_at else None}
+            for r in rows]
+
+
+async def _spent_today():
+    from services.llm_spend import spent_today
+    return await spent_today()
+
+
 async def get_today() -> Dict[str, Any]:
     """Every source at once, each on its own ``_safe`` (one broken source
-    degrades the feed, never breaks it); the flags the notes point at are
-    the one dependent read."""
+    degrades the feed, never breaks it)."""
     import asyncio
     from services.timezone_utils import current_tz_name
 
@@ -1272,15 +1591,14 @@ async def get_today() -> Dict[str, Any]:
     since = did_since(now, tz)
 
     (board, heartbeat, triage_counts, open_loops, events, fired,
-     workers, wishes, conversations, status, notes,
-     approvals, actions, wakes) = await asyncio.gather(
+     wishes, conversations, status, notes,
+     approvals, actions, wakes, pursuits, sessions, calls, spent) = await asyncio.gather(
         _safe("board", _board(), {}),
         _safe("heartbeat", _heartbeat(now), []),
         _safe("triage", _triage_counts(since), {}),
         _safe("open_loops", _open_loops(), []),
         _safe("events", _events(), []),
         _safe("fired_events", _fired_events(since), []),
-        _safe("workers", _workers(), []),
         _safe("wishes", _wishes(), []),
         _safe("conversations", _conversations(), []),
         _safe("status", _status(), {}),
@@ -1288,12 +1606,14 @@ async def get_today() -> Dict[str, Any]:
         _safe("approvals", _pending_approvals(), []),
         _safe("actions", _mind_actions(now), []),
         _safe("wakes", _mind_wakes(since), []),
+        _safe("pursuits", _pursuits(now), []),
+        _safe("sessions", _agent_sessions(), None),
+        _safe("calls", _calls(since), []),
+        _safe("spent_today", _spent_today(), None),
     )
-    flags = await _safe("flags", _note_flags(notes), None)
     inputs = TodayInputs(
         actions=actions,
         notes=notes,
-        flags=flags,
         approvals=approvals,
         board=board or {},
         heartbeat=heartbeat,
@@ -1301,10 +1621,90 @@ async def get_today() -> Dict[str, Any]:
         open_loops=open_loops,
         events=events,
         fired_events=fired,
-        workers=workers,
         wishes=wishes,
         conversations=conversations,
         status=status,
         wakes=wakes,
+        pursuits=pursuits,
+        sessions=sessions,
+        calls=calls,
+        spent_today=spent,
     )
-    return compose_today(inputs, now=now, tz_name=tz_name)
+    feed = compose_today(inputs, now=now, tz_name=tz_name)
+    _remember_needs(feed)  # the badge reads the count the owner just saw
+    return feed
+
+
+# --------------------------------------------------------------------------
+# What waits on the owner, for GET /api/mind/now
+# --------------------------------------------------------------------------
+# The tab bar's badge (Today's since 2026-12-21) used to count unread journal
+# entries, while nothing waited on the owner. It now
+# reads Today's own count: its needs plus the cards past the caps, the same
+# number the native app icon shows . mind/now is polled
+# every 20 s by every open client, so the feed is composed at most once per
+# NEEDS_FRESH_S; a cached count up to NEEDS_STALE_S old answers at once while
+# a fresh one is composed in the background.
+
+NEEDS_FRESH_S = 120.0
+NEEDS_STALE_S = 900.0
+_needs_cache: Optional[Tuple[int, float]] = None
+_needs_task: Optional[Any] = None
+
+
+def needs_count(feed: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Today's needs plus its overflow; None when there is no feed. Pure."""
+    if not isinstance(feed, dict):
+        return None
+    overflow = feed.get("overflow") or {}
+    extra = sum(int(v) for v in overflow.values() if isinstance(v, int) and v > 0) if isinstance(overflow, dict) else 0
+    return max(0, len(feed.get("needs") or []) + extra)
+
+
+def _reset_needs_cache() -> None:
+    """Tests: forget the cached count."""
+    global _needs_cache, _needs_task
+    _needs_cache = None
+    _needs_task = None
+
+
+def forget_needs_count() -> None:
+    """A Done just cleared a card: the next mind/now poll counts afresh, so
+    the number on Today's tab goes down with the card, not up to two minutes on."""
+    global _needs_cache
+    _needs_cache = None
+
+
+def _remember_needs(feed: Optional[Dict[str, Any]]) -> Optional[int]:
+    global _needs_cache
+    count = needs_count(feed)
+    if count is not None:
+        import time
+
+        _needs_cache = (count, time.monotonic())
+    return count
+
+
+async def _compose_needs() -> Optional[int]:
+    try:
+        return _remember_needs(await get_today())
+    except Exception as exc:  # noqa: BLE001 — unknown, never a 500
+        print(f"[today] needs count unavailable: {type(exc).__name__}: {exc}")
+        return None
+
+
+async def needs_waiting() -> Optional[int]:
+    """How many things on Today wait on the owner; None when Today can't be read."""
+    import asyncio
+    import time
+
+    global _needs_task
+    age = time.monotonic() - _needs_cache[1] if _needs_cache else None
+    if age is not None and age < NEEDS_FRESH_S:
+        return _needs_cache[0]
+    if _needs_task is None or _needs_task.done():
+        _needs_task = asyncio.ensure_future(_compose_needs())
+    if age is not None and age < NEEDS_STALE_S:
+        return _needs_cache[0]
+    # Shielded: a caller's timeout leaves the count to land for the next poll.
+    return await asyncio.shield(_needs_task)

@@ -27,16 +27,10 @@ async def test_context_fetch_concurrency(monkeypatch):
         await asyncio.sleep(delay)
         return []
 
-    async def slow_loops(limit=3):
-        await asyncio.sleep(delay)
-        return []
-
     # Patch the symbols _build_greeting_context imports at call time
     import services.memory_service as memory_service
-    import services.open_loop_service as open_loop_service
 
     monkeypatch.setattr(memory_service, "retrieve_memories", slow_retrieve)
-    monkeypatch.setattr(open_loop_service, "get_active_open_loops", slow_loops)
 
     start = time.monotonic()
     result = await chat_router._build_greeting_context()
@@ -44,7 +38,7 @@ async def test_context_fetch_concurrency(monkeypatch):
 
     assert duration < 0.25, (
         f"_build_greeting_context took {duration:.3f}s — looks serial. "
-        f"Expected ~0.1s with asyncio.gather across 4 independent reads."
+        f"Expected ~0.1s with asyncio.gather across 3 independent reads."
     )
     # Empty context is the expected shape when stubs return nothing
     assert isinstance(result, str)
@@ -65,18 +59,12 @@ async def test_context_fetch_resilient_to_one_branch_failing(monkeypatch):
             raise RuntimeError("simulated retrieval blow-up")
         return []
 
-    async def ok_loops(limit=3):
-        call_log.append("loops")
-        return []
-
     import services.memory_service as memory_service
-    import services.open_loop_service as open_loop_service
 
     monkeypatch.setattr(memory_service, "retrieve_memories", maybe_failing_retrieve)
-    monkeypatch.setattr(open_loop_service, "get_active_open_loops", ok_loops)
 
     # Should not raise
     result = await chat_router._build_greeting_context()
     assert isinstance(result, str)
-    # All four branches were attempted (facts, prefs, recent, loops)
-    assert "loops" in call_log, f"loops branch must still run; calls={call_log}"
+    # All three branches were attempted (facts, prefs, recent)
+    assert len(call_log) == 3, f"every branch must still run; calls={call_log}"

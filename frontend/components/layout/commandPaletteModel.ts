@@ -1,7 +1,7 @@
 // The ⌘K palette's list — pure, pinned in __tests__/commandPaletteModel.test.ts.
 //
 // Nothing typed: recent conversations (five, newest first), then actions.
-// A query: every source is matched — actions, conversations, settings
+// A query: every source is matched — actions, the flow's records, settings
 // (goals went with unit G, 2026-10-11) — and the group holding the best hit leads (ties keep that
 // order). Arrow keys walk the flattened list and wrap.
 
@@ -29,12 +29,12 @@ export interface PaletteGroup {
 export const GROUP_LABEL: Record<PaletteGroupId, string> = {
   recent: "Recent",
   actions: "Actions",
-  conversations: "Conversations",
+  conversations: "Chats and thoughts",
   settings: "Settings",
 };
 
 const ORDER: PaletteGroupId[] = ["actions", "conversations", "settings"];
-const LIMIT: Record<PaletteGroupId, number> = { recent: 5, actions: 12, conversations: 6, settings: 5 };
+const LIMIT: Record<PaletteGroupId, number> = { recent: 5, actions: 12, conversations: 8, settings: 5 };
 
 function wordStart(text: string, q: string): boolean {
   return text.split(/[\s\-_/·,.:'’]+/).some((w) => w.startsWith(q));
@@ -48,6 +48,22 @@ function scoreWord(item: PaletteItem, word: string): number {
   if ((item.keywords ?? []).some((k) => k.toLowerCase().includes(word))) return 1;
   if ((item.detail ?? "").toLowerCase().includes(word)) return 0.5;
   return 0;
+}
+
+/** The settings panels as palette rows. A panel's keywords (old names,
+ *  the words the owner reaches for: "twilio", "credits" for Calls) are matched,
+ *  never shown. */
+export function settingPaletteItems(
+  panels: readonly { slug: string; title: string; description: string; keywords?: string }[],
+): PaletteItem[] {
+  return panels.map((s) => ({
+    id: `s:${s.slug}`,
+    group: "settings" as const,
+    label: s.title,
+    detail: s.description,
+    keywords: (s.keywords ?? "").split(/\s+/).filter(Boolean),
+    href: `/settings/${s.slug}`,
+  }));
 }
 
 /** 0 = no match. Every word of the query must match somewhere. */

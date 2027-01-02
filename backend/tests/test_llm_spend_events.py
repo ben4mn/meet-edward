@@ -1,5 +1,4 @@
-"""Whose turn a scheduled event is, for the Claude spend cap (review
-2026-10-11).
+"""Whose turn a scheduled event is, for the Claude spend cap.
 
 Ordinary scheduled events run as ``turn_source="scheduled_event"`` turns
 with no purpose scope, so the cap counted every one as Ellis's and let it run
@@ -107,10 +106,14 @@ def ran(monkeypatch):
     async def _thread(event):
         return "conv-1"
 
-    async def _turn_body(event, conversation_id):
+    async def _turn_body(event, conversation_id, deliver_to=None):
         seen.append(ls.in_own_work())
 
+    async def _no_row(event, thread_id):
+        return None
+
     monkeypatch.setattr(scheduler_service, "_event_conversation_id", _thread)
+    monkeypatch.setattr(scheduler_service, "_ensure_event_thread", _no_row)
     monkeypatch.setattr(scheduler_service, "_execute_event_turn", _turn_body)
     return seen
 

@@ -1,4 +1,4 @@
-"""One row per piece of media Edward has seen (2026-10-11).
+"""One row per piece of media Edward has seen.
 
 Own MetaData, created by ``services.database.init_db``. Additive.
 """

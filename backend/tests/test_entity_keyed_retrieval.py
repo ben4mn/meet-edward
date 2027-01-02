@@ -1,4 +1,4 @@
-"""R/G TDD red for C Phase 1 (entity-keyed lookup).
+"""Entity-keyed lookup.
 
 The entity-retrieval scaffolding already exists:
   * ``services.entity_service.detect_entities_in_text`` — substring match
@@ -98,7 +98,7 @@ async def test_entity_keyed_retrieval_skips_a_retired_memory(clean_db):
 
     live = await store_memory(Memory(id=None, content="Rowan prefers voice calls over texts",
                                      memory_type="preference", importance=0.7, confidence=0.9))
-    retired = await store_memory(Memory(id=None, content="Rowan had a hospital visit in July",
+    retired = await store_memory(Memory(id=None, content="Rowan had a pottery class in July",
                                         memory_type="fact", importance=0.7, confidence=0.9,
                                         valid_until=datetime.utcnow() - timedelta(days=1)))
     entity_id = str(uuid.uuid4())

@@ -1,10 +1,4 @@
-"""Push subscriptions learn their device kind from the user agent.
-
-Why (2026-09-02): the one live subscription (Ellis's iPhone PWA) was saved
-before device identity existed, so the interrupt ladder could not target
-it and 'push:iphone' fell back to broadcast. Infer kind from the UA when
-the client did not say, and backfill old rows at startup.
-"""
+"""Push subscriptions learn their device kind from the user agent."""
 
 import pytest
 

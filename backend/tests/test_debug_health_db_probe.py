@@ -1,18 +1,4 @@
-"""
-Regression: /api/debug/health always reported the database as broken.
-
-Found 2026-08-22. Live response, against a perfectly healthy Postgres:
-
-    {"graph":"healthy",
-     "database":"error: Textual SQL expression 'SELECT 1' should be explicitly
-                 declared as text('SELECT 1')",
-     "memory_service":"healthy","memory_count":1722}
-
-routers/debug.py passed a bare string to session.execute(). SQLAlchemy 2.x
-requires text(). The probe never touched the database at all — it raised on the
-way in and reported the exception as a DB fault. Anything a human or Edward read
-off this endpoint about DB health was wrong.
-"""
+"""The debug health route probes the database for real."""
 
 from __future__ import annotations
 

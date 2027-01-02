@@ -1,0 +1,88 @@
+# Edward for Mac, the app (XcodeGen; scripts/build-app.sh runs it on a Mac with
+# Xcode). `swift build` / `swift test` use Package.swift instead. Whose app it is
+# comes from two build settings, which the scripts pass on from the environment:
+# EDWARD_BUNDLE_PREFIX (default below) and EDWARD_TEAM_ID (unset = ad hoc signing).
+name: EdwardForMac
+options:
+  bundleIdPrefix: com.meet-edward
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    EDWARD_BUNDLE_PREFIX: com.meet-edward
+targets:
+  EdwardCore:
+    type: framework
+    platform: macOS
+    sources: [Sources/EdwardCore]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(EDWARD_BUNDLE_PREFIX).desktop.core
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(EDWARD_TEAM_ID)
+  Edward:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/EdwardForMac
+        excludes: ["Resources/**"]
+      # His body, his menu-bar mark and the app icon: frontend/scripts/clay.
+      - path: Sources/EdwardForMac/Resources/body.html
+        buildPhase: resources
+      - path: Sources/EdwardForMac/Resources/menubar.png
+        buildPhase: resources
+      - path: App/Assets.xcassets
+    dependencies:
+      - target: EdwardCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Edward
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "14.0"
+        LSApplicationCategoryType: public.app-category.productivity
+        NSHumanReadableCopyright: Apache-2.0
+        # Focus status (INFocusStatusCenter): he goes quiet while you are in a Focus.
+        NSFocusStatusUsageDescription: Edward goes quiet on your desktop while you're in a Focus.
+        # Live voice and voice memos in the window.
+        NSMicrophoneUsageDescription: Click Edward to talk to him; he listens only while you're talking with him.
+        # Settings → This Mac → Share this Mac's location (off until switched on).
+        NSLocationUsageDescription: So Edward knows where this Mac is, while you share it in his Settings.
+        NSLocationWhenInUseUsageDescription: So Edward knows where this Mac is, while you share it in his Settings.
+        # An Edward on this Mac or the home network answers over plain HTTP.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            local:
+              NSExceptionAllowsInsecureHTTPLoads: true
+              NSIncludesSubdomains: true
+    entitlements:
+      path: App/Edward.entitlements
+      properties:
+        # Focus status (the Communication Notifications capability).
+        com.apple.developer.usernotifications.communication: true
+        # Only for what the backend already exempts from quiet hours.
+        com.apple.developer.usernotifications.time-sensitive: true
+        # The hardened runtime's microphone (live voice).
+        com.apple.security.device.audio-input: true
+        # The hardened runtime's location (Share this Mac's location).
+        com.apple.security.personal-information.location: true
+    settings:
+      base:
+        PRODUCT_NAME: Edward
+        PRODUCT_BUNDLE_IDENTIFIER: $(EDWARD_BUNDLE_PREFIX).desktop
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: 2.0.0
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(EDWARD_TEAM_ID)
+        ENABLE_HARDENED_RUNTIME: YES
+        # No App Sandbox: reading the Dock (Accessibility) and other apps'
+        # window bounds is not possible from inside it.
+        ENABLE_APP_SANDBOX: NO
+        COMBINE_HIDPI_IMAGES: YES

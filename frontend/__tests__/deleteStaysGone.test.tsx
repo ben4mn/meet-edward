@@ -1,4 +1,4 @@
-// A deleted row stays gone once its delete commits (review 2026-09-26,
+// A deleted row stays gone once its delete commits (
 // pending-delete-rows-reappear, HIGH): the store stops hiding the id the
 // moment the commit starts, so each panel drops the row from its own list
 // in the same tick (scheduleUndoableDelete's onCommit). Documents and

@@ -7,7 +7,7 @@ Edward connects to Alexa in two independent directions. You can set up either on
 
 Both are off until configured.
 
-> **Security gap: read this before setting up inbound.** `POST /api/alexa` is a public route, and it checks only the skill id. It does **not** verify Amazon's request signature. An Alexa turn runs as the owner speaking (turn source `alexa`), so anyone who learns your skill id and your URL can run a turn as you. That is acceptable for a private skill on a URL you keep to yourself, and not acceptable for a published skill. See the `ADAPT:` note in `backend/routers/alexa.py`, and [prompt E in ADAPTING.md](ADAPTING.md#e-alexa-request-signature-verification) for adding the verification.
+> **Who can use it.** `POST /api/alexa` is a public route, and every request is verified before anything runs: Amazon's certificate chain and signature, the timestamp, and your skill id (`backend/services/alexa_skill_verify.py`). An Alexa turn counts as the owner speaking, and Alexa does not say who spoke: anyone who can talk to your Echo can ask Edward as you. Keep the skill in Development mode, on your own account.
 
 ---
 
@@ -82,7 +82,7 @@ On any Echo signed in to the same Amazon account as the developer console (the s
 
 ### How a request is handled
 
-- Alexa posts the speech to `/api/alexa`. A request whose skill id doesn't match answers 403.
+- Alexa posts the speech to `/api/alexa`. A request that can't be verified answers 400 and runs nothing.
 - `LaunchRequest` gets a greeting, Stop/Cancel get "Goodbye", Help gets an example, and `AskEdwardIntent` runs an ordinary Edward turn (`chat_with_memory`, turn source `alexa`) in Edward's Alexa conversation. The prompt tells him to answer in two or three spoken sentences.
 - Alexa allows 8 seconds, and Edward gets 6.5 of them. An answer within that time is spoken, followed by "Anything else?".
 - A longer answer: Alexa says "Let me work on that. I'll send you a notification when I have an answer." The turn finishes in the background, the answer arrives as a push notification (with Web Push set up) and is also announced on your Echo through Home Assistant (with Part B set up). Either way, it is in the Alexa conversation in the app.
@@ -121,7 +121,7 @@ Restart the backend (`./restart.sh backend`), then open **Settings → Alexa**. 
 - The test announcement in Settings → Alexa.
 - Reading out an inbound answer that missed Alexa's deadline (Part A).
 
-The model-callable Alexa tools (announce, alarm, sound, list devices) were removed when the 14-tool set replaced the old registry (2026-10-11), so Edward does not announce on Echo by himself. `backend/services/home_assistant_service.py` still has `announce`, `play_sound` and `set_volume` if you want to wire them back in.
+Announcing on an Echo is not one of Edward's tools, so he does not do it by himself. `backend/services/home_assistant_service.py` still has `announce`, `play_sound` and `set_volume` if you want to wire them back in.
 
 ---
 
@@ -137,7 +137,7 @@ The model-callable Alexa tools (announce, alarm, sound, list devices) were remov
 
 ## Known limitations
 
-- **No request signature verification** on the inbound webhook (see the warning at the top).
+- **No voice recognition.** Edward can't tell who in the room is speaking (see the note at the top).
 - **The Skills switches don't gate anything.** The **Alexa Inbound** and **Alexa Outbound** rows under Settings → Skills show status. To turn inbound off, remove `ALEXA_SKILL_ID`. To turn outbound off, remove `HOME_ASSISTANT_TOKEN`.
 - **A scheduled event with `delivery_channel="alexa"`** still tells the model to call `announce_on_alexa()`, a tool that no longer exists, and to fall back to a push notification if the announcement fails. Don't rely on that channel.
 - **No announcement history** is kept.
@@ -145,7 +145,7 @@ The model-callable Alexa tools (announce, alarm, sound, list devices) were remov
 ## Troubleshooting
 
 - **"Skill not found".** Make sure the skill is in Development mode and your Echo is on the same Amazon account as the developer console.
-- **Alexa says the skill didn't respond.** Check that `https://<your-host>/api/alexa` is reachable from the internet, and look for the request in `/tmp/edward-backend.log`. A 503 means `ALEXA_SKILL_ID` is unset, and a 403 means it doesn't match the skill.
+- **Alexa says the skill didn't respond.** Check that `https://<your-host>/api/alexa` is reachable from the internet, and look for the request in `/tmp/edward-backend.log`. A 503 means `ALEXA_SKILL_ID` is unset, and a 400 means the request could not be verified (often a wrong skill id, or a clock that is off).
 - **No Echos in Settings → Alexa.** Check that Alexa Media Player in Home Assistant shows your devices as `media_player.echo_*`, or set `HOME_ASSISTANT_ECHO_PREFIX` to match your entity names.
 - **The announcement fails silently.** Check Home Assistant's logs: the `notify.alexa_media` service must be available.
 - **Answers keep arriving as notifications.** Edward has 6.5 s. Questions that need web searches or several tools will usually miss it, and their answers come as a push.

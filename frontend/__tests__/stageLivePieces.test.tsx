@@ -1,8 +1,8 @@
-// The live pieces on the stage (2026-09-28): the calendar and Listening get
-// stage faces — sentence-case titles, Inter, no emerald (it means Edward),
-// status colours only for status, no counter ticking for show — and every
-// live piece draws the title Edward gave it, since his own view of the
-// screen names it (screen_service.piece_phrase).
+// The live pieces on the stage: the calendar and Listening get stage faces —
+// sentence-case titles, Inter, no emerald (it means Edward), status colours only
+// for status, no counter ticking for show — and every live piece draws the title
+// Edward gave it, since his own view of the screen names it
+// (screen_service.piece_phrase).
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -10,9 +10,9 @@ import React from "react";
 import { cleanup, render, waitFor } from "@testing-library/react";
 
 import { StagePiece } from "../app/(display)/display/components/StagePiece.tsx";
-import { calendarStageView, listeningRows, listeningWord } from "../app/(display)/display/lib/stageLive.ts";
+import { calendarStageView, listeningRows, listeningWord, workingView } from "../app/(display)/display/lib/stageLive.ts";
 import type { StagePiece as Piece } from "../app/(display)/display/lib/stageModel.ts";
-import type { CalendarEvent } from "../app/(display)/display/lib/types.ts";
+import type { CalendarEvent, WorkingResponse } from "../app/(display)/display/lib/types.ts";
 
 const tz = "America/Chicago";
 const NOW = new Date("2026-09-28T19:00:00Z"); // 2:00 pm in Springfield
@@ -24,21 +24,27 @@ const EVENTS: CalendarEvent[] = [
   { id: "c", title: "Dinner with Rowan", start: at(300), end: at(390), where: "", kind: "personal" },
 ];
 
+let WORKING: WorkingResponse = { items: [], more: 0, errors: [] };
+const task = (title: string, waits = false) => ({ kind: "pursuit" as const, title, detail: "Looks again in 2h", since: null, waits });
+
 const originalFetch = globalThis.fetch;
 const g = globalThis as { React?: typeof React };
 const hadReact = g.React;
 
 beforeEach(() => {
   g.React = React;
+  WORKING = { items: [], more: 0, errors: [] };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "Content-Type": "application/json" } });
     if (url.includes("/api/display/calendar")) return json({ source: "apple", events: EVENTS });
-    if (url.includes("/api/heartbeat/events")) {
-      return json([
-        { id: "e1", source: "imessage", event_type: "message", sender: "+1555", contact_name: "Parker", summary: "Saturday?", is_from_user: false, created_at: "2026-09-28T20:28:00Z", triage_status: "escalated" },
-        { id: "e2", source: "gmail", event_type: "email", sender: "news@x.com", contact_name: null, summary: "Weekly digest", is_from_user: false, created_at: "2026-09-28T20:10:00Z", triage_status: "dismissed" },
-      ]);
+    if (url.includes("/api/display/stories")) return json({ stories: [{ id: "s1", title: "Cabin weekend", icon: "tent", hue: 2, line: "Saturday works.", at: NOW.toISOString(), count: 3 }] });
+    if (url.includes("/api/display/working")) return json(WORKING);
+    if (url.includes("/api/display/listening")) {
+      return json({ events: [
+        { id: "e1", source: "imessage", sender: "+1555", contact_name: "Parker", summary: "Saturday?", created_at: "2026-09-28T20:28:00Z", triage_status: "escalated", waits: true },
+        { id: "e2", source: "gmail", sender: "news@x.com", contact_name: null, summary: "Weekly digest", created_at: "2026-09-28T20:10:00Z", triage_status: "dismissed", waits: false },
+      ] });
     }
     if (url.includes("/api/heartbeat/status")) return json({ running: true, enabled: true, pending_count: 0, listener_status: "running", tracks: {} });
     return json({});
@@ -84,15 +90,18 @@ describe("calendarStageView", () => {
 describe("Listening, in Ellis's words", () => {
   it("never a raw triage word", () => {
     for (const s of ["pending", "noted", "acted", "escalated", "dismissed", "mention", "calendar_urgent", "", "something_new"]) {
-      const w = listeningWord(s);
+      for (const waits of [true, false]) {
+      const w = listeningWord(s, waits);
       assert.doesNotMatch(w.word, /_|escalat|triage|dismiss|pending/i, `${s} → ${w.word}`);
+      }
     }
-    assert.equal(listeningWord("escalated").tone, "warn");
-    assert.equal(listeningWord("dismissed").tone, "mute");
+    assert.equal(listeningWord("escalated", true).tone, "warn");
+    assert.deepEqual(listeningWord("escalated", false), { word: "seen", tone: "mute" });
+    assert.equal(listeningWord("dismissed", false).tone, "mute");
   });
   it("rows: who, what, when in the one clock format", () => {
     const [parker] = listeningRows(
-      [{ id: "e1", source: "imessage", event_type: "message", sender: "+1555", contact_name: "Parker", summary: "Saturday?", is_from_user: false, created_at: "2026-09-28T20:28:00Z", triage_status: "escalated" }],
+      [{ id: "e1", source: "imessage", sender: "+1555", contact_name: "Parker", summary: "Saturday?", created_at: "2026-09-28T20:28:00Z", triage_status: "escalated", waits: true }],
       tz,
     );
     assert.deepEqual([parker.who, parker.what, parker.when, parker.word], ["Parker", "Saturday?", "3:28 pm", "needs you"]);
@@ -112,11 +121,12 @@ describe("live pieces on the stage", () => {
 
   it("the Listening piece: its name is Listening, statuses in Ellis's words, times in the one format, nothing ticking", async () => {
     const { container, findByText } = draw(piece("heartbeat"));
-    await findByText("Parker");
+    await findByText("Messages"); // one row a source now; its newest message under it
     const root = container.querySelector('[data-piece="heartbeat"]') as HTMLElement;
     const text = root.textContent ?? "";
     assert.equal(root.querySelector(".st-card-title")?.textContent, "Listening");
     assert.doesNotMatch(text, /heartbeat|triage|escalated|dismissed|cycle/i);
+    assert.match(text, /Parker/);
     assert.match(text, /needs you/);
     assert.match(text, /3:28 pm/);
     await new Promise((r) => setTimeout(r, 1_200));
@@ -124,8 +134,50 @@ describe("live pieces on the stage", () => {
     assertNoEmerald(root);
   });
 
+  it("Working on: the call, a session, then tasks; what waits on Ellis says so; the old kind draws the same", async () => {
+    WORKING = {
+      items: [
+        { kind: "call", title: "On the phone with the pharmacy", detail: "", since: "2026-09-28T20:28:00Z", waits: false },
+        { kind: "session", title: "A rain hat", detail: "Coding", since: null, waits: false },
+        task("Book the vet", true),
+        task("Find a desk"),
+      ],
+      more: 0,
+      errors: [],
+    };
+    for (const kind of ["working_on", "workers"] as const) {
+      const { container, findByText, unmount } = draw(piece(kind));
+      await findByText("On the phone with the pharmacy");
+      const root = container.querySelector(`[data-piece="${kind}"]`) as HTMLElement;
+      assert.equal(root.querySelector(".st-card-title")?.textContent, "Working on");
+      assert.deepEqual(Array.from(root.querySelectorAll(".st-list-row")).map((r) => Array.from(r.children).map((c) => c.textContent)), [
+        ["On the phone with the pharmacy", "since 3:28 pm"],
+        ["A rain hat", "Coding"],
+        ["Book the vet", "needs you"],
+        ["Find a desk"],
+      ]);
+      assert.equal(root.querySelector(".st-card-aside")?.textContent, "4");
+      assertNoEmerald(root);
+      unmount();
+    }
+  });
+
+  it("Working on is quiet when nothing runs, and never says nothing for what it could not read", () => {
+    assert.equal(workingView({ items: [], more: 0, errors: [] }, tz).empty, "Nothing right now.");
+    assert.equal(workingView({ items: [], more: 0, errors: ["pursuits"] }, tz).empty, "I couldn't check just now.");
+    const one = workingView({ items: [task("Find a desk")], more: 0, errors: [] }, tz);
+    assert.deepEqual([one.empty, one.count], [null, null]);
+    assert.equal(workingView({ items: Array.from({ length: 12 }, () => task("x")), more: 2, errors: [] }, tz).count, 14);
+  });
+
+  it("What's going on: his stories, each with its icon and where it stands", async () => {
+    const { container } = draw(piece("stories"));
+    await waitFor(() => assert.match(container.textContent ?? "", /What's going on.*Cabin weekend.*Saturday works\./s));
+    assert.equal(container.querySelectorAll(".st-story-tile svg").length, 1);
+  });
+
   it("every live piece draws the title Edward gave it", async () => {
-    for (const kind of ["calendar", "heartbeat", "pets", "clock", "alerts", "recents", "workers", "vitals", "memory_ticker"] as const) {
+    for (const kind of ["calendar", "heartbeat", "pets", "clock", "alerts", "recents", "stories", "working_on", "workers", "vitals", "memory_ticker"] as const) {
       const { container, unmount } = draw(piece(kind, "Tonight"));
       await waitFor(() => assert.match(container.textContent ?? "", /Tonight/, kind));
       unmount();

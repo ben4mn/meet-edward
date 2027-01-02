@@ -12,7 +12,6 @@ import {
   getHeartbeatStatus,
   getMemoryStats,
   getMindIntentions,
-  getOrchestratorStatus,
   getWishlist,
   type DocumentItem,
   type HeartbeatStatus,
@@ -31,7 +30,6 @@ import type { RoomId } from "./settingsRooms";
 export interface EdwardTabSnapshot {
   memory: MemoryStats | null;
   heartbeat: HeartbeatStatus | null;
-  workersRunning: number | null;
   wishesOpen: number | null;
   house: HealthResponse | null;
   intentions: MindIntention[] | null;
@@ -54,10 +52,9 @@ async function orNull<T>(p: Promise<T>): Promise<T | null> {
 
 async function loadSnapshot(): Promise<EdwardTabSnapshot> {
   let stateDocFailed = false;
-  const [memory, heartbeat, orchestrator, wishes, house, intentions, stateDoc, mind] = await Promise.all([
+  const [memory, heartbeat, wishes, house, intentions, stateDoc, mind] = await Promise.all([
     orNull(getMemoryStats()),
     orNull(getHeartbeatStatus()),
-    orNull(getOrchestratorStatus()),
     orNull(getWishlist("open")),
     orNull(fetchHealth()),
     orNull(getMindIntentions()),
@@ -70,7 +67,6 @@ async function loadSnapshot(): Promise<EdwardTabSnapshot> {
   return {
     memory,
     heartbeat,
-    workersRunning: orchestrator ? orchestrator.active_count ?? 0 : null,
     wishesOpen: wishes ? wishes.length : null,
     house,
     intentions: intentions ? intentions.intentions ?? [] : null,
@@ -112,7 +108,6 @@ export function useEdwardTabStatus({ enabled = true }: { enabled?: boolean } = {
         intentions: data.intentions ? data.intentions.length : null,
         memory: data.memory,
         heartbeat: data.heartbeat,
-        workersRunning: data.workersRunning,
         wishesOpen: data.wishesOpen,
         house: data.house
           ? { overall: data.house.overall, problems: data.house.watchdog?.problems ?? [], repairs: data.house.watchdog?.repairs ?? [] }

@@ -20,7 +20,7 @@ from services.database import async_session, ScheduledEventModel
 
 VALID_DELIVERY_CHANNELS = {"sms", "imessage", "chat", "alexa", None}
 
-# Whose an event is, for the Claude spend cap (review 2026-10-11): the
+# Whose an event is, for the Claude spend cap: the
 # creators that are the owner (the REST routes say "user", a goal they set
 # "owner"), and the turn sources in which the owner speaks
 # (memory_service.OWNER_SPEAKS_SOURCES).
@@ -43,28 +43,40 @@ def _current_turn_source() -> Optional[str]:
 
 
 # What a follow-through needs of the ping being answered when an event is
-# made (2026-10-11; docs/architecture/pings.md): the chat to reply in.
+# made (docs/architecture/pings.md): the chat to reply in.
 PING_STAMP_KEYS = ("ping_id", "chat_identifier", "chat_guid", "is_group", "conversation_id")
+# ``third_party``: a friend asked, so the event fires in their scope
+# (``pings.hooks.friend_event_scope``).
 
 
 def ping_stamp(ctx) -> Optional[dict]:
     """``event_metadata.ping`` from the pings' current-ping context: the chat
     an event made while answering a ping should follow up in. None without
-    a ping or a chat. Pure."""
-    if not isinstance(ctx, dict) or not ctx.get("chat_identifier"):
+    a ping, or a chat: but somebody who is not the owner and has none (a withheld
+    number) is still who asked. Pure."""
+    if not isinstance(ctx, dict) or not (ctx.get("chat_identifier") or ctx.get("third_party")):
         return None
-    return {k: ctx.get(k) for k in PING_STAMP_KEYS}
+    return {**{k: ctx.get(k) for k in PING_STAMP_KEYS}, "third_party": bool(ctx.get("third_party"))}
+
+
+def asked_where(stamp: dict) -> str:
+    """Where a ``ping_stamp`` says it was asked, in words: in a ping, or on the
+    phone (``call_ask``: its thread is ``call-<id>``). Pure."""
+    chat = stamp.get("chat_name") or stamp.get("chat_identifier")
+    if str(stamp.get("conversation_id") or "").startswith("call-"):
+        return "on the phone, from " + (f"{chat} (a number can be faked)" if chat else "a withheld number")
+    return f"in a ping in the chat {chat}"
 
 
 def _current_ping_stamp() -> Optional[dict]:
-    """``ping_stamp`` of ``services.pings.hooks.CURRENT_PING``, read lazily
-    (``services.pings`` may be absent); None on any failure."""
+    """``ping_stamp`` of ``services.pings.hooks.current_scope``: the live ping,
+    or whoever else a turn answers who is not the owner. Read lazily; None on any failure."""
     try:
         from services.pings import hooks
     except ImportError:
         return None
     try:
-        return ping_stamp(hooks.CURRENT_PING.get())
+        return ping_stamp(hooks.current_scope())
     except Exception:  # noqa: BLE001
         return None
 
@@ -72,8 +84,8 @@ def _current_ping_stamp() -> Optional[dict]:
 def reach_stamp(policy) -> Optional[dict]:
     """``event_metadata.reach`` for an event made under ``policy``: what
     that turn could do, so the event's own turn never gets more
-    (``scheduler_service.event_reach``; review 2026-10-11 — the 03:00
-    nightly scheduling a task that pushed at 07:01). None for no policy or
+    (``scheduler_service.event_reach``: the nightly
+    must not schedule a task that pushes). None for no policy or
     a turn the owner was asking in. Pure."""
     if policy is None or bool(getattr(policy, "owner_asked", False)):
         return None
@@ -122,7 +134,7 @@ def event_is_owners(event) -> bool:
         meta = json.loads(getattr(event, "event_metadata", None) or "{}") or {}
     except (TypeError, ValueError):
         meta = {}
-    # The toolset's ``schedule`` stamps whose ask it was (2026-10-11): a
+    # The toolset's ``schedule`` stamps whose ask it was: a
     # task the owner asked for in their own ping counts as theirs.
     if isinstance(meta, dict) and isinstance(meta.get("requested_by_owner"), bool):
         return meta["requested_by_owner"]
@@ -155,8 +167,10 @@ def _format_local(dt: datetime, fmt: str = '%A, %B %d, %Y at %I:%M %p') -> str:
 
 
 def _utcnow() -> datetime:
-    """Get current time as naive UTC."""
-    return datetime.utcnow()
+    """Get current time as naive UTC — the one clock."""
+    from services import timezone_utils
+
+    return timezone_utils.utcnow_naive()
 
 
 def _next_cron_utc(cron_pattern: str, after: datetime) -> datetime:
@@ -189,19 +203,20 @@ async def _find_duplicate_pending_event(
     scheduled_at: datetime,
     delivery_channel: Optional[str],
 ) -> Optional[ScheduledEventModel]:
-    """Find an unfired near-twin of the event being created.
+    """Find an unfired near-twin of the event being created, one held for
+    credit too.
 
     Two heartbeat triggers for the same real-world happening (e.g. a
     delivery notification arriving twice) used to create two events with
     the same fire time and near-identical descriptions — both fired
-    (double Alexa announcement, 2026-06-29). Same fire time + same channel
+    (double Alexa announcement). Same fire time + same channel
     + high description-token containment ⇒ same event.
     """
     result = await session.execute(
         select(ScheduledEventModel).where(
             and_(
                 ScheduledEventModel.scheduled_at == scheduled_at,
-                ScheduledEventModel.status.in_(("pending", "processing")),
+                ScheduledEventModel.status.in_(LIVE_STATUSES),
             )
         )
     )
@@ -238,9 +253,11 @@ def extended_horizon(current: Optional[datetime], fire_at: datetime, recurrence_
     """The ``valid_until`` a linked intention needs so it outlives the event
     that serves it, or None when it already does (or is open-ended). Pure.
 
-    A wake's intention with no horizon lapses after 72 h
-    (``MIND_INTENTION_DEFAULT_HOURS``); a ``wake_me`` five days out used to
-    outlive the intention it promised to hold (review 2026-09-26)."""
+    An intention with a horizon would lapse before an event that serves it
+    (a ``wake_me`` five days out used to outlive the intention it promised to
+    hold). A wake's intention has no
+    default horizon (``MIND_INTENTION_DEFAULT_HOURS`` is None), so only one
+    written with ``valid_until`` is extended; an open one needs nothing."""
     if current is None:
         return None
     needed = intention_valid_until(recurrence_pattern, fire_at, now)
@@ -268,6 +285,19 @@ async def _hold_linked_intention(memory_id: str, fire_at: datetime, recurrence_p
         print(f"[events] could not hold intention {memory_id} until its wake: {exc}")
 
 
+async def _errand_stamp(event_metadata: Optional[dict]) -> Optional[dict]:
+    """What the event is for, who asked and the chat, inherited from what he
+    is on (``errands.stamp``), so a stop finds it. Never worth
+    the event."""
+    try:
+        from services import errands
+
+        return await errands.stamp(event_metadata)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[events] could not put an event on its errand: {exc}")
+        return event_metadata
+
+
 async def create_event(
     description: str,
     scheduled_at: datetime,
@@ -281,11 +311,12 @@ async def create_event(
     """Create a new scheduled event. ``event_metadata`` (a dict) is stored
     as JSON; the scheduler routes ``{"type": "mind_wake"}`` rows to the mind.
     ``memory_id`` links the intention memory that explains why the event
-    exists (mind rebuild Phase 4); it rides in the metadata. ``created_in``
+    exists; it rides in the metadata. ``created_in``
     records the source of the turn that made it (``event_is_owners``), unless
     the caller set it; ``ping`` the chat of the ping being answered, if any
-    (``ping_stamp``, 2026-10-11); ``reach`` what that turn's policy let it
-    do, when it was not the owner's (``reach_stamp``, 2026-10-11)."""
+    (``ping_stamp``); ``reach`` what that turn's policy let it
+    do, when it was not the owner's (``reach_stamp``); ``loop`` /
+    ``errand``, ``asked_by``, ``asked_in`` what it is for (``_errand_stamp``)."""
     _validate_delivery_channel(delivery_channel)
     if memory_id:
         event_metadata = {**(event_metadata or {}), "memory_id": memory_id}
@@ -302,6 +333,7 @@ async def create_event(
     reach = _current_reach_stamp()
     if reach and not (event_metadata or {}).get("reach"):
         event_metadata = {**(event_metadata or {}), "reach": reach}
+    event_metadata = await _errand_stamp(event_metadata)
     if recurrence_pattern and not croniter.is_valid(recurrence_pattern):
         raise ValueError(f"Invalid cron pattern: {recurrence_pattern}")
 
@@ -330,9 +362,24 @@ async def create_event(
         session.add(event)
         await session.commit()
         await session.refresh(event)
+    from services import errands
+
+    errands.made(event_id)
     if memory_id:
         await _hold_linked_intention(memory_id, scheduled_at, recurrence_pattern)
+    _look_by(scheduled_at)
     return event
+
+
+def _look_by(when: datetime) -> None:
+    """One booked for the next moment runs then (``scheduler_service.look_by``);
+    the 30 s look finds it anyway, so nothing here is worth the event."""
+    try:
+        from services import scheduler_service
+
+        scheduler_service.look_by(when)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[events] no early look for an event due {when}: {exc}")
 
 
 async def list_events(
@@ -383,8 +430,10 @@ def linked_memory_id(event_metadata: Optional[str]) -> Optional[str]:
 
 
 async def cancel_event(event_id: str) -> bool:
-    """Cancel an event by setting status to 'cancelled'. The intention
-    behind it (if any) is retired with it, so the mind stops seeing it."""
+    """Cancel an event by setting status to 'cancelled', one held for credit
+    too. One that is running keeps the status when it ends (below). The
+    intention behind it (if any) is retired with it, so the mind stops seeing
+    it."""
     async with async_session() as session:
         row = (await session.execute(
             select(ScheduledEventModel).where(ScheduledEventModel.id == event_id)
@@ -393,7 +442,7 @@ async def cancel_event(event_id: str) -> bool:
         result = await session.execute(
             update(ScheduledEventModel)
             .where(ScheduledEventModel.id == event_id)
-            .where(ScheduledEventModel.status.in_(["pending", "processing"]))
+            .where(ScheduledEventModel.status.in_(LIVE_STATUSES))
             .values(status="cancelled", updated_at=_utcnow())
         )
         await session.commit()
@@ -402,8 +451,12 @@ async def cancel_event(event_id: str) -> bool:
         mid = linked_memory_id(meta)
         if mid:
             try:
-                from services.memory_service import update_memory
-                await update_memory(mid, valid_until=_utcnow())
+                # Closed, not only out of time: a promise that merely ran out
+                # reads as one he forgot (``noticing_service._sweep_intentions``).
+                from services.memory_service import close_intention, update_memory
+                closed, _ = await close_intention(mid, "its scheduled job was cancelled")
+                if closed is None:
+                    await update_memory(mid, valid_until=_utcnow())
             except Exception as exc:  # noqa: BLE001
                 print(f"[events] could not retire intention {mid}: {exc}")
     return cancelled
@@ -453,7 +506,7 @@ async def get_due_events() -> List[ScheduledEventModel]:
             .where(ScheduledEventModel.id.in_(event_ids))
             # updated_at in UTC from Python: the server's now() writes the
             # session zone into this naive-UTC column, and stale-processing
-            # recovery compares it with UTC (2026-09-24).
+            # recovery compares it with UTC.
             .values(status="processing", updated_at=now)
         )
         await session.commit()
@@ -470,7 +523,8 @@ async def mark_event_completed(event_id: str, result: Optional[str] = None) -> N
     Mark an event as completed.
 
     For recurring events: compute next fire time and reset to pending.
-    For one-time events: set status to completed.
+    For one-time events: set status to completed. One cancelled while it ran
+    stays cancelled (a stopped repeat came back an hour later).
     """
     async with async_session() as session:
         event_result = await session.execute(
@@ -486,7 +540,9 @@ async def mark_event_completed(event_id: str, result: Optional[str] = None) -> N
         event.last_result = result
         event.updated_at = now
 
-        if event.recurrence_pattern:
+        if event.status == "cancelled":
+            pass
+        elif event.recurrence_pattern:
             # Compute next fire time from now (skip past missed occurrences)
             event.next_fire_at = _next_cron_utc(event.recurrence_pattern, now)
             event.status = "pending"
@@ -494,6 +550,62 @@ async def mark_event_completed(event_id: str, result: Optional[str] = None) -> N
             event.status = "completed"
 
         await session.commit()
+
+
+# ---- paused while the Claude credit is out ----
+# An event that fails on CreditExhausted all day may lapse on its own end date
+# before the credit is back. A due event Edward's own work would run is
+# held as ``paused`` instead (not fired, ``fire_count`` unchanged); when credit
+# is back each fires once — the latest occurrence — and its trigger says so.
+CREDIT_PAUSE_MARK = "paused: credit"
+CREDIT_PAUSED_STATUS = "paused"
+# An event that will still fire. Code asking "is there one already?" asks with
+# this: a restart while the nightly was paused seeded a second.
+LIVE_STATUSES = ("pending", "processing", CREDIT_PAUSED_STATUS)
+
+
+def _stamp(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%dT%H:%MZ")
+
+
+async def pause_for_credit(event_ids: List[str]) -> int:
+    """Hold claimed events while the credit is out (not one cancelled since
+    it was claimed). The first pause keeps what the event last concluded after
+    ``before:``."""
+    if not event_ids:
+        return 0
+    now = _utcnow()
+    async with async_session() as session:
+        rows = list((await session.execute(
+            select(ScheduledEventModel).where(ScheduledEventModel.id.in_(list(event_ids)),
+                                              ScheduledEventModel.status != "cancelled").with_for_update()
+        )).scalars().all())
+        for ev in rows:
+            last = str(ev.last_result or "")
+            if not last.startswith(CREDIT_PAUSE_MARK):
+                before = " ".join(last.split())[:300]
+                ev.last_result = f"{CREDIT_PAUSE_MARK} since {_stamp(now)}" + (f"; before: {before}" if before else "")
+            ev.status = CREDIT_PAUSED_STATUS
+            ev.updated_at = now
+        await session.commit()
+        return len(rows)
+
+
+async def resume_credit_paused() -> int:
+    """Credit is back (or this process cannot tell it is out): every paused
+    event is due now, once."""
+    now = _utcnow()
+    async with async_session() as session:
+        rows = list((await session.execute(
+            select(ScheduledEventModel).where(ScheduledEventModel.status == CREDIT_PAUSED_STATUS).with_for_update()
+        )).scalars().all())
+        for ev in rows:
+            ev.status = "pending"
+            ev.next_fire_at = now
+            ev.updated_at = now
+            ev.last_result = f"{ev.last_result or CREDIT_PAUSE_MARK}; credit back {_stamp(now)}"[:2000]
+        await session.commit()
+        return len(rows)
 
 
 async def recover_stale_processing_events(stale_after_seconds: int = 1800) -> int:
@@ -548,7 +660,8 @@ async def mark_event_failed(event_id: str, error: str) -> None:
     Mark an event as failed.
 
     For recurring events: still advance to next fire time so they don't get stuck.
-    For one-time events: set status to failed.
+    For one-time events: set status to failed. One cancelled while it ran stays
+    cancelled.
     """
     async with async_session() as session:
         event_result = await session.execute(
@@ -564,7 +677,9 @@ async def mark_event_failed(event_id: str, error: str) -> None:
         event.last_result = f"ERROR: {error}"
         event.updated_at = now
 
-        if event.recurrence_pattern:
+        if event.status == "cancelled":
+            pass
+        elif event.recurrence_pattern:
             # Advance to next fire time even on failure
             event.next_fire_at = _next_cron_utc(event.recurrence_pattern, now)
             event.status = "pending"

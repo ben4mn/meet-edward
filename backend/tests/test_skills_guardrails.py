@@ -1,18 +1,4 @@
-"""Guardrail tests for silent skill disabling.
-
-Incident 2026-07-05: all 21 skills were disabled by a direct DB write and
-nobody noticed for two days (iMessage replies silently stopped delivering).
-
-Guardrails under test:
-1. `set_skill_enabled(..., False)` fires a best-effort push notification.
-2. `init_skills()` detects the "all skills disabled" state on boot and raises
-   the alarm (log + push + a system heartbeat event that lands in the next
-   briefing even if push is dead).
-3. A Postgres trigger writes `skills_audit` rows for ANY writer that flips
-   `skills.enabled` — including raw SQL that bypasses the app.
-4. `check_mass_disable_burst()` alerts when many disables land in a short
-   window (called from the triage cycle).
-"""
+"""Guardrail tests for silent skill disabling."""
 
 from datetime import datetime, timedelta
 
@@ -209,3 +195,30 @@ async def test_mass_disable_burst_quiet_below_threshold(clean_db, monkeypatch):
 
     assert await skills_service.check_mass_disable_burst() is False
     assert push.await_count == 0
+
+
+@pytest.mark.unit
+async def test_the_proactive_sweep_runs_the_mass_disable_check(monkeypatch):
+    """The check ran inside the old triage cycle; it is the ``*/5`` sweep's now (the burst window is 5
+    minutes)."""
+    from services import scheduler_service as sched
+    from tests.policy_fakes import fake_module
+
+    calls = []
+
+    async def check():
+        calls.append(1)
+        return False
+
+    fake_module(monkeypatch, "services.noticing_service", None)
+    monkeypatch.setattr(skills_service, "check_mass_disable_burst", check)
+    out = await sched._run_proactive_sweep()
+    assert calls == [1]
+    assert out["skills_guard"] is False
+
+    async def broken():
+        raise RuntimeError("skills_audit unreadable")
+
+    monkeypatch.setattr(skills_service, "check_mass_disable_burst", broken)
+    out = await sched._run_proactive_sweep()
+    assert "skills_audit unreadable" in out["skills_guard_error"]

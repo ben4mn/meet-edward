@@ -7,19 +7,17 @@ never through this process. ``ChatClaude`` asks ``server_tool_spec`` which
 version a model gets, through the tool's
 ``metadata["anthropic_tool_resolver"]``:
 
-* Opus and Sonnet (5.5, 5, 4.8/4.7/4.6): the basic ``web_search_20250305``
-  and ``web_fetch_20250910``. Not the dynamic-filtering ``_20260209`` pair
-  (2026-10-12): with Edward's other tools bound, Sonnet 5.5 calls those
-  directly with ``{"params": {"query": …}}`` and Anthropic answers
-  ``invalid_tool_input`` — on one real request 0 of 9 calls were
-  well-formed, with the basic versions 6 of 6. Every web search and fetch
-  Edward made under Claude had failed that way.
-* The small 5.5 model (background, the pulse, voice) and anything older: the
-  basic search, and fetch runs locally (a version a model rejects would 400
-  every turn).
+* Opus and Sonnet (5.6, 5.5, 5, 4.8/4.7/4.6): the basic ``web_search_20250305``
+  and ``web_fetch_20250910``. Not the dynamic-filtering ``_20260209`` pair:
+  with Edward's other tools bound, Sonnet 5.5 calls those directly with
+  ``{"params": {"query": …}}`` and Anthropic answers ``invalid_tool_input``
+  (on one real request 0 of 9 calls were well-formed; with the basic
+  versions, 6 of 6).
+* The small 5.5 model (background) and anything older: the basic search,
+  and fetch runs locally (a version a model rejects would 400 every turn).
 * ``EDWARD_SERVER_WEB_TOOLS=off`` (read per bind): both run locally.
 
-Locally (that flag, the small model's fetch, the Codex provider) ``web_search`` is
+Locally (that flag, the small model's fetch) ``web_search`` is
 Brave and ``web_fetch`` is ``brave_search_service.fetch_page`` (httpx +
 trafilatura, 30K chars, no Brave key needed, every hop SSRF-guarded).
 Failures raise ``ToolFailure`` with the real reason.
@@ -50,14 +48,32 @@ FETCH_MAX_USES = 10
 FETCH_MAX_CONTENT_TOKENS = 20_000
 RESOLVER = "services.toolset.web:server_tool_spec"
 
+# What a server tool's bare error code means, for the rail, the trace and
+# self_observations (2026-12-19: ``url_not_in_prior_context`` ×4 in a
+# week). The model reads Anthropic's own block; the manual says the same.
+SERVER_ERROR_HINTS = {
+    "url_not_in_prior_context": "web_fetch reads only a URL already in the conversation: "
+                                "search first, then fetch a URL from the results",
+    "url_not_allowed": "that URL is not one web_fetch may read; try your browser",
+}
+
+
+def server_error_line(code: Optional[str]) -> str:
+    """``Tool error: <code>`` plus what it means, when we know."""
+    code = code or "failed"
+    hint = SERVER_ERROR_HINTS.get(code)
+    return f"Tool error: {code} — {hint}" if hint else f"Tool error: {code}"
+
 # Models with the dynamic-filtering web tools (the claude-api reference,
-# 2026-10: "Opus 5.5/5/4.8/4.7/4.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6";
-# Fable/Mythos share Opus's tool surface). They get the server fetch (in its
-# basic version, see above); everything else gets a local fetch.
+# 2026-10: "Opus 5.5/5/4.8/4.7/4.6, Sonnet 5.5, Sonnet 5, Sonnet 4.6"; the
+# 5.6 models since; Fable/Mythos share Opus's tool surface). They get the
+# server fetch (in its basic version, see above); everything else gets a
+# local fetch.
 DYNAMIC_FILTERING_MODELS = frozenset({
-    "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
-    "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
-    "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5",
+    "claude-opus-5-6", "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
+    "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6",
+    "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-mythos-5-2", "claude-mythos-5-1",
+    "claude-mythos-5",
 })
 DYNAMIC_SEARCH = "web_search_20260209"
 DYNAMIC_FETCH = "web_fetch_20260209"
@@ -98,14 +114,30 @@ def _country() -> str:
     return raw if len(raw) == 2 and raw.isalpha() else DEFAULT_SEARCH_COUNTRY
 
 
+def _near() -> Dict[str, Any]:
+    """Where a search is asked from. With only the zone the engine takes the
+    zone's big city and answers for there; the owner's own city
+    ("Springfield, Illinois") goes with it when they gave one in Settings."""
+    from services.timezone_utils import home_city
+
+    city, _, region = (part.strip() for part in home_city().partition(","))
+    place = {"city": city, "region": region} if city else {}
+    return {"type": "approximate", **{k: v for k, v in place.items() if v}, "country": _country(),
+            "timezone": _timezone()}
+
+
 def server_tool_spec(name: str, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """The Anthropic tool dict ``name`` binds as for ``model``, or None to
     bind the local tool (its own schema)."""
     if not server_web_tools_on():
         return None
     if name == "web_search":
+        from services import brave_search_service, open_models
+
+        if open_models.is_open_model(model) and brave_search_service.is_configured():
+            return None  # OpenRouter bills its server search per search; his own key is cheaper
         return {"type": BASIC_SEARCH, "name": "web_search", "max_uses": SEARCH_MAX_USES,
-                "user_location": {"type": "approximate", "timezone": _timezone(), "country": _country()}}
+                "user_location": _near()}
     if name == "web_fetch":
         if not has_dynamic_filtering(model):
             return None
@@ -133,7 +165,7 @@ def map_server_tools_for_model(tools: list, model: Optional[str]) -> list:
     return out
 
 
-# ---- the local tools (and their schemas under Codex / the flag) ---------------------------
+# ---- the local tools (and their schemas under the flag) ---------------------------
 
 @tool
 async def web_search(query: str, count: int = 5) -> str:
@@ -193,5 +225,3 @@ for _t in (web_search, web_fetch):
         "timeout_s": WEB_TIMEOUT_S,
         "parallel_safe": True,
     }
-
-WEB_TOOLS = [web_search, web_fetch]

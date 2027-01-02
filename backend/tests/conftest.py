@@ -34,19 +34,12 @@ if str(BACKEND_DIR) not in sys.path:
 # Route tests to a dedicated test DB. Tests that touch Postgres will skip if
 # this URL can't be reached.
 #
-# NEVER trust an inherited DATABASE_URL. On 2026-09-07 an evolution cycle
-# ran this suite from the backend's own environment (DATABASE_URL = the
-# live ``edward`` database); a ``setdefault`` here left it alone and
-# ``clean_db`` truncated memories, conversations, settings, scheduled
-# events — nearly everything — on the production database. Only a URL
-# whose database name ends in ``_test`` is ever used.
-#
-# And never on the production cluster: edward_test lives on its own
-# Postgres cluster on :5433 with fsync off (``scripts/test-pg-cluster.sh``).
-# A full run on :5432 stalled production's checkpointer and exhausted the
-# live backend's pool (2026-09-26 21:31–21:40, and on six earlier days).
-# A test database named on :5432 is refused outright rather than
-# redirected, so a run that meant a particular database fails loudly.
+# NEVER trust an inherited DATABASE_URL: a run from the backend's own
+# environment once emptied a live database through ``clean_db``. Only a URL
+# whose database name ends in ``_test`` is ever used, and never one on the
+# production cluster (:5432): edward_test has a cluster of its own on :5433
+# (``scripts/test-pg-cluster.sh``). A test database named on :5432 is refused
+# rather than redirected, so the run fails loudly.
 from services.sandbox_env import (  # noqa: E402
     is_test_db_url,
     refuse_production_cluster,
@@ -63,46 +56,35 @@ refuse_production_cluster(TEST_DATABASE_URL)
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 os.environ["TEST_DATABASE_URL"] = TEST_DATABASE_URL
 
-# Kuzu is single-writer and the graph-worker LaunchAgent owns the live
-# backend/storage/graphiti.kuzu exclusively. Any test code that resolves
-# the Graphiti DB path must land on a throwaway file, never the production
-# one — a second process opening the live file can corrupt it.
-_graphiti_test_dir = tempfile.mkdtemp(prefix="edward-test-graphiti-")
-os.environ["GRAPHITI_DB_PATH"] = os.path.join(_graphiti_test_dir, "graphiti.kuzu")
-
-# The Graphiti dual-write is off for the whole run. ``main.py``,
-# ``services/voice_service.py`` and ``workers/graph_worker.py`` load the
-# repo's production ``.env`` at import, and ``load_dotenv`` only fills
-# variables that are unset: before this pin, the first test file to import
-# ``main`` turned ``GRAPHITI_ENABLED=true`` on for every later test, so each
-# ``store_memory`` queued a ``graph_ingest_queue`` row behind the test's back
-# and ``graph_memory_service.search`` would ask the live worker on :8001
-# (2026-09-25: test_forget_service passed alone, failed in the full suite).
-# A test that wants it says so with ``monkeypatch.setenv``.
-os.environ["GRAPHITI_ENABLED"] = "false"
-os.environ["GRAPHITI_INGEST_ENABLED"] = "false"
-
-# The same for the model provider (2026-10-11): with
-# ``EDWARD_LLM_PROVIDER=anthropic`` in the live ``.env``, the first test to
-# import ``main`` turned every later builder into ChatClaude and the surplus
-# queue off, and the routing, mind and Codex-adapter tests failed by test
-# order. The suite runs on Codex; a test that wants Claude says so with
-# ``monkeypatch.setenv``. The live Anthropic key is blanked so ``load_dotenv``
-# cannot bring it in (anthropic.com is refused at the transport regardless).
-os.environ["EDWARD_LLM_PROVIDER"] = "codex"
+# The live model keys are blanked so ``load_dotenv`` cannot bring them in (the
+# hosts are refused at the transport regardless).
 os.environ["ANTHROPIC_API_KEY"] = ""
-# Ellis's Gmail OAuth client file (``~/.config/edward``) is never read by a
-# test: ``load_dotenv`` would bring its path in (2026-10-11).
+os.environ["OPENROUTER_API_KEY"] = ""
+# Nor is the Gmail OAuth client file ever read.
 os.environ["GMAIL_CLIENT_SECRETS_FILE"] = ""
+# No test rings a phone: blank means unset to ``push_apns.config``. A test
+# that wants APNs sets its own throwaway key and fakes ``push_apns._post``
+# (``_never_reach_apple`` below refuses the real one).
+for _var in ("APNS_TEAM_ID", "APNS_KEY_ID", "APNS_P8_PATH", "APNS_TOPIC", "APNS_ENV"):
+    os.environ[_var] = ""
 
-# Ellis's Codex login is never read by a test (2026-09-27). The auth singleton
-# used to load the live ``~/.codex/auth.json`` for any test that built
-# ``ChatCodexResponses`` or asked the usage meter, and a refresh from there
-# rotates the pair ``codex exec`` uses. ``codex_auth_service`` reads this at
-# import and ``secret_scan`` per call; ``_fake_codex_login`` re-points both
-# and writes the fake tokens for every test.
-_codex_test_dir = tempfile.mkdtemp(prefix="edward-test-codex-")
-os.environ["CODEX_AUTH_PATH"] = os.path.join(_codex_test_dir, "auth.json")
+# Edward's home and the backend's computer dir: no test writes into the live
+# ~/edward-home or ~/.edward-computer. A test that needs its own sets these
+# again with monkeypatch.
+_edward_test_home = tempfile.mkdtemp(prefix="edward-test-home-")
+os.environ["EDWARD_HOME"] = os.path.join(_edward_test_home, "edward-home")
+os.environ["EDWARD_COMPUTER_DIR"] = os.path.join(_edward_test_home, "computer")
+# Settings' switches write .env: here one of the suite's own (services/switches_service.py).
+os.environ["EDWARD_ENV_FILE"] = os.path.join(_edward_test_home, "dotenv")
+os.environ["CODEX_AUTH_PATH"] = os.path.join(_edward_test_home, "codex-auth.json")  # ``secret_scan`` reads it
+os.environ["EDWARD_HUB_PI"] = "off"  # no test reaches the kitchen screen's Pi
+# No test starts the real `claude`, or reads its transcripts.
+os.environ["AGENTS_CLAUDE_BIN"] = os.path.join(_edward_test_home, "no-claude-in-tests")
+os.environ["AGENTS_CLAUDE_HOME"] = os.path.join(_edward_test_home, "no-claude-in-tests")
+# The real embedding model (EDWARD_FAKE_EMBEDDINGS=0) loads from the local
+# Hugging Face cache only: the network guard below refuses huggingface.co.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 
 async def _engine_reachable(url: str) -> bool:
@@ -129,9 +111,9 @@ async def db_available() -> bool:
 
 @pytest_asyncio.fixture
 async def clean_db(db_available):
-    """Truncate all tables before each integration test. Skips if DB unavailable.
+    """Empty all tables before each integration test. Skips if DB unavailable.
 
-    The schema is built once per session; each test gets truncated tables.
+    The schema is built once per session; each test gets empty tables.
     The app-wide engine is disposed after the test so asyncpg doesn't hold
     connections across the pytest-asyncio per-test event loop boundary.
     """
@@ -151,14 +133,12 @@ async def clean_db(db_available):
     # A test that ran its own loop (asyncio.run, a sync helper) can leave
     # pooled connections bound to that closed loop; the next clean_db then
     # fails at setup with "attached to a different loop". Drop the pool
-    # without closing those connections on this loop (2026-09-24; it was
-    # the source of the order-dependent setup errors in the full suite).
+    # without closing those connections on this loop.
     await database.engine.dispose(close=False)
 
     # Build the schema once per session (it is idempotent but slow: ~150
-    # CREATE/ALTER IF NOT EXISTS per call, before each of ~4,800 tests). A
-    # test that drops one of the app's tables gets it back through the
-    # retry below.
+    # CREATE/ALTER IF NOT EXISTS per call). A test that drops one of the app's
+    # tables gets it back through the retry below.
     global INIT_DB_RUNS
     if INIT_DB_RUNS == 0:
         await database.init_db()
@@ -166,12 +146,18 @@ async def clean_db(db_available):
 
     try:
         await _truncate_all(database, text)
+    except CleanDbBlocked:
+        raise
     except Exception:
         await database.engine.dispose(close=False)
         await database.init_db()
         INIT_DB_RUNS += 1
         await _truncate_all(database, text)
     yield
+    # The test's leftover background tasks first: one that still holds a
+    # session keeps its connection idle in a transaction, and the next
+    # TRUNCATE would wait on its lock.
+    await _settle_tasks()
     # Dispose the engine so asyncpg releases connections before the per-test
     # event loop closes (avoids "Event loop is closed" during teardown).
     await database.engine.dispose()
@@ -180,31 +166,143 @@ async def clean_db(db_available):
 INIT_DB_RUNS = 0
 
 
+class CleanDbBlocked(RuntimeError):
+    """clean_db's TRUNCATE could not get its locks, twice."""
+
+
+# How long clean_db's TRUNCATE waits for a table lock, and for the statement
+# at all, before it says who is in the way. Two tries stay well
+# inside the 120 s per-test timeout, which ends the whole run.
+CLEAN_DB_LOCK_TIMEOUT_S = 20.0
+CLEAN_DB_STATEMENT_TIMEOUT_S = 50.0
+
+
+def _loud(message: str) -> None:
+    """To the terminal even under capture (``sys.__stderr__``) and to the
+    test's own stderr."""
+    for stream in {id(sys.stderr): sys.stderr, id(sys.__stderr__): sys.__stderr__}.values():
+        try:
+            print(message, file=stream, flush=True)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+async def _settle_tasks(timeout_s: float = 5.0) -> None:
+    """Cancel every other task still on this loop and wait (bounded) for
+    them to finish, so each closes its session on a live loop and hands its
+    connection back before the pool is disposed. The loop's close would
+    cancel them a moment later anyway, with nothing left to roll back on."""
+    me = asyncio.current_task()
+    pending = [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+    if not pending:
+        return
+    for t in pending:
+        t.cancel()
+    _done, still = await asyncio.wait(pending, timeout=timeout_s)
+    if still:
+        _loud(f"[clean_db] {len(still)} task(s) did not finish within {timeout_s:.0f} s of being cancelled: "
+              f"{sorted(getattr(t.get_coro(), '__qualname__', repr(t)) for t in still)}")
+
+
+def _lock_timed_out(exc: BaseException) -> bool:
+    orig = getattr(exc, "orig", None) or exc
+    state = getattr(orig, "sqlstate", None) or getattr(getattr(orig, "__cause__", None), "sqlstate", None)
+    return state in ("55P03", "57014") or "lock timeout" in str(exc) or "statement timeout" in str(exc)
+
+
+async def _lock_holders(database, text) -> list:
+    """Every other session in this database that holds a lock."""
+    async with database.engine.connect() as conn:
+        rows = (await conn.execute(text(
+            "SELECT DISTINCT a.pid, a.state, a.application_name, "
+            "round(extract(epoch FROM now() - a.xact_start)) AS xact_s, left(a.query, 120) AS query "
+            "FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+            "WHERE a.datname = current_database() AND a.pid <> pg_backend_pid()"))).mappings().all()
+        await conn.rollback()
+    return [dict(r) for r in rows]
+
+
 async def _truncate_all(database, text) -> None:
-    """Truncate every table a test may have written."""
+    """Empty every table a test may have written, bounded and loud:
+    the TRUNCATE waits ``CLEAN_DB_LOCK_TIMEOUT_S`` for a lock; on a
+    timeout it names every session holding one in this database, terminates
+    them (only ever in a ``*_test`` database — a lock there is a leaked
+    connection of this run's, the wrapper's lock keeps other runs out) and
+    tries once more. A second timeout fails the test at setup with the
+    holders named, instead of the per-test timeout ending the run."""
+    if not is_test_db_url(str(database.DATABASE_URL)):
+        raise RuntimeError(f"clean_db refuses to truncate a non-test database: {database.DATABASE_URL}")
+    holders: list = []
+    for attempt in (1, 2):
+        try:
+            await _truncate_once(database, text)
+            return
+        except Exception as exc:  # noqa: BLE001
+            if not _lock_timed_out(exc):
+                raise
+            holders = await _lock_holders(database, text)
+            _loud(f"[clean_db] TRUNCATE waited {CLEAN_DB_LOCK_TIMEOUT_S:.0f} s for a lock (try {attempt}); "
+                  f"sessions holding locks in this test database: {holders or 'none'}")
+            if attempt == 2:
+                break
+            async with database.engine.connect() as conn:
+                for h in holders:
+                    await conn.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": int(h["pid"])})
+                await conn.commit()
+            if holders:
+                _loud(f"[clean_db] terminated {[h['pid'] for h in holders]} and trying again")
+    raise CleanDbBlocked(f"clean_db: TRUNCATE still blocked after terminating the lock holders: {holders}")
+
+
+# Which of ``:tables``, and of the tables CASCADE reaches from them, were
+# written since they were last emptied: the file holds a page (the first row
+# adds one, committed or not) or the id sequence was used. A name that is not
+# a table fails, as in the TRUNCATE: ``clean_db`` then rebuilds the schema.
+_WRITTEN_TABLES_SQL = """
+WITH RECURSIVE reach(oid) AS (
+    SELECT trim(t)::regclass::oid FROM unnest(string_to_array(CAST(:tables AS text), ',')) AS t
+    UNION
+    SELECT fk.conrelid FROM pg_constraint fk JOIN reach ON fk.confrelid = reach.oid WHERE fk.contype = 'f'
+)
+SELECT oid::regclass::text FROM reach
+WHERE pg_relation_size(oid) > 0 OR EXISTS (
+    SELECT 1 FROM pg_depend d JOIN pg_sequence q ON q.seqrelid = d.objid
+    WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = reach.oid
+      AND d.deptype IN ('a', 'i') AND pg_sequence_last_value(q.seqrelid) IS NOT NULL)
+"""
+
+
+async def _truncate_once(database, text) -> None:
+    """Empty only the tables a test wrote: a TRUNCATE gives each table it
+    names, and each of their indexes, a new file even when it was empty."""
     async with database.engine.begin() as conn:
-        await conn.execute(
-            text(
-                "TRUNCATE "
-                "memories, heartbeat_events, heartbeat_config, llm_rate_gate_state, memory_connections, memory_flags, "
-                "memory_enrichments, consolidation_cycles, consolidation_config, self_observations, self_observation_hits, turn_log, "
-                "user_signals, ledger_events, noticings, codex_calls, llm_meter_samples, llm_calls, pending_approvals, wishlist_items, external_contacts, scheduled_events, contact_identity_aliases, "
-                "imessage_outgoing_sends, imessage_chat_conversations, heartbeat_false_dismissal_signals, heartbeat_chat_backoffs, heartbeat_adaptive_dismissal_counters, heartbeat_contact_affinity, "
-                "heartbeat_contact_triage_calibration, heartbeat_dismiss_calibration_profiles, heartbeat_contact_shorthand_profiles, heartbeat_contact_exemplars, heartbeat_contact_topic_affinity, heartbeat_sender_reply_after_dismiss, "
-                "heartbeat_service_interaction_profiles, coordination_thread_state, coordination_cases, admin_obligation_state, live_conversation_sessions, conversation_momentum_records, "
-                "action_episode_tracker, skills, skills_audit, chat_standdowns, push_subscriptions, documents, "
-                "communication_preference_records, triage_decisions, presence_beacons, widget_tokens, widget_state, interrupt_deliveries, "
-                "hub_canvas, push_log, edward_notes, heartbeat_feedback, triage_results, conversations, "
-                "entities, entity_mentions, graph_ingest_queue, pings, media_items, "
-                "settings RESTART IDENTITY CASCADE"
-            )
-        )
+        await conn.execute(text(f"SET LOCAL lock_timeout = '{int(CLEAN_DB_LOCK_TIMEOUT_S * 1000)}ms'"))
+        await conn.execute(text(f"SET LOCAL statement_timeout = '{int(CLEAN_DB_STATEMENT_TIMEOUT_S * 1000)}ms'"))
+        written = (await conn.execute(
+            text(_WRITTEN_TABLES_SQL),
+            {"tables": (
+                "memories, heartbeat_events, heartbeat_config, "
+                "memory_enrichments, memory_changes, self_observations, self_observation_hits, turn_log, "
+                "user_signals, ledger_events, own_rule_versions, wake_records, stories, story_records, noticings, "
+                "pursuits, calls, llm_calls, pending_approvals, wishlist_items, external_contacts, "
+                "scheduled_events, contact_identity_aliases, "
+                "imessage_outgoing_sends, imessage_chat_conversations, "
+                "skills, skills_audit, chat_standdowns, push_subscriptions, documents, "
+                "presence_beacons, widget_tokens, widget_state, widget_cards, interrupt_deliveries, "
+                "hub_canvas, push_log, edward_notes, heartbeat_feedback, conversations, message_reactions, "
+                "entities, entity_mentions, pings, media_items, commitments, "
+                "live_activity_tokens, "
+                "settings"
+            )},
+        )).scalars().all()
+        if written:
+            await conn.execute(text(f"TRUNCATE {', '.join(written)} RESTART IDENTITY CASCADE"))
 
 
 class FakeBackgroundLLM:
     """Drop-in replacement for ``build_background_llm()`` output.
 
-    Scripts a sequence of responses. Used to simulate GPT-5.4 returning
+    Scripts a sequence of responses. Used to simulate a model returning
     various JSON shapes (clean array, dict-wrapped, preambled, malformed).
     """
 
@@ -226,12 +324,63 @@ class FakeBackgroundLLM:
 
 
 @pytest.fixture(autouse=True)
+def _guardrails_on_by_default(monkeypatch):
+    """The public default (``services/guardrails.py``), said out loud so a
+    developer's own ``.env`` never changes a run. A test of the free
+    behaviour sets ``off`` itself (``test_guardrails_off.py``). Not a
+    protection of the tests: every guard below holds whatever it says."""
+    monkeypatch.setenv("EDWARD_GUARDRAILS", "on")
+    monkeypatch.delenv("EDWARD_OWN_INITIATIVE", raising=False)
+    yield
+
+
+@pytest.fixture
+def own_initiative(monkeypatch):
+    """``EDWARD_OWN_INITIATIVE=free``: his own turns act like the owner's
+    (``ask`` is the default)."""
+    monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+
+
+@pytest.fixture(autouse=True)
+def _no_look_before_a_speak_wake(monkeypatch):
+    """The look before a speak wake is a model call of its own; its tests
+    (``test_lighter_wakes.py``) turn it on."""
+    monkeypatch.setenv("EDWARD_SPEAK_LOOK", "off")
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _no_shell_outlives_its_test():
+    """Edward's persistent bash shells die with the test that started them.
+    The test's event loop is gone by now, so the kill is a plain SIGKILL to
+    each session's process group."""
+    import sys
+
+    yield
+    shell = sys.modules.get("services.computer.shell")
+    pool = getattr(shell, "_pool", None) if shell is not None else None
+    sessions = getattr(pool, "_sessions", None)
+    if not sessions:
+        return
+    import signal
+
+    for session in list(sessions.values()):
+        pgid = getattr(session, "pgid", None)
+        if pgid and pgid != os.getpgrp():  # never the test process's own group
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError, OSError):
+                pass
+    sessions.clear()
+
+
+@pytest.fixture(autouse=True)
 def _clear_dream_cache():
     """Reset the DreamContext shared query cache before every test so
     messages reused across tests don't accidentally pick up each other's
     LLM stub output."""
     try:
-        from services.dream import context as _dream_ctx
+        from services.recall_cache import context as _dream_ctx
 
         _dream_ctx._cache.clear()
         _dream_ctx._inflight.clear()
@@ -266,9 +415,8 @@ def fake_llm_factory(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_touch_chrome(monkeypatch):
-    """screen_window_service drives Ellis's real Chrome over AppleScript. A
-    tool test once launched Chrome and hung on the Automation prompt
-    (2026-09-07); no test may reach osascript."""
+    """screen_window_service drives the owner's real Chrome over
+    AppleScript; no test may reach osascript."""
     try:
         from services import screen_window_service as sw
     except Exception:  # noqa: BLE001
@@ -285,9 +433,8 @@ def _never_touch_chrome(monkeypatch):
     monkeypatch.setattr(sw, "recover_hands", fake_recover)
     monkeypatch.setattr(sw, "ensure_in_background", lambda *a, **k: None)
     _never_look_or_launch(monkeypatch)
-    # Ellis's real calendar database is readable from a terminal with Full
-    # Disk Access; no test reads it (test_calendar_service points the
-    # reader at a fixture and turns it back on).
+    # The owner's calendar database is readable with Full Disk Access; no test
+    # reads it (test_calendar_service points the reader at a fixture).
     monkeypatch.setenv("EDWARD_CALENDAR_SQLITE", "off")
     monkeypatch.setenv("EDWARD_REMINDERS_SQLITE", "off")
     monkeypatch.setenv("EDWARD_EVENTKIT", os.path.join(tempfile.gettempdir(), "edward-tests-no-eventkit"))
@@ -295,10 +442,9 @@ def _never_touch_chrome(monkeypatch):
 
 
 def _never_reach_eventkit(monkeypatch):
-    """Once build_eventkit.sh has run on the mini the helper's default path
-    exists, so the env var above is only the first guard: ``_run`` itself
-    refuses unless the test patched it or ``subprocess.run`` (review
-    2026-10-11) — a forgotten stub must never write Ellis's calendar."""
+    """With the real helper built, the env var above is only the first
+    guard: ``_run`` itself refuses unless the test patched it or
+    ``subprocess.run``."""
     try:
         from services import eventkit_service as ek
     except Exception:  # noqa: BLE001
@@ -314,9 +460,8 @@ def _never_reach_eventkit(monkeypatch):
 
 
 def _never_look_or_launch(monkeypatch):
-    """No test photographs the Mac's display or Ellis's Chrome tab (``look``
-    reaches both since 2026-10-11), and none launches the headless browser
-    unless EDWARD_TEST_BROWSER=1 asks for the integration run."""
+    """No test photographs the Mac's display or the owner's Chrome tab, and
+    none launches the headless browser unless EDWARD_TEST_BROWSER=1."""
     try:
         from services import browser_hands as bh
     except Exception:  # noqa: BLE001
@@ -326,10 +471,16 @@ def _never_look_or_launch(monkeypatch):
             raise RuntimeError("tests never capture the Mac's display (screencapture)")
 
         async def no_tab(*a, **k):
-            raise RuntimeError("tests never capture Ellis's Chrome")
+            raise RuntimeError("tests never capture the owner's Chrome")
 
         monkeypatch.setattr(bh, "screenshot_display", no_display)
         monkeypatch.setattr(bh, "screenshot_tab", no_tab)
+
+        # The tabs he holds are the module's own memory: each test starts with none.
+        from services import chrome_tabs
+
+        for name, none in (("_tabs", {}), ("_hands", {}), ("_seen", None), ("_windows", set())):
+            monkeypatch.setattr(chrome_tabs, name, none)
     if os.environ.get("EDWARD_TEST_BROWSER") == "1":
         return
     try:
@@ -341,18 +492,16 @@ def _never_look_or_launch(monkeypatch):
         raise RuntimeError("tests never launch the headless browser (set EDWARD_TEST_BROWSER=1 for the integration run)")
 
     monkeypatch.setattr(hb, "_launch", no_launch)
+    monkeypatch.setattr(hb, "_launch_renderer", no_launch)
 
 
-# ── No test ever sends a real message (2026-10-11) ────────────────────────
+# ── No test ever sends a real message ─────────────────────────────────────
 #
-# Under the toolset the taint approval hold is gone from the send path, so
-# nothing between a test and Ellis's Messages but the patches each test makes.
-# ``imessage_service`` calls ``osascript`` through ``subprocess`` directly;
-# a ``Shortcuts`` shortcut can send from Ellis's account too. Any subprocess
-# whose program is one of these raises here, whatever a test forgot to
-# patch (critique #1). A test that fakes the transport patches it first and
-# never reaches this.
-_NEVER_RUN_IN_TESTS = frozenset({"osascript", "shortcuts"})
+# ``imessage_service`` calls ``osascript`` through ``subprocess``, a Shortcut
+# can send from the owner's account, and ``open`` launches apps. Any
+# subprocess whose program is one of these raises here, whatever a test
+# forgot to patch.
+_NEVER_RUN_IN_TESTS = frozenset({"osascript", "shortcuts", "open"})
 
 
 def _program_of(args) -> str:
@@ -380,6 +529,45 @@ def _never_run_osascript(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", _GuardedPopen)
 
 
+class RealApnsRequestRefused(RuntimeError):
+    """A test tried to send a push through Apple's real transport."""
+
+
+class _AppleGuard:
+    """What ``_never_reach_apple`` hands a test: every refused request, and
+    the check its teardown runs."""
+
+    def __init__(self):
+        self.attempts: list = []
+
+    async def refuse(self, url, *_a, **_k):
+        self.attempts.append(str(url)[:60])
+        raise RealApnsRequestRefused(
+            f"a test tried to reach Apple ({str(url)[:40]}…): fake push_apns._post where the code looks it up")
+
+    def verify(self) -> None:
+        if self.attempts:
+            pytest.fail(
+                f"REAL_APNS_REFUSED: {len(self.attempts)} request(s) went for Apple's real transport "
+                f"({self.attempts[0]}…). push_apns reports a refusal as a failed delivery, so the code under "
+                "test carried on as if Apple were down — a 'falls back when Apple fails' test would pass with "
+                "its fake never installed. Replace push_apns._post in the test.", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _never_reach_apple(monkeypatch):
+    """The one function that talks to ``api.push.apple.com`` raises unless a
+    test replaces it. ``push_apns`` turns a transport error into a failed
+    delivery, which is what a fallback test wants to see, so the refusal is
+    also recorded and **fails the test at teardown**."""
+    from services import push_apns
+
+    guard = _AppleGuard()
+    monkeypatch.setattr(push_apns, "_post", guard.refuse)
+    yield guard
+    guard.verify()
+
+
 import subprocess as _subprocess  # noqa: E402
 
 _REAL_SUBPROCESS_RUN = _subprocess.run
@@ -387,13 +575,11 @@ _REAL_SUBPROCESS_RUN = _subprocess.run
 
 @pytest.fixture(autouse=True)
 def _never_reach_messages(monkeypatch):
-    """No test sends a real iMessage or reads Ellis's chat.db (AREA 3,
-    2026-10-11). The transport's one way to osascript
-    (``imessage_service._run_osascript``) refuses unless the test patched it
-    or ``subprocess.run``; chat.db points at a file that doesn't exist until
-    a test points it at its own (``FakeChatDB.point_listener``). The send
-    path reads chat.db back after every send, so without this a test that
-    faked osascript would still read Ellis's messages."""
+    """No test sends a real iMessage or reads the owner's chat.db. The
+    transport's one way to osascript (``imessage_service._run_osascript``)
+    refuses unless the test patched it or ``subprocess.run``; chat.db points
+    at a file that doesn't exist until a test points it at its own
+    (``FakeChatDB.point_listener``)."""
     try:
         from services import imessage_service as imsg
         from services.heartbeat import listener_imessage
@@ -401,7 +587,10 @@ def _never_reach_messages(monkeypatch):
         return
     monkeypatch.setattr(listener_imessage, "CHAT_DB_PATH",
                         os.path.join(tempfile.gettempdir(), "edward-tests-no-chat-db", "chat.db"))
-    # Nor Ellis's address book (read first since 2026-10-11), nor Contacts.app:
+    # The read-only readers (imessage_read_state, the noticing precheck)
+    # follow EDWARD_CHAT_DB; a test that wants lines points it at its own.
+    monkeypatch.setenv("EDWARD_CHAT_DB", os.path.join(tempfile.gettempdir(), "edward-tests-no-chat-db", "chat.db"))
+    # Nor the owner's address book, nor Contacts.app:
     # with no store the lookups fall back to AppleScript, which first runs
     # ``open -ga Contacts`` — a no-op here unless the test faked subprocess.run.
     monkeypatch.setenv("EDWARD_ADDRESSBOOK_DIR",
@@ -418,8 +607,7 @@ def _never_reach_messages(monkeypatch):
                 _real_wake()
 
         monkeypatch.setattr(_contacts, "_ensure_contacts_running", _no_real_wake)
-    # Nor Twilio: the Settings rows ask the account (2026-10-11), and the live
-    # .env's credentials reach a test that imported main first.
+    # Nor Twilio: the Settings rows ask the account.
     try:
         from services import twilio_service as _twilio
     except Exception:  # noqa: BLE001
@@ -444,11 +632,10 @@ def _never_reach_messages(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _never_reach_mail(monkeypatch):
-    """No test reads Ellis's mail or reaches Google (2026-10-11). Mail's
-    Envelope Index points at a file that doesn't exist until a test points
-    it at its own (``tests/fixtures/fake_mail.FakeMailStore``), and building
-    a Gmail API client raises unless the test patched it: googleapiclient
-    talks through httplib2, which the httpx host guard below never sees."""
+    """No test reads the owner's mail or reaches Google. Mail's Envelope
+    Index points at a file that doesn't exist until a test points it at its
+    own (``tests/fixtures/fake_mail.FakeMailStore``); googleapiclient talks
+    through httplib2, which the httpx host guard below never sees."""
     missing = os.path.join(tempfile.gettempdir(), "edward-tests-no-mail", "Envelope Index")
     try:
         from services import email_management_service
@@ -475,23 +662,17 @@ def _never_reach_mail(monkeypatch):
         pass
 
 
-# ── No real model, no real Codex login (2026-09-27) ───────────────────────
+# ── No real model ────────────────────────────────────────────────────────
 #
-# Chunk 1's batch A2 found a consolidation test that stubbed
-# ``services.llm_utils.build_background_llm`` while ``memory_service`` had
-# imported the builder by name: the merge step built a real
-# ``ChatCodexResponses`` and ~40 real requests went to Codex on Ellis's weekly
-# quota, and nothing failed, because background paths catch every exception.
-# So the refusal sits at the lowest seam every provider call goes through —
-# httpx's network transports (``ChatCodexResponses``, the usage meter's
-# ``wham/usage``, the OAuth refresh, and the OpenAI/Anthropic SDKs all send
-# through them; ``MockTransport``, ``ASGITransport`` and the TestClient's
-# transport are other classes and are untouched) — and every refused
-# request is also recorded, so a test whose code swallowed the error still
-# fails at teardown. Stub the LLM where the code under test looks it up; a
-# test that truly must reach a provider says ``@pytest.mark.real_llm``.
+# Background paths catch every exception, so a test that stubbed the wrong
+# name could spend real money and still pass. The refusal sits at the lowest
+# seam every provider call goes through, httpx's network transports
+# (``MockTransport``, ``ASGITransport`` and the TestClient's are other classes
+# and untouched), and every refused request is recorded, so the test fails at
+# teardown. Stub the LLM where the code under test looks it up; a test that
+# must reach a provider says ``@pytest.mark.real_llm``.
 
-LLM_PROVIDER_HOSTS = ("chatgpt.com", "openai.com", "anthropic.com")
+LLM_PROVIDER_HOSTS = ("chatgpt.com", "openai.com", "anthropic.com", "openrouter.ai")
 
 
 def is_llm_provider_host(host) -> bool:
@@ -532,8 +713,129 @@ _ORPHAN_LLM_ATTEMPTS = _LLMNetworkGuard()
 
 def _llm_guard_refuses(req):
     if _LLM_GUARD["allow"] or not is_llm_provider_host(req.url.host):
-        return None
+        return _network_guard_refuses_request(req)
     return (_LLM_GUARD["current"] or _ORPHAN_LLM_ATTEMPTS).refuse(req)
+
+
+# ---------------------------------------------------------------------------
+# No test reaches beyond this machine: a non-loopback address is refused by
+# host name at httpx's transport (before any DNS lookup), and at
+# ``socket.connect`` / ``connect_ex`` for everything else. Refused attempts
+# fail the test at teardown; between tests they fail the session.
+# ``@pytest.mark.real_network`` (or ``real_llm``) lets a test out.
+
+def is_loopback_host(host) -> bool:
+    import ipaddress
+
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    host = (host or "").strip().strip("[]").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%", 1)[0]).is_loopback
+    except ValueError:
+        return False
+
+
+class RealNetworkRefused(ConnectionRefusedError):
+    """A test tried to reach a host beyond this machine."""
+
+
+class _NetworkGuard:
+    def __init__(self):
+        self.attempts: list = []
+
+    def refuse(self, target: str, how: str) -> RealNetworkRefused:
+        self.attempts.append({"target": target, "how": how})
+        return RealNetworkRefused(
+            f"tests never reach the network beyond this machine: {how} {target}. Stub the "
+            "client where the code under test looks it up, or mark the test "
+            "@pytest.mark.real_network if it truly must."
+        )
+
+
+_NET_GUARD = {"current": None, "allow": False}
+_ORPHAN_NET_ATTEMPTS = _NetworkGuard()
+
+
+def _net_guard() -> "_NetworkGuard":
+    return _NET_GUARD["current"] or _ORPHAN_NET_ATTEMPTS
+
+
+def _network_guard_refuses_request(req):
+    if _NET_GUARD["allow"] or is_loopback_host(req.url.host):
+        return None
+    return _net_guard().refuse(str(req.url), req.method)
+
+
+def _socket_target(address):
+    """``host:port`` for an inet address that leaves the machine, else None."""
+    if not isinstance(address, tuple) or len(address) < 2 or not isinstance(address[0], (str, bytes)):
+        return None
+    host = address[0].decode() if isinstance(address[0], bytes) else address[0]
+    if is_loopback_host(host):
+        return None
+    return f"{host}:{address[1]}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _refuse_the_network_for_the_session():
+    import socket
+
+    real_connect = socket.socket.connect
+    real_connect_ex = socket.socket.connect_ex
+
+    def _refusal(sock, address):
+        if _NET_GUARD["allow"] or sock.family not in (socket.AF_INET, socket.AF_INET6):
+            return None
+        target = _socket_target(address)
+        return None if target is None else _net_guard().refuse(target, "connect")
+
+    def guarded_connect(self, address):
+        refused = _refusal(self, address)
+        if refused is not None:
+            raise refused
+        return real_connect(self, address)
+
+    def guarded_connect_ex(self, address):
+        refused = _refusal(self, address)
+        if refused is not None:
+            import errno
+
+            return errno.ECONNREFUSED
+        return real_connect_ex(self, address)
+
+    socket.socket.connect = guarded_connect
+    socket.socket.connect_ex = guarded_connect_ex
+    try:
+        yield
+    finally:
+        socket.socket.connect = real_connect
+        socket.socket.connect_ex = real_connect_ex
+
+
+@pytest.fixture(autouse=True)
+def network_guard(request):
+    """Refuse every connection beyond this machine during this test; fail
+    the test at teardown if one was attempted, even when the code under
+    test swallowed the refusal. ``real_network`` / ``real_llm`` let it out."""
+    guard = _NetworkGuard()
+    allow = any(request.node.get_closest_marker(m) is not None for m in ("real_network", "real_llm"))
+    _NET_GUARD.update(current=guard, allow=allow)
+    try:
+        yield guard
+    finally:
+        _NET_GUARD.update(current=None, allow=False)
+    if guard.attempts:
+        shown = ", ".join(f"{a['how']} {a['target']}" for a in guard.attempts[:3])
+        more = f" (+{len(guard.attempts) - 3} more)" if len(guard.attempts) > 3 else ""
+        pytest.fail(
+            f"REAL_NETWORK_REFUSED: {len(guard.attempts)} connection(s) beyond this machine: "
+            f"{shown}{more}. Stub the client where the code under test looks it up, "
+            "or mark the test @pytest.mark.real_network.",
+            pytrace=False,
+        )
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -565,6 +867,13 @@ def _refuse_llm_providers_for_the_session():
 
 
 def pytest_sessionfinish(session, exitstatus):
+    if _ORPHAN_NET_ATTEMPTS.attempts:
+        shown = ", ".join(f"{a['how']} {a['target']}" for a in _ORPHAN_NET_ATTEMPTS.attempts[:3])
+        print(
+            f"\nREAL_NETWORK_REFUSED between tests: {len(_ORPHAN_NET_ATTEMPTS.attempts)} "
+            f"connection(s) from a task a test left running: {shown}"
+        )
+        session.exitstatus = 1
     if _ORPHAN_LLM_ATTEMPTS.attempts:
         shown = ", ".join(f"{a['method']} {a['url']}" for a in _ORPHAN_LLM_ATTEMPTS.attempts[:3])
         print(
@@ -597,102 +906,81 @@ def llm_network_guard(request):
         )
 
 
-def _fake_jwt(claims: dict) -> str:
-    import base64
-    import json as _json
+@pytest.fixture(autouse=True)
+def _no_open_cards_without_a_database(monkeypatch, request):
+    """A chat turn asks which of Edward's question cards still stand: in a
+    test without ``clean_db``, a connection on a loop about to close."""
+    if "clean_db" in request.fixturenames:
+        return
+    try:
+        from services import question_service
+    except Exception:  # noqa: BLE001
+        return
 
-    def seg(obj) -> str:
-        return base64.urlsafe_b64encode(_json.dumps(obj).encode()).decode().rstrip("=")
+    async def none(conversation_id):
+        return ""
 
-    return f"{seg({'alg': 'none', 'typ': 'JWT'})}.{seg(claims)}.fake-signature"
-
-
-FAKE_CODEX_AUTH = {
-    "auth_mode": "chatgpt",
-    "OPENAI_API_KEY": None,
-    "tokens": {
-        # JWT-shaped with the account claim, so ChatCodexResponses gets as
-        # far as the (guarded) transport, exactly as it would on the mini.
-        "access_token": _fake_jwt({
-            "https://api.openai.com/auth": {"chatgpt_account_id": "acct-test-fake"},
-            "exp": 4102444800,  # 2100-01-01
-        }),
-        "refresh_token": "rt-test-fake-not-a-real-refresh-token",
-        "id_token": _fake_jwt({"email": "test@example.invalid"}),
-        "account_id": "acct-test-fake",
-    },
-    "last_refresh": "2026-09-27T00:00:00Z",
-}
+    monkeypatch.setattr(question_service, "still_open_line", none)
 
 
 @pytest.fixture(autouse=True)
-def _fake_codex_login(monkeypatch):
-    """A throwaway ``auth.json`` with fake tokens, and a fresh auth
-    singleton, for every test (see ``CODEX_AUTH_PATH`` at the top)."""
-    import json as _json
-
-    path = os.path.join(_codex_test_dir, "auth.json")
-    with open(path, "w", encoding="utf-8") as fh:
-        _json.dump(FAKE_CODEX_AUTH, fh)
-    monkeypatch.setenv("CODEX_AUTH_PATH", path)
-    # The auth manager prefers an API key; the fake login decides alone.
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+def _quiet_widget_cards(monkeypatch, request):
+    """The ``screen`` tool keeps a row for every card. In a test without
+    ``clean_db`` the store is off: reads are empty, writes no-ops."""
     try:
-        from services import codex_auth_service
+        from services import widget_card_store
     except Exception:  # noqa: BLE001
-        yield
         return
-    monkeypatch.setattr(codex_auth_service, "CODEX_AUTH_PATH", path)
-    codex_auth_service._manager = None
-    yield
-    codex_auth_service._manager = None
+    if "clean_db" not in request.fixturenames:
+        monkeypatch.setattr(widget_card_store, "ENABLED", False)
+    widget_card_store.reset_for_tests()
+    # The pulse's material reads Edward's live home and photo album.
+    try:
+        from services import expression_service
+    except Exception:  # noqa: BLE001
+        return
+    monkeypatch.setattr(expression_service, "MATERIAL_ENABLED", False)
 
 
 @pytest.fixture(autouse=True)
-def _quiet_codex_call_ledger(monkeypatch):
-    """``ChatCodexResponses`` schedules a ``codex_calls`` row per HTTP
-    request and the rate gate a ``llm_meter_samples`` row per reading it
-    adopts — fire-and-forget DB writes. In a unit test that is a write on
-    a loop about to close (and a pooled connection the next test's loop
-    cannot use), so they are off by default; tests that pin the ledger set
-    ``codex_call_ledger.WRITES_ENABLED`` back on (2026-09-24)."""
+def _nothing_stopped_without_a_database(monkeypatch, request):
+    """A fired event, a wake's pack and a call ask what the owner stopped
+    lately (``errands``). In a test without ``clean_db``, nothing was."""
+    if "clean_db" in request.fixturenames:
+        return
     try:
-        from services import codex_call_ledger
+        from services import errands
     except Exception:  # noqa: BLE001
         return
-    monkeypatch.setattr(codex_call_ledger, "WRITES_ENABLED", False)
+
+    async def no_stops(*_a, **_kw):
+        return []
+
+    async def not_called_off(event):
+        return None
+
+    monkeypatch.setattr(errands, "stops", no_stops)
+    monkeypatch.setattr(errands, "called_off", not_called_off)
 
 
-# The pay-per-token switch and its limits (2026-10-10) are read from the
-# environment per call, and ``main.py`` loads the repo's production ``.env``
-# at import: without this a live ``EDWARD_LLM_PROVIDER=anthropic`` would put
-# every later test on the Claude spend cap instead of the Codex meter.
+# The spend knobs are read from the environment per call, and ``main.py``
+# loads the repo's ``.env`` at import: each test starts from the defaults.
 _SPEND_ENV = (
-    "EDWARD_LLM_PROVIDER", "EDWARD_DAILY_SPEND_CAP_USD", "EDWARD_BACKGROUND_SPEND_SHARE",
-    "EDWARD_INTERACTIVE_RESERVE_USD", "EDWARD_CREDITS_START_USD", "EDWARD_CREDITS_START_DATE",
+    "EDWARD_DAILY_SPEND_CAP_USD", "EDWARD_BACKGROUND_SPEND_SHARE", "EDWARD_INTERACTIVE_RESERVE_USD",
+    "EDWARD_CREDITS_START_USD", "EDWARD_CREDITS_START_DATE", "EDWARD_TURN_MAX_USD", "EDWARD_AUTONOMOUS_TURN_MAX_USD",
+    "EDWARD_MAX_TOOL_ROUNDS", "EDWARD_CREDIT_GRANT_USD", "EDWARD_CREDIT_GRANT_DAY", "EDWARD_CREDIT_EXTRA_USD",
+    "EDWARD_EVAL_SPEND_STOP_USD", "EDWARD_CREDIT_WARN_USD", "EDWARD_SPEND_PACE_WARN_USD",
 )
 
 
 @pytest.fixture(autouse=True)
 def _quiet_llm_spend(monkeypatch, request):
-    """Each test starts on the Codex provider with the default limits, an
-    empty in-memory day (as after a restart) and no fire-and-forget
-    ``llm_calls`` writes; a test that pins the ledger sets
-    ``llm_spend.WRITES_ENABLED`` back on, or sets the switch itself.
-
-    ``ChatClaude`` asks the spend cap before every request (2026-10-11), and
-    a cold day reads ``llm_calls``: a test without ``clean_db`` reads $0
-    instead, so a unit test never depends on rows another test left in the
-    test database (a test's own ``_db_spent_between`` patch still wins).
-
-    The provider is pinned to ``codex``, never removed: ``load_dotenv``
-    fills only unset variables, so a test that imports ``main`` (or
-    ``voice_service``, ``graph_worker``) would otherwise bring the live
-    ``.env``'s ``EDWARD_LLM_PROVIDER=anthropic`` in mid-test — the pin at
-    the top of this file, kept per test (merge 2026-10-11)."""
+    """Each test starts with the default limits, an empty in-memory day (as
+    after a restart) and no fire-and-forget ``llm_calls`` writes; a test that
+    pins the ledger sets ``llm_spend.WRITES_ENABLED`` back on. Without
+    ``clean_db`` the day reads $0, never another test's rows."""
     for name in _SPEND_ENV:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("EDWARD_LLM_PROVIDER", "codex")
     try:
         from services import llm_spend
     except Exception:  # noqa: BLE001
@@ -704,6 +992,7 @@ def _quiet_llm_spend(monkeypatch, request):
             return 0.0
 
         monkeypatch.setattr(llm_spend, "_db_spent_between", _nothing_spent)
+
     llm_spend.reset_cache()
     yield
     llm_spend.reset_cache()
@@ -711,15 +1000,12 @@ def _quiet_llm_spend(monkeypatch, request):
 
 @pytest.fixture(autouse=True)
 def _fake_embeddings_when_offline(monkeypatch):
-    """Deterministic bag-of-words embeddings when ``EDWARD_FAKE_EMBEDDINGS=1``.
+    """Deterministic bag-of-words embeddings when ``EDWARD_FAKE_EMBEDDINGS=1``
+    (the test wrapper sets it: the real model is large and a download).
 
-    The real all-MiniLM-L6-v2 download is blocked in some sandboxes (a
-    proxy 403 from huggingface.co, 2026-09-18). With this flag set, every
-    token is hashed into one of 384 buckets and the vector is normalised:
-    identical texts embed identically (so reinforcement at >= 0.92 still
-    fires) and texts that share words score high. Unset on the Mac mini,
-    where the real model runs, so nothing changes there.
-    """
+    Every token is hashed into one of 384 buckets and the vector is
+    normalised: identical texts embed identically (so reinforcement at
+    >= 0.92 still fires) and texts that share words score high."""
     if os.environ.get("EDWARD_FAKE_EMBEDDINGS") != "1":
         return
     import hashlib

@@ -35,3 +35,18 @@ export function stableDeviceId(kind: BeaconKind, storage: Pick<Storage, "getItem
     return `${kind}-ephemeral`;
   }
 }
+
+/** What Edward calls this surface (backend presence_logic.surface_label reads it). */
+export function deviceLabel(userAgent: string, kind: BeaconKind): string {
+  if (kind === "pi-hub") return "Household hub";
+  if (kind === "display") return "Mac screen";
+  if (/iPad/i.test(userAgent)) return "iPad";
+  if (/iPhone|iPod/i.test(userAgent) || kind === "iphone-pwa") return "iPhone";
+  return "Mac browser";
+}
+
+/** Inside Edward for Mac the app reports its Mac (with its real name and
+ * input idle time), so the page's own beacon would only blur it. */
+export function reportsPresence(userAgent: string, kind: BeaconKind): boolean {
+  return !(/EdwardForMac\//.test(userAgent) && (kind === "mac-web" || kind === "iphone-pwa"));
+}

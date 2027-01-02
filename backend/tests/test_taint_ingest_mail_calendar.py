@@ -1,13 +1,4 @@
-"""Mail, calendar and Reminders reads are taint signals, never blocks (2026-10-11).
-
-Ellis: "I don't want to block and restrict much from Edward." Reading an
-email, a calendar event or a reminder someone else wrote brings untrusted
-text into the turn, so a successful read marks the turn tainted
-(``taint_service.ingest_taint`` → ``read:<tool>``) — a ledger signal for
-the health report. Nothing is refused for it: the taint gate stays off by
-default, and no read gains a gate or a ``may_read_private`` field. A
-failed read brings nothing in and marks nothing.
-"""
+"""Mail, calendar and Reminders reads are taint signals, never blocks."""
 
 from __future__ import annotations
 
@@ -50,7 +41,7 @@ def test_a_failed_read_marks_nothing():
 
 def test_the_ingest_table():
     assert taint_service.INGEST_ACTIONS == {
-        "messages": frozenset({"recent", "thread", "participants", "mail_search", "mail_read"}),
+        "messages": frozenset({"recent", "thread", "participants", "mail_search", "mail_read", "calls"}),
         "schedule": frozenset({"calendar", "reminders"}),
     }
 

@@ -1,10 +1,10 @@
-// R/G red: messages Ellis types while Edward is still working.
+// Messages Ellis types while Edward is still working.
 //
-// Plan Phase 5, "Queue while running" (2026-09-24): the composer used to
-// show Stop while a turn streamed and refuse anything typed. Muse lets you
-// line up the next task, so the composer queues it: a chip above the box
-// with a remove (x), sent automatically in the same conversation when the
-// current turn ends — done, stopped or errored — one at a time.
+// "Queue while running": the composer used to show Stop while a turn streamed
+// and refuse anything typed. Muse lets you line up the next task, so the
+// composer queues it: a chip above the box with a remove (x), sent automatically
+// in the same conversation when the current turn ends — done, stopped or errored
+// — one at a time.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -189,9 +189,9 @@ describe("nextOnDone", () => {
     assert.equal(nextOnDone(one, "c2", idle).item, null);
   });
 
-  // 2026-09-26 review: Stop with messages queued sent the first one at once,
-  // so Edward never stopped. A turn Ellis stopped pauses the queue; the chips
-  // stay and go when he says so.
+  // Stop with messages queued sent the first one at once, so Edward never
+  // stopped. A turn Ellis stopped pauses the queue; the chips stay and go when
+  // he says so.
   it("holds while Ellis's Stop has paused the queue", () => {
     assert.equal(nextOnDone(one, "c1", { ...idle, paused: true }).item, null);
     assert.equal(nextOnDone(one, "c1", { ...idle, paused: false }).item?.text, "next please");

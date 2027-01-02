@@ -124,9 +124,9 @@ def patch_loop_io(monkeypatch, *, tools: List[FakeTool], script: list) -> LoopHa
 
     h = LoopHarness(calls=[], builds=[], learners=[], usage=[], post_turn=[], script=script)
 
-    def _build_llm(model, temperature, max_tokens=16384, provider="openai", **kw):
-        h.builds.append({"model": model, "provider": provider, **kw})
-        return FakeLLM(script, h.calls, build_kwargs={"model": model, "provider": provider, **kw})
+    def _build_llm(model, turn_source=None, **kw):
+        h.builds.append({"model": model, "turn_source": turn_source, **kw})
+        return FakeLLM(script, h.calls, build_kwargs={"model": model, "turn_source": turn_source, **kw})
 
     async def _tools(message=None):
         return list(tools)
@@ -140,7 +140,7 @@ def patch_loop_io(monkeypatch, *, tools: List[FakeTool], script: list) -> LoopHa
     async def _ctx(**kw):
         return {"entity_memories": [], "enriched_memories": [], "relevant_documents": [],
                 "state_documents": [], "briefing": None, "session_briefing_context": "",
-                "open_loops": [], "tools": list(tools)}
+                "tools": list(tools)}
 
     async def _search_tags(conversation_id, msgs):
         h.learners.append(("search_tags", conversation_id))
@@ -175,8 +175,6 @@ def patch_loop_io(monkeypatch, *, tools: List[FakeTool], script: list) -> LoopHa
     monkeypatch.setattr(hb, "consume_ambient_notes", lambda cid: [])
     import services.session_briefing_service as sb
     monkeypatch.setattr(sb, "generate_briefing", _none)
-    import services.orchestrator_service as orch
-    monkeypatch.setattr(orch, "get_active_tasks_briefing", _none)
     import services.search_tag_service as st
     monkeypatch.setattr(st, "generate_search_tags_safe", _search_tags)
     import services.reflection_service as rs
@@ -191,12 +189,6 @@ def patch_loop_io(monkeypatch, *, tools: List[FakeTool], script: list) -> LoopHa
     import services.memory_service as ms
     monkeypatch.setattr(ms, "retrieve_memories", _empty)
     monkeypatch.setattr(ms, "extract_and_store_memories", _empty)
-    import services.dream.speculative as spec
-
-    async def _spec(**kw):
-        return [], False
-
-    monkeypatch.setattr(spec, "speculative_deep_retrieve", _spec)
     import services.speculative_recall as sr
     monkeypatch.setattr(sr, "SpeculativeRecaller", _Recaller)
 

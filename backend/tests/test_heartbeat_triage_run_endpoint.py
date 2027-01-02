@@ -1,12 +1,4 @@
-"""Operator endpoint: ask the running heartbeat loop for an immediate cycle.
-
-Until 2026-09-05 the only ways to make triage run *now* were an inbound
-message or waiting out the 15-minute interval. Re-opening a failed
-@edward ping (triage_status back to 'pending') therefore meant either
-cluttering the thread with another ping or waiting. The endpoint routes
-through ``request_triage`` so it coalesces with listener-driven requests
-and never runs a second cycle concurrently.
-"""
+"""Operator endpoint: ask the running heartbeat loop for an immediate cycle."""
 
 from __future__ import annotations
 

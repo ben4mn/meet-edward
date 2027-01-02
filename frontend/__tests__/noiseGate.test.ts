@@ -1,4 +1,4 @@
-// R/G red: the client-side noise gate for live voice.
+// The client-side noise gate for live voice.
 //
 // Scribe does VAD on the server, and it hears everything — a TV in the
 // next room commits "transcripts" and Edward answers them, or barges in

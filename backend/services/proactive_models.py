@@ -2,14 +2,13 @@
 
 from pydantic import BaseModel
 from typing import Optional, List
-from datetime import datetime
 
 
 class ProactiveConfigSchema(BaseModel):
     """What the owner still configures here. The retired jobs' fields (morning briefing,
     meeting prep, pattern detection, open-loop nudge, relationship
     maintenance) and ``extraction_depth`` (read by nothing) are gone with
-    the jobs (Phase 7); the columns stay until the tables are folded."""
+    the jobs; the columns stay until the tables are folded."""
     dossier_enabled: bool = True
     dossier_min_acted_pushes: int = 2
     dossier_min_inbound_threads: int = 3

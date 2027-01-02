@@ -1,23 +1,4 @@
-"""Owned sequences must outlive a database restore.
-
-On 2026-09-07 the production database was restored from a backup after an
-evolution test run truncated it. `pg_dump`-style restores write rows with
-their original ids and do not advance the owning sequence, so every sequence
-came back pointing at a value the table had already used.
-
-The damage was silent and specific. `imessage_outgoing_sends` is the ledger
-the heartbeat listener consults to recognise Edward's own iCloud-echoed
-replies; with `last_value=20` against `max(id)=176`, every insert died on a
-primary-key collision from 2026-09-08 onward. Echo suppression fell back to
-an in-memory deque (maxlen 20, lost on restart) that the ledger had been
-built to replace, which re-opened the self-trigger path that
-`test_imessage_self_trigger_dedup` exists to close. `skills_audit` — the
-guardrail added after the 2026-07 mass skill-disable — was broken the same
-way and just as quietly.
-
-Nothing detected either for three days. `init_db` now repairs any sequence
-that has fallen behind its column, so the next restore self-heals.
-"""
+"""Owned sequences must outlive a database restore."""
 
 import pytest
 from sqlalchemy import text

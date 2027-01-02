@@ -1,13 +1,4 @@
-"""A tool call written as text never reaches a chat (benchmark-results §6.1).
-
-With no tool definitions in the request, 44 of 47 ping replies wrote
-``send_message`` as XML in their text, and the ping runner — which posts a
-turn's final text when the turn did not send — would have posted that into
-a friend's chat. ``services.tool_markup.clean_reply`` strips every shape of
-a tool call written as text (the XML the bench saw, antml-style tags, a
-call rendered as JSON, a ``send_message(...)`` call in prose) and says
-whether anything worth posting is left.
-"""
+"""A tool call written as text never reaches a chat."""
 
 from __future__ import annotations
 

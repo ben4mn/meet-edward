@@ -45,7 +45,7 @@ def test_is_repeat_normalizes_case_space_and_punctuation():
 
 
 def test_turn_record_accumulates_tools_and_outcome():
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="gpt-5.6-astra", provider="openai", message="hello there world")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="gpt-5.6-astra", message="hello there world")
     assert rec.outcome == "running"
     assert rec.message_chars == len("hello there world")
     rec.note_iteration()
@@ -73,17 +73,17 @@ def test_turn_record_accumulates_tools_and_outcome():
 
 
 def test_turn_record_marks_repeat_of_previous():
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="What's the plan for dinner?")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="What's the plan for dinner?")
     rec.note_previous_user_text("whats the plan for dinner")
     assert rec.repeat_of_previous is True
 
 
 def test_turn_record_empty_and_error_outcomes():
-    rec = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", provider="openai", message="x")
+    rec = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", message="x")
     rec.finish("completed")
     assert rec.outcome == "empty"  # finished with no content at all
 
-    rec2 = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", provider="openai", message="x")
+    rec2 = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", message="x")
     rec2.finish("error", error=RuntimeError("boom 12345"))
     assert rec2.outcome == "error"
     assert rec2.error_class.startswith("RuntimeError")
@@ -91,7 +91,7 @@ def test_turn_record_empty_and_error_outcomes():
 
 
 def test_tools_json_is_bounded():
-    rec = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", provider="openai", message="x")
+    rec = tl.TurnRecord.start(conversation_id="c", source="chat", model="m", message="x")
     for i in range(500):
         rec.note_tool("execute_code", "Tool error: " + ("x" * 5000), ms=1)
     row = rec.to_row()
@@ -119,7 +119,7 @@ async def test_observe_events_fills_record_from_stream(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append((rec, outcome, error)) or rec.finish(outcome, error))
 
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="hi there edward")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="hi there edward")
     stream = _events([
         _ev("progress", step="memory_search", status="completed", message="Found 4 memories", count=4),
         _ev("tool_start", tool_name="web_search"),
@@ -148,7 +148,7 @@ async def test_observe_events_fills_record_from_stream(monkeypatch):
 async def test_observe_events_exhausted_when_loop_ran_out(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="hi there")
     stream = _events([
         _ev("progress", step="tool_loop", status="exhausted", message="Ran out of tool iterations"),
         _ev("content", content="Summary."),
@@ -162,7 +162,7 @@ async def test_observe_events_exhausted_when_loop_ran_out(monkeypatch):
 async def test_observe_events_error_is_recorded_and_reraised(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append((outcome, error)))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="hi there")
     stream = _events([_ev("content", content="a"), RuntimeError("kaboom")])
     with pytest.raises(RuntimeError):
         [e async for e in tl.observe_events(rec, stream)]
@@ -173,7 +173,7 @@ async def test_observe_events_error_is_recorded_and_reraised(monkeypatch):
 async def test_observe_events_stopped_when_consumer_goes_away(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="hi there")
     stream = _events([_ev("content", content="a"), _ev("content", content="b"), _ev("done")])
     gen = tl.observe_events(rec, stream)
     await gen.__anext__()
@@ -188,7 +188,7 @@ async def test_observe_events_break_right_after_done_is_completed(monkeypatch):
     # Every voice turn in turn_log read "stopped" (8 of 8, 9/16–9/21).
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", message="hi there")
     stream = _events([_ev("content", content="Sure."), _ev("done")])
     gen = tl.observe_events(rec, stream)
     async for event in gen:
@@ -202,7 +202,7 @@ async def test_observe_events_break_right_after_done_is_completed(monkeypatch):
 async def test_observe_events_break_after_done_keeps_exhausted(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", message="hi there")
     stream = _events([
         _ev("progress", step="tool_loop", status="exhausted", message="Ran out of tool iterations"),
         _ev("content", content="Summary."),
@@ -220,12 +220,12 @@ async def test_observe_events_break_after_done_keeps_exhausted(monkeypatch):
 async def test_observe_events_break_before_done_is_still_stopped(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="voice", model="m", message="hi there")
     stream = _events([_ev("content", content="a"), _ev("content", content="b"), _ev("done")])
     gen = tl.observe_events(rec, stream)
     async for event in gen:
         if event["type"] == "content":
-            break  # barge-in: Ellis talked over him
+            break  # barge-in: Ellis talked over Edward
     await gen.aclose()
     assert ended == ["stopped"]
 
@@ -234,7 +234,7 @@ async def test_observe_events_break_before_done_is_still_stopped(monkeypatch):
 async def test_observe_events_cancelled_counts_as_stopped(monkeypatch):
     ended = []
     monkeypatch.setattr(tl, "end_turn", lambda rec, outcome, error=None: ended.append(outcome))
-    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", provider="openai", message="hi there")
+    rec = tl.TurnRecord.start(conversation_id="c1", source="chat", model="m", message="hi there")
     stream = _events([_ev("content", content="a"), asyncio.CancelledError()])
     with pytest.raises(asyncio.CancelledError):
         [e async for e in tl.observe_events(rec, stream)]
@@ -246,7 +246,7 @@ async def test_observe_events_cancelled_counts_as_stopped(monkeypatch):
 @pytest.mark.asyncio
 async def test_current_turn_is_task_local(monkeypatch):
     monkeypatch.setattr(tl, "_schedule", lambda coro: coro.close())
-    rec = tl.begin_turn(conversation_id="c1", source="chat", model="m", provider="openai", message="hello world")
+    rec = tl.begin_turn(conversation_id="c1", source="chat", model="m", message="hello world")
     assert tl.current_turn() is rec
 
     async def other():
@@ -267,7 +267,7 @@ async def test_turn_persists_and_updates(clean_db):
     from sqlalchemy import select
     from services.database import async_session, TurnLogModel
 
-    rec = tl.begin_turn(conversation_id="conv-1", source="voice", model="gpt-5.6-luna", provider="openai", message="hello there", fast_context=True)
+    rec = tl.begin_turn(conversation_id="conv-1", source="voice", model="gpt-5.6-luna", message="hello there", fast_context=True)
     await rec.wait_persisted()
     rec.note_first_token()
     rec.note_content("hi")
@@ -300,13 +300,13 @@ async def _extracted(turn_id):
 async def test_the_end_of_turn_update_keeps_the_extraction_count(clean_db, where):
     """Extraction reported before the turn ends must survive ``end_turn``'s
     write. The non-streaming loop extracts inside the turn, so its update
-    wrote ``memories_extracted=None`` over every count: 0 of 1,573 pulse,
-    mind, scheduled-event and heartbeat rows had one (7 days to 2026-09-27).
+    wrote ``memories_extracted=None`` over every count: no pulse,
+    mind, scheduled-event or heartbeat row had one.
     A post-turn task that no longer sees the turn as its own (the streaming
     path's race) must not lose its count either."""
     import contextvars
 
-    rec = tl.begin_turn(conversation_id="conv-x", source="mind", model="m", provider="openai", message="[WAKE: morning]")
+    rec = tl.begin_turn(conversation_id="conv-x", source="mind", model="m", message="[WAKE: morning]")
     await rec.wait_persisted()
     rec.note_content("done")
     if where == "inside the turn":
@@ -327,7 +327,7 @@ async def test_a_turn_whose_insert_never_landed_keeps_its_count(clean_db, monkey
         return None
 
     monkeypatch.setattr(tl, "_insert", _lost)
-    rec = tl.begin_turn(conversation_id="conv-x", source="heartbeat", model="m", provider="openai", message="new text")
+    rec = tl.begin_turn(conversation_id="conv-x", source="heartbeat", model="m", message="new text")
     await rec.wait_persisted()
     await tl.note_extraction(rec.id, 2)
     rec.note_content("replied")
@@ -339,7 +339,7 @@ async def test_a_turn_whose_insert_never_landed_keeps_its_count(clean_db, monkey
 
 @pytest.mark.integration
 async def test_a_turn_that_extracts_nothing_records_zero_not_null(clean_db):
-    rec = tl.begin_turn(conversation_id="conv-x", source="pulse", model="m", provider="openai", message="pack")
+    rec = tl.begin_turn(conversation_id="conv-x", source="pulse", model="m", message="pack")
     await rec.wait_persisted()
     await tl.note_extraction(rec.id, 0)
     rec.note_content("left alone")
@@ -381,12 +381,12 @@ async def test_first_chat_turn_right_after_an_answer_marks_abandonment(clean_db)
     from sqlalchemy import select
     from services.database import async_session, TurnLogModel
 
-    a = tl.begin_turn(conversation_id="conv-a", source="chat", model="m", provider="openai", message="first question")
+    a = tl.begin_turn(conversation_id="conv-a", source="chat", model="m", message="first question")
     a.note_content("answer")
     tl.end_turn(a, "completed")
     await a.wait_persisted()
 
-    b = tl.begin_turn(conversation_id="conv-b", source="chat", model="m", provider="openai", message="second question", first_turn=True)
+    b = tl.begin_turn(conversation_id="conv-b", source="chat", model="m", message="second question", first_turn=True)
     b.note_content("answer")
     tl.end_turn(b, "completed")
     await b.wait_persisted()
@@ -437,7 +437,6 @@ def test_callers_label_their_source():
     expected = {
         "services/scheduler_service.py": "scheduled_event",
         "services/expression_service.py": "pulse",
-        "services/orchestrator_service.py": "worker",
     }
     for rel, source in expected.items():
         text = (root / rel).read_text()
@@ -449,7 +448,7 @@ def test_callers_label_their_source():
     for path in heartbeat.glob("*.py"):
         assert "chat_with_memory" not in path.read_text(), f"{path.name} should not run a turn of its own"
     assert "mind_service.request_wake(" in (heartbeat / "mind_path.py").read_text()
-    # Live voice labels each session's turns by its surface (2026-10-11):
+    # Live voice labels each session's turns by its surface:
     # the app's are Ellis's ``voice``, the household hub's ``hub_voice``.
     voice = (root / "routers/voice_ws.py").read_text()
     assert re.search(r'"app":\s*"voice"', voice) and re.search(r'"hub":\s*"hub_voice"', voice)
@@ -461,7 +460,7 @@ async def test_last_finished_turn_is_available_to_the_caller(monkeypatch):
     """A caller (the pulse, the scheduler) that awaited a turn can read
     what the turn did — its tools — after the wrapper returns."""
     monkeypatch.setattr(tl, "_schedule", lambda coro: coro.close())
-    rec = tl.begin_turn(conversation_id="c1", source="pulse", model="m", provider="openai", message="signal pack here")
+    rec = tl.begin_turn(conversation_id="c1", source="pulse", model="m", message="signal pack here")
     tl.note_tool_result("update_widget", "ok", ms=3)
     tl.end_turn(rec, "completed")
     assert tl.current_turn() is None
@@ -472,7 +471,7 @@ async def test_last_finished_turn_is_available_to_the_caller(monkeypatch):
 def test_non_streaming_turn_has_no_first_token_time():
     """chat_with_memory sees the whole answer at once; a ttft equal to the
     total would only skew the p50s. Only streaming turns carry ttft."""
-    rec = tl.TurnRecord.start(conversation_id="c", source="pulse", model="m", provider="openai", message="signal pack")
+    rec = tl.TurnRecord.start(conversation_id="c", source="pulse", model="m", message="signal pack")
     rec.note_content("the answer", streaming=False)
     rec.finish("completed")
     assert rec.ttft_ms is None and rec.response_chars == len("the answer")

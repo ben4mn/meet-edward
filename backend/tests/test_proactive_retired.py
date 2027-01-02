@@ -1,4 +1,4 @@
-"""The five proactive jobs are gone — mind rebuild Phase 7.
+"""The five proactive jobs are gone.
 
 Morning briefing, meeting prep, open-loop nudge, weekly patterns and
 relationship maintenance were templated services with their own prompts,
@@ -30,8 +30,8 @@ def test_job_modules_are_gone():
 
 
 def test_the_proactive_package_is_gone():
-    """It started nothing since Phase 7; the package and its lifespan
-    calls went with the proactivity rebuild (2026-10-11)."""
+    """It started nothing; the package and its lifespan
+    calls went with the proactivity rebuild."""
     assert not (BACKEND / "services" / "proactive").exists()
     with pytest.raises(ImportError):
         import services.proactive  # noqa: F401
@@ -55,7 +55,7 @@ def test_status_and_config_schemas_carry_no_retired_job():
 def test_note_kinds_are_mind_whisper_and_idea():
     from services.notes_service import _TTL_HOURS, ttl_hours_for
 
-    # Plan Phase 5 (2026-09-24) added ``idea`` (suggest_idea, a week on
+    # Later came ``idea`` (suggest_idea, a week on
     # Today); the templated kinds stay gone.
     assert set(_TTL_HOURS) == {"mind", "whisper", "idea"}
     assert ttl_hours_for("mind") == 24
@@ -97,6 +97,6 @@ async def test_status_endpoint_lists_the_wakes(clean_db):
         assert r.status_code == 200, r.text
         body = r.json()
         assert not [k for k in body if k.endswith("_running")]
-        assert {(w["kind"], w["cron"]) for w in body["wakes"]} == {("nightly", "0 3 * * *"), ("free", "0 13 * * *")}
+        assert {(w["kind"], w["cron"]) for w in body["wakes"]} == {("nightly", "0 3 * * *")}  # Free: self-paced
         r = await c.patch("/api/proactive/config", json={"dossier_window_days": 10})
         assert r.status_code == 200 and r.json()["dossier_window_days"] == 10

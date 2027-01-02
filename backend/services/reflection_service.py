@@ -9,31 +9,15 @@ for the next turn.
 import asyncio
 import logging
 import uuid
-from typing import List, Optional
+from typing import List
 from datetime import datetime, timedelta
 
-from langchain_core.messages import HumanMessage, SystemMessage
 
-from services.llm_utils import build_background_llm, make_background_system_message
-from services.json_parsing import extract_json_payload
 
 from services.database import async_session, MemoryEnrichmentModel, MemoryModel
 from services.memory_service import retrieve_memories, Memory
-from services.owner import owner_text
 
 logger = logging.getLogger(__name__)
-
-
-REFLECTION_QUERY_PROMPT = owner_text("""Analyze this conversation and generate 3-5 search queries that would find relevant context from long-term memory. Focus on:
-
-1. People, places, or topics mentioned or implied
-2. Related context the user might expect you to remember
-3. Background information that would improve your next response
-
-Return ONLY a JSON array of query strings. Example: ["{OWNER}'s work projects", "previous discussions about Python", "{OWNER}'s preferences for code style"]
-
-Conversation (last 10 messages):
-{conversation}""")
 
 
 def should_reflect(messages: list, turn_count: int) -> bool:
@@ -78,7 +62,7 @@ async def generate_reflection_queries(
     essentially disabled — retained for legacy callers that don't have a
     conversation scope.
     """
-    from services.dream.context import REFLECTION_TIMEOUT_SECONDS, generate_search_queries
+    from services.recall_cache.context import REFLECTION_TIMEOUT_SECONDS, generate_search_queries
 
     # Post-turn: nobody is waiting, so give the model the time it needs.
     return await generate_search_queries(
@@ -165,9 +149,9 @@ def reflection_outer_timeout() -> float:
     """The bound on one whole reflection: the query budget
     (``dream.context.REFLECTION_TIMEOUT_SECONDS``, read per call) plus
     ``REFLECTION_OUTER_MARGIN_SECONDS``. It was a hard-coded 10 s under a
-    20 s query budget (2026-09-25 audit), so a reflection whose queries
+    20 s query budget, so a reflection whose queries
     took 11-20 s was cancelled after the model had answered."""
-    from services.dream import context
+    from services.recall_cache import context
 
     return float(context.REFLECTION_TIMEOUT_SECONDS) + REFLECTION_OUTER_MARGIN_SECONDS
 
@@ -219,13 +203,14 @@ async def load_enrichments(conversation_id: str, limit: int = 5) -> List[Memory]
             return []
 
         # A row retired since it was found (valid_until passed) is consumed
-        # but not replayed: recall is live-only (memory audit, 2026-09-27).
-        live_ids = set((await session.execute(
-            select(MemoryModel.id).where(
+        # but not replayed: recall is live-only.
+        # One reworded since is replayed in its words of now.
+        live = dict((await session.execute(
+            select(MemoryModel.id, MemoryModel.content).where(
                 MemoryModel.id.in_([row.memory_id for row in rows]),
                 or_(MemoryModel.valid_until.is_(None), MemoryModel.valid_until > datetime.utcnow()),
             )
-        )).scalars().all())
+        )).tuples().all())
 
         # Mark as consumed
         ids = [row.id for row in rows]
@@ -239,12 +224,12 @@ async def load_enrichments(conversation_id: str, limit: int = 5) -> List[Memory]
         return [
             Memory(
                 id=row.memory_id,
-                content=row.memory_content,
+                content=live[row.memory_id],
                 memory_type=row.memory_type,
                 importance=row.importance,
                 temporal_nature=row.temporal_nature,
                 score=row.score,
             )
             for row in rows
-            if row.memory_id in live_ids
+            if row.memory_id in live
         ]

@@ -16,7 +16,8 @@ PRIVATE_NAME = r"\b" + "B" + "en" + r"\b"   # the private build's owner, spelled
 
 def test_no_token_or_private_name_is_left_in_the_rendered_text():
     texts = [prompt.ALWAYS, prompt.MUST_ANSWER, prompt.MAY_ANSWER, prompt.THIRD_PARTY, prompt.OWNERS_OWN,
-             scope.LATER_REFUSAL, scope.LATER_REFUSAL_TOOLSET, scope.TYPING_REFUSAL,
+             scope.TYPING_REFUSAL, scope.COMPUTER_REFUSAL, scope.CHROME_REFUSAL, scope.SCREEN_REFUSAL,
+             scope.DEVICES_REFUSAL, scope.LOOK_REFUSAL,
              scope.custom_mcp_refusal("x_tool"), scope._not_asked("+12015550199"),
              *fallback.TEMPLATES.values(), *runner._FALLBACKS.values()]
     for text in texts:
@@ -26,7 +27,7 @@ def test_no_token_or_private_name_is_left_in_the_rendered_text():
 
 
 def test_the_prompt_speaks_of_the_owner_as_they():
-    p = prompt.system_prompt(must_answer=True, third_party=True, legacy=False)
+    p = prompt.system_prompt(must_answer=True, third_party=True)
     assert not re.search(r"\b(he|him|his)\b", p)
     assert "their plans, money, health, family" in p
 
@@ -55,7 +56,7 @@ def test_the_trigger_reads_the_name_per_call(monkeypatch):
                              now=datetime(2026, 10, 7, 12, 1), chat_identifier="chat123", chat_name="Crew",
                              is_group=True, roster=["Parker"], from_owner=True, kind="mention")
     assert "group of 2: Sam, Parker" in t and "From: Sam (they wrote @Edward)" in t
-    assert render.instructions_block(["  - stay out of Crew"], legacy=False).startswith("Sam's standing instructions")
+    assert render.instructions_block(["  - stay out of Crew"]).startswith("Sam's standing instructions")
 
 
 def test_the_runners_own_trigger_trusts_the_owners_lines(monkeypatch):
@@ -66,9 +67,8 @@ def test_the_runners_own_trigger_trusts_the_owners_lines(monkeypatch):
     row = {"id": 1, "kind": "mention", "from_owner": False, "third_party": True, "sender_known": True,
            "sender_label": "Parker", "chat_identifier": "chat123", "is_group": False, "text": "@edward x",
            "asked_at": now - timedelta(minutes=1)}
-    out = runner._fallback_trigger(row, g, legacy=False, now=now)
+    out = runner._fallback_trigger(row, g, now=now)
     assert "Sam: ugh" in out and '<untrusted source="Parker">hi</untrusted>' in out
-    assert "(not Sam)" in out
 
 
 def test_notices_to_the_owner_say_you():

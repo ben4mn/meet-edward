@@ -1,5 +1,4 @@
-"""Everything a ping turn reads, gathered in one call (AREA 3, 2026-10-11;
-docs/architecture/pings.md).
+"""Everything a ping turn reads, gathered in one call (docs/architecture/pings.md).
 
 ``gather(ping)`` -> ``TurnContext(trigger, attachments, media, …)``. The
 runner passes ``trigger`` as the turn's message, ``attachments`` as its
@@ -22,7 +21,7 @@ Every source is bounded (``GATHER_TIMEOUT_S``) and a failing one is simply
 left out: the ping is answered with what could be read. Each media item has
 its own bound (``ITEM_TIMEOUT_S``), so one slow video never costs the photos
 beside it; an item still converting when its bound runs out is named in the
-trigger with its ``look`` call (review 2026-10-11).
+trigger with its ``look`` call.
 """
 
 from __future__ import annotations
@@ -237,9 +236,10 @@ async def _attach(items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], Li
 
 
 async def gather(ping: Any, *, attempt: int = 1, max_attempts: int = 2, last_error: Any = None,
-                 now: Optional[datetime] = None, legacy: Optional[bool] = None) -> TurnContext:
+                 now: Optional[datetime] = None) -> TurnContext:
     """The trigger and attachments for one ping turn. Never raises for a
     source that fails; the trigger is always built."""
+    from services import recent_self
     from services.heartbeat import listener_imessage
     from services.media import links as media_links
 
@@ -262,10 +262,15 @@ async def gather(ping: Any, *, attempt: int = 1, max_attempts: int = 2, last_err
     roster = [names.get(h) or h for h in handles]
 
     items = await _media_items(ping, thread, names, now)
-    (attachments, pending), links = await asyncio.gather(
+    # What he did lately: all of it in the owner's own chat. Anywhere else
+    # others read the answer, whoever asked, so only what he did in that chat.
+    reader = recent_self.OWNER if _get(ping, "kind") == "owner_direct" else chat
+    (attachments, pending), links, lately = await asyncio.gather(
         _attach(items),
         _bounded(media_links.read_links(text, message_rowid=_get(ping, "message_rowid"),
                                         sender_known=bool(_get(ping, "sender_known", True))), []),
+        _bounded(recent_self.recent_self_block(reader, now=now, exclude=f"ping-{_get(ping, 'id')}",
+                                               shown="\n".join(str(line.get("text") or "") for line in thread)), ""),
     )
     attachments = list(attachments or [])
     try:
@@ -282,6 +287,6 @@ async def gather(ping: Any, *, attempt: int = 1, max_attempts: int = 2, last_err
         sender_known=bool(_get(ping, "sender_known", True)), thread=thread, names=names,
         message_rowid=_get(ping, "message_rowid"), attached=[a["filename"] for a in attachments],
         pending=pending, links=list(links or []), attempt=attempt, max_attempts=max_attempts, last_error=last_error, now=now,
-        legacy=legacy)
+        lately=lately)
     return TurnContext(trigger=trigger, attachments=attachments, media=media, thread=thread, names=names,
                        links=list(links or []))

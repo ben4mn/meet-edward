@@ -212,9 +212,9 @@ describe("exchanges", () => {
     assert.equal(reduceVoice(talked, { type: "disconnect" }).exchanges.length, 0);
   });
 
-  // 2026-09-26 review: switching hands-free / hold-to-talk or the mic
-  // sensitivity reconnects (disconnect, then connect) — and the disconnect
-  // wiped the rolling transcript the connect branch was written to keep.
+  // Switching hands-free / hold-to-talk or the mic sensitivity reconnects
+  // (disconnect, then connect) — and the disconnect wiped the rolling transcript
+  // the connect branch was written to keep.
   it("switching mode or sensitivity keeps the conversation and the transcript", () => {
     const talked = run([...start, ...turn("hi", ["Hey."])]);
     const closed = reduceVoice(talked, { type: "disconnect", keep: true });

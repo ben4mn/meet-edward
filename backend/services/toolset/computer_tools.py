@@ -2,16 +2,16 @@
 computer.
 
 Both are Anthropic's trained-in client tools (``bash_20250124`` and
-``text_editor_20250728``): under the Claude provider they go to the API as
+``text_editor_20250728``): they go to the API as
 those native dicts (carried in ``tool.metadata["anthropic_tool"]``), and the
 model's calls come back as ordinary ``tool_calls`` named ``bash`` /
-``str_replace_based_edit_tool`` that these LangChain bodies execute. Under
-the Codex fallback they go as ordinary custom tools, which is why the
+``str_replace_based_edit_tool`` that these LangChain bodies execute. With
+``EDWARD_NATIVE_COMPUTER_TOOLS=off`` they go as ordinary custom tools, which is why the
 ``args_schema`` and the bodies live here.
 
 Behaviour is :mod:`services.computer.shell` and
-:mod:`services.computer.editor`; the rails are the Seatbelt profile plus the
-in-process ``can_write`` checks.
+:mod:`services.computer.editor`; the rails (``EDWARD_GUARDRAILS``) are the Seatbelt profile plus
+the in-process ``can_write`` checks.
 """
 
 from __future__ import annotations
@@ -48,17 +48,25 @@ def _conversation_id() -> str:
 @tool
 async def bash(command: Optional[str] = None, restart: bool = False) -> str:
     """Run a shell command in your persistent bash for this thread (starts in
-    ~/edward-home). Use it to work: run scripts, install packages into your
+    ~, your home). Use it to work: run scripts, install packages into your
     venv, inspect files, drive CLIs. Pass restart=true to reset a wedged
-    shell. Commands are killed after a few minutes — for long work use
-    `nohup CMD > ~/edward-home/jobs/NAME.log 2>&1 &` and come back later.
+    shell. A command is killed after 15 minutes; for longer work use
+    `~/bin/jobs run -- CMD`, which wakes you when it ends.
 
     Args:
         command: the shell command to run.
         restart: reset the shell (new cwd and environment) instead of running.
     """
     cid = _conversation_id()
+    starts = any(what in str(command or "") for what in ("agents", "jobs"))
+    if starts:
+        from services import errands
+        from services.agents.common import now_iso
+
+        since = now_iso()
     result = await _shell.run(cid, command=command, restart=restart)
+    if starts:  # a coding session or a long job it started is on this turn's errand
+        await errands.stamp_started(cid, since)
     return _shell.format_for_model(result)
 
 
@@ -76,11 +84,11 @@ async def str_replace_based_edit_tool(
     """View, create and edit files. Commands: view (a file's numbered lines
     or a directory), create (write a new file), str_replace (replace one
     exact match of old_str with new_str), insert (add text after a line).
-    Overwritten files keep a copy in ~/edward-home/.trash.
+    Overwritten files keep a copy in ~/.trash.
 
     Args:
         command: one of view, create, str_replace, insert.
-        path: the file (~ and relative paths resolve against ~/edward-home).
+        path: the file (~ and relative paths: your home).
         file_text: for create — the full contents.
         view_range: for view — [start_line, end_line] (end -1 for EOF).
         old_str: for str_replace — the exact text to replace (must be unique).
@@ -108,6 +116,10 @@ def native_spec(name: str, model: Optional[str] = None) -> Optional[Dict[str, An
     so the flag holds whoever binds the tool."""
     if (os.getenv(NATIVE_FLAG) or "on").strip().lower() in ("off", "0", "false", "no", "disabled"):
         return None
+    from services.open_models import is_open_model
+
+    if is_open_model(model):
+        return None  # only Claude knows Anthropic's own tools; another model reads ours
     spec = _NATIVE.get(name)
     return dict(spec) if spec else None
 

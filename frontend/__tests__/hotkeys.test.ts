@@ -1,4 +1,4 @@
-// R/G red for lib/hotkeys.ts — the keyboard layer (design system §5).
+// For lib/hotkeys.ts — the keyboard layer (design system §5).
 //
 //   ⌘K / Ctrl+K   the command palette (even while typing)
 //   /             focus the composer

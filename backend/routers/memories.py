@@ -19,7 +19,6 @@ from services.memory_service import (
     get_memory_by_id,
     get_memory_stats,
     backfill_temporal_nature,
-    backfill_memory_tiers,
 )
 
 router = APIRouter()
@@ -280,30 +279,6 @@ async def backfill_temporal():
         return {
             "status": "completed",
             "summary": summary
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/memories/backfill-tiers")
-async def backfill_tiers(
-    dry_run: bool = Query(False, description="Preview changes without applying them"),
-    threshold: float = Query(0.78, ge=0.5, le=0.99, description="Similarity threshold for dedup"),
-):
-    """
-    One-time migration: deduplicate all memories, merge near-duplicates via Haiku,
-    set reinforcement counts, and compute proper tiers.
-
-    Use dry_run=true to preview what would happen without making changes.
-    """
-    try:
-        summary = await backfill_memory_tiers(
-            similarity_threshold=threshold,
-            dry_run=dry_run,
-        )
-        return {
-            "status": "preview" if dry_run else "completed",
-            "summary": summary,
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

@@ -1,7 +1,7 @@
-// R/G red for the Pane avatar state machine.
+// For the Pane avatar state machine.
 //
 // Edward exposes an EdwardState union (idle / thinking / speaking /
-// listening / looking-{left,right,up}). The PaneSvg renders a single
+// listening / looking-{left,right,up}). The EdwardFigure renders a single
 // SVG and toggles behavior via an activity class. This module is the
 // pure mapping between the two — kept separate from React so it can
 // be tested cheaply.

@@ -1,4 +1,4 @@
-"""The boundary inside the tool loop (plan Phase 6, 2026-09-24).
+"""The boundary inside the tool loop.
 
 Both executors — ``execute_tool_call`` (non-streaming: the mind, the
 heartbeat, events, workers) and ``execute_tool_call_with_events`` (chat,
@@ -31,26 +31,26 @@ class TestTurnRecord:
     pytestmark = pytest.mark.unit
 
     def test_a_mind_turn_starts_tainted(self):
-        rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+        rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model="m")
         assert rec.tainted is True and rec.taint_reason == "source:mind"
         row = rec.to_row()
         assert row["tainted"] is True and row["taint_reason"] == "source:mind"
 
     def test_a_chat_turn_starts_clean_and_a_read_taints_it(self):
-        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="chat", model="m", provider="openai")
+        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="chat", model="m")
         assert rec.tainted is False and rec.taint_reason is None and rec.to_row()["tainted"] is False
         rec.note_taint("read:fetch_page_content")
         rec.note_taint("read:fetch_page_content")
         assert rec.tainted is True and rec.taint_reason == "read:fetch_page_content"
 
     def test_a_held_send_is_not_a_failure(self):
-        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="mind", model="m", provider="openai")
+        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="mind", model="m")
         rec.note_tool("send_imessage", "Waiting for Ellis's approval (#3): send_imessage to Parker. Don't retry.")
         assert rec.tools == [{"n": "send_imessage", "ok": True, "ms": None, "held": True}]
         assert rec.tool_failures == 0
 
     def test_a_blocked_egress_is_a_failure(self):
-        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="chat", model="m", provider="openai")
+        rec = turn_ledger.TurnRecord.start(conversation_id="c", source="chat", model="m")
         rec.note_tool("send_message", taint_service.blocked_message("message", ["openai_key"]))
         assert rec.tool_failures == 1
 
@@ -267,12 +267,12 @@ class TestPersistence:
         from services.event_ledger import record_event_now
 
         monkeypatch.setenv("EDWARD_TAINT_APPROVALS", "shadow")
-        rec = turn_ledger.begin_turn(conversation_id="edward-mind", source="mind", model="m", provider="openai")
+        rec = turn_ledger.begin_turn(conversation_id="edward-mind", source="mind", model="m")
         await rec.wait_persisted()
         rec.note_taint("read:web_search")
         turn_ledger.end_turn(rec, "completed")
         await rec.wait_persisted()
-        clean = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", provider="openai")
+        clean = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m")
         turn_ledger.end_turn(clean, "completed")
         await clean.wait_persisted()
         async with async_session() as s:

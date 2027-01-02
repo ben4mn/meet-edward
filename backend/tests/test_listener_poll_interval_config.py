@@ -59,7 +59,7 @@ async def test_poll_interval_defaults_when_unset(clean_db):
         config.imessage_poll_seconds = None
         await session.commit()
 
-    assert await listener._get_poll_interval() == 10
+    assert await listener._get_poll_interval() == 3
 
 
 @pytest.mark.integration
@@ -90,4 +90,13 @@ async def test_poll_interval_survives_db_failure(monkeypatch):
 
     monkeypatch.setattr(listener, "async_session", boom)
 
-    assert await listener._get_poll_interval() == 10
+    assert await listener._get_poll_interval() == 3
+
+
+async def test_a_new_config_polls_chat_db_every_3_seconds():
+    from services import database
+    from services.heartbeat.models import HeartbeatConfigSchema
+
+    assert database.HeartbeatConfigModel.__table__.c.imessage_poll_seconds.default.arg == 3
+    assert HeartbeatConfigSchema.model_fields["imessage_poll_seconds"].default == 3
+    assert listener._POLL_INTERVAL == 3

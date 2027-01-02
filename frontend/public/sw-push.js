@@ -18,7 +18,7 @@ self.addEventListener('push', (event) => {
     const options = {
       body: data.body || '',
       icon: data.icon || '/icons/icon-192.png',
-      badge: '/icons/icon-192.png',
+      badge: '/icons/badge-96.png', // his silhouette in one colour; the system tints it
       tag: data.tag || 'edward-notification',
       data: {
         url: data.url || '/today',

@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!--
+  Where an interface Edward writes in an answer is drawn (a ```ui block;
+  docs/architecture/app-shell-today-chat.md, "An answer that is an interface").
+
+  One page for every client: the web puts it in a sandboxed iframe
+  (components/chat/AnswerUi.tsx), the iPhone in a web view of its own
+  (AnswerInterfaceView.swift). It has no access to the app, its session or the
+  network (https pictures aside).
+
+  In:  {type: "ui", html, done}: the block so far; `done` once it has closed
+       {type: "theme", dark}
+  Out: ready · height {h} · send {text} · open {url} · error {message} · scroll
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src https: data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Edward's interface</title>
+<style>
+/* The app's own colours (app/globals.css; pinned by __tests__/answerUi.test.ts). */
+:root {
+  color-scheme: light;
+  --bg: #f5f6f8; --surface: #ffffff; --surface-3: #eef1f4;
+  --border: rgba(13, 20, 31, 0.1);
+  --text: #0d141f; --secondary: #3b4758; --muted: #5c6878;
+  --accent: #047857; --accent-ink: #ffffff; --accent-soft: rgba(4, 120, 87, 0.1);
+  --ok: #276c2c; --warn: #8f5500; --bad: #b23514; --info: #2459c4;
+}
+:root.dark {
+  color-scheme: dark;
+  --bg: #0a0e14; --surface: #121821; --surface-3: #1f2835;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #e8edf4; --secondary: #a9b4c3; --muted: #8592a4;
+  --accent: #3ecf9e; --accent-ink: #03140e; --accent-soft: rgba(62, 207, 158, 0.12);
+  --ok: #7fd18b; --warn: #f2c35b; --bad: #f07a52; --info: #8fb4ff;
+}
+/* What plain tags look like: the point is that he writes little CSS. The
+   selectors weigh nothing (:where), so anything he writes wins. */
+*, ::before, ::after { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+body {
+  margin: 0; background: transparent; color: var(--text);
+  font: 15px/22px system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased; overflow-wrap: anywhere;
+  -webkit-tap-highlight-color: transparent;
+}
+#ui { display: flow-root; padding: 2px; }
+:where(h1, h2, h3, h4) { margin: 16px 0 6px; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+:where(h1) { font-size: 22px; } :where(h2) { font-size: 18px; } :where(h3, h4) { font-size: 15px; }
+:where(p, ul, ol, table, pre, figure) { margin: 10px 0; }
+:where(ul, ol) { padding-left: 20px; }
+:where(hr) { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+:where(a) { color: var(--accent); }
+:where(small, .muted, figcaption) { color: var(--muted); font-size: 13px; line-height: 18px; }
+:where(img, svg, canvas, video) { max-width: 100%; }
+:where(img) { border-radius: 10px; }
+:where(svg text) { fill: currentColor; font-size: 12px; }
+:where(table) { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+:where(th, td) { padding: 7px 8px; text-align: left; border-top: 1px solid var(--border); vertical-align: top; }
+:where(th) { color: var(--secondary); font-weight: 600; border-top: 0; }
+:where(code, pre) { font: 13px/19px ui-monospace, monospace; }
+:where(button, select, input, textarea) { font: inherit; color: inherit; }
+:where(button) {
+  min-height: 40px; padding: 8px 14px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); font-weight: 500; cursor: pointer; touch-action: manipulation;
+}
+:where(button:hover) { background: var(--surface-3); }
+:where(button:active) { transform: scale(.97); }
+:where(button:disabled) { opacity: .5; cursor: default; }
+:where(button.primary, button[aria-pressed="true"], button.on) { background: var(--text); color: var(--bg); border-color: transparent; }
+:where(input, select, textarea) {
+  min-height: 40px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface); max-width: 100%; accent-color: var(--accent); font-size: 16px;
+}
+:where(input[type="range"]) { width: 100%; min-height: 28px; padding: 0; border: 0; background: none; }
+:where(input[type="checkbox"], input[type="radio"]) { width: 20px; height: 20px; min-height: 0; padding: 0; vertical-align: -4px; }
+:where(input[type="color"]) { padding: 3px; width: 48px; }
+:where(progress) { width: 100%; accent-color: var(--accent); }
+:where(summary) { cursor: pointer; min-height: 32px; }
+:where(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+:where(.card) { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; margin: 10px 0; }
+:where(.card > :first-child) { margin-top: 0; }
+:where(.card > :last-child) { margin-bottom: 0; }
+:where(.row) { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+:where(.grid) { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+:where(.grid > .card) { margin: 0; }
+:where(.big) { font-size: 28px; line-height: 34px; font-weight: 600; font-variant-numeric: tabular-nums; }
+:where(.pill) { display: inline-block; padding: 2px 9px; border-radius: 99px; background: var(--surface-3); color: var(--secondary); font-size: 13px; line-height: 18px; }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
+</style>
+<script>
+(function () {
+  "use strict";
+  var root = null, done = false, lastHeight = -1;
+  var native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.edward;
+
+  function out(message) {
+    if (native) native.postMessage(message);
+    else if (window.parent !== window) window.parent.postMessage(message, "*");
+  }
+  function theme(dark) { document.documentElement.classList.toggle("dark", !!dark); }
+  theme(/dark/.test(location.hash));
+
+  // What his scripts may ask of the app. The app only listens on a tap.
+  window.edward = Object.freeze({
+    send: function (text) { out({ type: "send", text: String(text == null ? "" : text) }); },
+    open: function (url) { out({ type: "open", url: String(url) }); }
+  });
+
+  // The block is as tall as what is in it, so a height taken from the window
+  // would chase itself: vh is a fraction of a 600 px screen instead.
+  function steady(html) {
+    return html.replace(/(\d*\.?\d+)[dsl]?vh\b/g, function (_, n) { return +(n * 6).toFixed(2) + "px"; });
+  }
+
+  // Make `have` like `want`, keeping every node that is already right: while
+  // the block streams only its end is new, so nothing on screen is redrawn.
+  function match(have, want) {
+    var a = have.firstChild, b = want.firstChild;
+    while (b) {
+      var nextB = b.nextSibling;
+      if (!a) have.appendChild(b);
+      else {
+        var nextA = a.nextSibling;
+        if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) have.replaceChild(b, a);
+        else if (a.nodeType !== 1) { if (a.data !== b.data) a.data = b.data; }
+        else {
+          var i, at;
+          for (i = a.attributes.length - 1; i >= 0; i--) {
+            at = a.attributes[i];
+            if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+          }
+          for (i = 0; i < b.attributes.length; i++) {
+            at = b.attributes[i];
+            if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+          }
+          match(a, b);
+        }
+        a = nextA;
+      }
+      b = nextB;
+    }
+    while (a) { var gone = a; a = a.nextSibling; have.removeChild(gone); }
+  }
+
+  // Markup put in by the parser never runs its scripts: each is made again,
+  // in order, once the whole block is here.
+  function run() {
+    var list = root.querySelectorAll("script");
+    for (var i = 0; i < list.length; i++) {
+      var old = list[i], s = document.createElement("script");
+      for (var j = 0; j < old.attributes.length; j++) s.setAttribute(old.attributes[j].name, old.attributes[j].value);
+      s.textContent = old.textContent;
+      old.parentNode.replaceChild(s, old);
+    }
+    // A page loaded long ago: whoever waits for it to load is told now.
+    document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
+    window.dispatchEvent(new Event("load"));
+  }
+
+  function draw(html, whole) {
+    if (done) return;
+    var page = new DOMParser().parseFromString(steady(html), "text/html");
+    var want = document.createElement("div"), n;
+    while ((n = page.head.firstChild)) want.appendChild(n);
+    while ((n = page.body.firstChild)) want.appendChild(n);
+    root.className = page.body.className;
+    root.style.cssText = page.body.style.cssText;
+    match(root, want);
+    done = !!whole;
+    root.inert = !done; // nothing to tap until its scripts are there
+    if (done) run();
+    measure();
+  }
+
+  function measure() {
+    var h = Math.ceil(Math.max(root.getBoundingClientRect().height, root.scrollHeight));
+    if (h !== lastHeight) { lastHeight = h; out({ type: "height", h: h }); }
+  }
+
+  function take(m) {
+    if (!m) return;
+    if (m.type === "ui" && typeof m.html === "string") draw(m.html, m.done);
+    else if (m.type === "theme") theme(m.dark);
+  }
+
+  function broke(message) { if (done) out({ type: "error", message: String(message || "It stopped").slice(0, 300) }); }
+  window.addEventListener("error", function (e) { if (e.message) broke(e.message); });
+  window.addEventListener("unhandledrejection", function (e) { broke(e.reason && e.reason.message || e.reason); });
+  document.addEventListener("securitypolicyviolation", function (e) {
+    if (/^(script|connect|frame|style|font)/.test(e.effectiveDirective)) broke("No network in here: " + e.blockedURI);
+  });
+
+  document.addEventListener("submit", function (e) { e.preventDefault(); });
+  document.addEventListener("click", function (e) {
+    var a = e.target && e.target.closest && e.target.closest("a[href]");
+    if (!a || a.getAttribute("href").charAt(0) === "#") return;
+    e.preventDefault();
+    out({ type: "open", url: a.getAttribute("href") });
+  });
+
+  // The transcript around it follows the reader's hands; they are in here now.
+  var told = 0;
+  ["wheel", "touchstart", "touchmove", "pointerdown"].forEach(function (name) {
+    window.addEventListener(name, function () {
+      var now = Date.now();
+      if (now - told > 150) { told = now; out({ type: "scroll" }); }
+    }, { passive: true });
+  });
+
+  document.addEventListener("DOMContentLoaded", function start() {
+    document.removeEventListener("DOMContentLoaded", start);
+    root = document.getElementById("ui");
+    if (typeof ResizeObserver === "function") new ResizeObserver(measure).observe(root);
+    if (native) window.edwardTake = take;
+    else window.addEventListener("message", function (e) { if (e.source === window.parent) take(e.data); });
+    out({ type: "ready" });
+  });
+})();
+</script>
+</head>
+<body><div id="ui" inert></div></body>
+</html>

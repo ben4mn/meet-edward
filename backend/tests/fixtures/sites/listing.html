@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>New listing</title></head>
+<body>
+<header><label>Profile picture <input type="file" id="face" accept="image/*" style="display:none"></label></header>
+<main>
+  <h1>New listing</h1>
+  <p><button type="button" id="add">Add photos</button>
+    <span id="menu" hidden><button type="button" id="upload">Upload from computer</button> <button type="button">Use the camera</button></span></p>
+  <p><button type="button" id="post">Post listing</button></p>
+  <pre id="got">nothing yet</pre>
+</main>
+<script>
+  // The button for photos opens a menu, and the one file input there is
+  // belongs to the account in the corner.
+  const $ = (id) => document.getElementById(id);
+  const say = (what, files) => { $("got").textContent = what + ": " + [...files].map((f) => f.name).join(", "); };
+  $("face").addEventListener("change", () => say("picture", $("face").files));
+  $("add").addEventListener("click", () => { $("menu").hidden = false; });
+  $("post").addEventListener("click", () => say("posted", []));
+  $("upload").addEventListener("click", () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.onchange = () => say("photos", input.files);
+    input.click();
+  });
+</script>
+</body>
+</html>

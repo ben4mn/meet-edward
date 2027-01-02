@@ -1,13 +1,4 @@
-"""``bash``'s harness outcomes under the toolset's failure contract (area 2
-integration, 2026-10-11).
-
-A non-zero exit is a normal result; a timeout, a kill for memory or disk,
-or a shell that died is a ``Tool error`` the model reads *and* the loop
-flags (``status="error"``, the ledger's failure count). The executor
-decides that from ``result.normalize``, which looks at the start of the
-text, so the error line must lead even when there is partial output.
-Real ``bash`` under the rendered profile, scratch paths only.
-"""
+"""``bash``'s harness outcomes under the toolset's failure contract."""
 
 from __future__ import annotations
 

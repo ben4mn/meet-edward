@@ -1,4 +1,4 @@
-"""One tool loop for both chat paths (tools-spec §5; critique #10, #11, #23).
+"""One tool loop for both chat paths.
 
 Replaces ``test_tool_loop_unstuck.py``. Each test drives the real
 ``chat_with_memory`` / ``stream_with_memory_events`` with a scripted model
@@ -28,12 +28,12 @@ import sys
 import types
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 
 from services.graph import streaming
+from services.graph import tool_loop as tool_loop_mod
 from services.graph import tool_deadlines as td
 from services.graph import tool_loop as tl
-from services.graph import turn_window as tw
 from services.toolset.policy import TurnPolicy, current_policy
 from tests.fixtures.tool_loop import (
     FakeGraph, FakeTool, ai, base_kwargs, call, human_texts, patch_loop_io, run_stream,
@@ -115,6 +115,16 @@ class TestCalls:
         assert order == ["a", "b", "c"]
         assert [m.content for m in _tool_messages(h.calls[1])] == ["a ok", "b ok", "c ok"]
 
+    async def test_what_he_types_into_a_page_is_not_in_the_log(self, monkeypatch, capsys):
+        """It may be a login, and every user of the host Mac can read the backend's log."""
+        typing = FakeTool("chrome", lambda a: f"Typed {a['text']!r} and pressed Enter. Now at https://bank.test/.")
+        h = patch_loop_io(monkeypatch, tools=[typing],
+                          script=[ai("", call("chrome", action="type", ref=4, text="fixture-pass-1")), ai("in")])
+        await _chat(message="sign in at the bank")
+        assert "fixture-pass-1" in _tool_messages(h.calls[1])[0].content          # He reads what he did
+        said = capsys.readouterr().out
+        assert "Tool chrome result: Typed '…' and pressed Enter" in said and "fixture-pass-1" not in said
+
     async def test_errors_carry_status_and_the_real_message(self, monkeypatch):
         tools = [FakeTool("good", "fine"), FakeTool("bad", RuntimeError("disk full")),
                  FakeTool("worse", "Tool error: no such chat")]
@@ -189,10 +199,9 @@ class TestCalls:
         assert _tool_messages(h.calls[1])[0].content.startswith("Tool error: blocked")
 
 
-
 class TestSecretsInResults:
     """The manual says secrets in tool output are redacted; only the shell
-    and the editor did it (integrations audit #6). Every local tool result
+    and the editor did it. Every local tool result
     now passes ``secret_scan.redact_secrets`` in the executor, before the
     model, the work rail, the trace and the checkpoint see it — text and
     the text blocks of a block result; never an image or a document."""
@@ -283,7 +292,8 @@ class TestSecretsInResults:
 
 class TestFailedRounds:
     async def test_a_step_back_note_at_three_and_a_stop_at_six(self, monkeypatch):
-        tool = FakeTool("fetch", "Tool error: refused")
+        # A different error each round: the same one twice running is the same-error stop's.
+        tool = FakeTool("fetch", lambda args: "Tool error: refused by host " + "abcdefghijklmnopqrst"[args["n"]])
         script = until_stop(20, lambda i: ai("", call("fetch", n=i)), "closing")
         h = patch_loop_io(monkeypatch, tools=[tool], script=script)
         out = await _chat(message="go")
@@ -294,6 +304,14 @@ class TestFailedRounds:
         last = h.calls[-1]
         assert human_texts(last["messages"])[-1].startswith("[SYSTEM] Stop here: 6 tool rounds in a row failed")
         assert out == "closing"
+
+    async def test_same_error_from_one_tool_runs_twice(self, monkeypatch):
+        """The same error twice running ends the tries, whatever the arguments."""
+        tool = FakeTool("fetch", lambda args: f"Tool error: Edward for Mac didn't answer after {args['n']}s")
+        script = until_stop(20, lambda i: ai("", call("fetch", n=i)), "closing")
+        patch_loop_io(monkeypatch, tools=[tool], script=script)
+        await _chat(message="go")
+        assert len(tool.calls) == 2
 
     async def test_unknown_tools_count_as_failed_rounds(self, monkeypatch):
         script = [ai("", call("nope_tool", n=i)) for i in range(10)] + [ai("summary")]
@@ -329,7 +347,7 @@ class TestStopReasons:
                       "incomplete_reason": "max_tokens"})
 
     async def test_a_streamed_preamble_does_not_stop_the_retry(self, monkeypatch):
-        """Review 2026-10-11: text streamed before the cut tool call took
+        """Text streamed before the cut tool call took
         the answer branch, so the preamble became the finished answer and
         nothing ran."""
         tool = FakeTool("bash")
@@ -371,10 +389,16 @@ class TestStopReasons:
         await _chat(message="research", policy=TurnPolicy(source="chat", owner_asked=True, max_turn_usd=2.5))
         assert len(tool.calls) == 5
 
+    async def test_an_empty_cap_is_none(self, monkeypatch):
+        monkeypatch.setenv("EDWARD_AUTONOMOUS_TURN_MAX_USD", "")
+        tool = FakeTool("web_fetch", "page")
+        script = [_costly("", call("web_fetch", url=f"https://x/{i}")) for i in range(5)] + [_costly("All 5 read.")]
+        patch_loop_io(monkeypatch, tools=[tool], script=script)
+        out = await _chat(message="research", turn_source="mind", policy=TurnPolicy(source="mind"))
+        assert len(tool.calls) == 5 and out == "All 5 read."
+
     async def test_a_policys_output_cap_bounds_every_call_the_closing_one_too(self, monkeypatch):
-        """Review 2026-10-11: the free run's soft dollar cap could not bound
-        the round in flight nor the closing call; ``max_output_tokens`` caps
-        each call's ``max_tokens`` (never raises it)."""
+        """``max_output_tokens`` caps each call's ``max_tokens`` (never raises it)."""
         from tests.fixtures.tool_loop import FakeLLM
 
         class Sized(FakeLLM):
@@ -399,12 +423,12 @@ class TestStopReasons:
                     self.calls[-1]["max_tokens"] = self.max_tokens
 
         tool = FakeTool("web_fetch", "page")
-        script = until_stop(10, lambda i: _costly("", call("web_fetch", url=f"https://x/{i}"), usd=0.2), "",
-                            closing_message=_costly("Composed the stage.", usd=0.05))
+        script = [_costly("", call("web_fetch", url=f"https://x/{i}"), usd=0.2) for i in range(2)] + [
+            _costly("Composed the stage.", usd=0.05)]
         h = patch_loop_io(monkeypatch, tools=[tool], script=script)
         monkeypatch.setattr(streaming, "_build_llm", lambda *a, **k: Sized(script, h.calls, max_tokens=32000))
         out = await _chat(message="free time", turn_source="mind",
-                          policy=TurnPolicy(source="mind", max_turn_usd=0.30, max_output_tokens=8000))
+                          policy=TurnPolicy(source="mind", max_output_tokens=8000))
         assert out == "Composed the stage."
         assert len(h.calls) == 3 and all(c["max_tokens"] == 8000 for c in h.calls)
 
@@ -427,24 +451,34 @@ class TestStopReasons:
         assert isinstance(first, SystemMessage) and first.content == last.content
         assert human_texts(h.calls[-1]["messages"])[-1].startswith("[SYSTEM] Stop here: you have used all 3")
 
-    async def test_rounds_default_to_60(self, monkeypatch):
+    async def test_rounds_default_to_the_module_default(self, monkeypatch):
+        # The number itself is pinned below.
         monkeypatch.delenv("EDWARD_MAX_TOOL_ROUNDS", raising=False)
+        monkeypatch.setattr(tool_loop_mod, "DEFAULT_MAX_ROUNDS", 11)
         tool = FakeTool("t", lambda a: f"r{a}")
         patch_loop_io(monkeypatch, tools=[tool], script=[ai("", call("t", n=i)) for i in range(100)])
         await _chat(message="go", turn_source="mind")
-        assert len(tool.calls) == 60
+        assert len(tool.calls) == 11
 
-    async def test_the_env_sets_the_rounds(self, monkeypatch):
-        monkeypatch.setenv("EDWARD_MAX_TOOL_ROUNDS", "7")
+    def test_the_round_default_itself(self):
+        assert tool_loop_mod.DEFAULT_MAX_ROUNDS == 60
+        assert tool_loop_mod.STEP_BACK_AFTER_FAILED_ROUNDS == 3
+        assert tool_loop_mod.STOP_AFTER_FAILED_ROUNDS == 6
+
+    @pytest.mark.parametrize("rounds,ran", [("7", 7), ("0", 80)])
+    async def test_the_env_sets_the_rounds_and_zero_is_no_limit(self, monkeypatch, rounds, ran):
+        monkeypatch.setenv("EDWARD_MAX_TOOL_ROUNDS", rounds)
+        monkeypatch.setenv("EDWARD_AUTONOMOUS_TURN_MAX_USD", "0")
         tool = FakeTool("t", lambda a: f"r{a}")
-        patch_loop_io(monkeypatch, tools=[tool], script=[ai("", call("t", n=i)) for i in range(100)])
+        script = [ai("", call("t", n=i)) for i in range(80)] + [ai("All done.")]
+        patch_loop_io(monkeypatch, tools=[tool], script=script)
         await _chat(message="go", turn_source="mind")
-        assert len(tool.calls) == 7
+        assert len(tool.calls) == ran
 
 
 class TestNotesAreScaffolding:
     """Every note the loop adds is marked, so the Claude adapter never
-    takes it for Ellis speaking (review 2026-10-11): the closing call, the
+    takes it for Ellis speaking: the closing call, the
     step-back and the reply check."""
 
     @staticmethod
@@ -484,7 +518,6 @@ class TestNotesAreScaffolding:
         scripts.append(message([text("Got through two.")]))
         client = FakeAnthropic(scripts)
         patch_loop_io(monkeypatch, tools=[t], script=[])
-        monkeypatch.setattr(streaming, "provider_for", lambda model, given=None: "anthropic")
         monkeypatch.setattr(streaming, "_build_llm",
                             lambda *a, **k: ChatClaude(client=client, model="claude-opus-5-5", effort="medium"))
         out = await _chat(message="go", max_tool_iterations=2)
@@ -513,7 +546,7 @@ class TestDeadlines:
         events = await run_stream(message="research this", **base_kwargs(FakeGraph()))
         assert len(tool.calls) < 6
         last = h.calls[-1]
-        assert last["tools"] == [], "the Codex closing call binds no tools"
+        assert last["tool_choice"] == "none"
         assert "out of time" in human_texts(last["messages"])[-1]
         assert any(e["type"] == "done" for e in events)
 
@@ -561,7 +594,7 @@ class TestTheReplyCheck:
         assert len(h.calls) == 2
 
     async def test_a_note_to_owner_does_not_answer_the_chat(self, monkeypatch):
-        """Review 2026-10-11: a wake that only told Ellis left the friend who
+        """A wake that only told Ellis left the friend who
         asked with nothing, and the one reply note never fired."""
         tell = FakeTool("tell_owner", "Left Ellis a note on Today.")
         h = patch_loop_io(monkeypatch, tools=[tell, FakeTool("send_message")],
@@ -578,15 +611,12 @@ class TestTheReplyCheck:
                     policy=TurnPolicy(source="ping", may_reach_people=True, reply_to=(self.CHAT,), third_party=True))
         assert any(t.startswith("[SYSTEM] You were asked") for t in human_texts(h.calls[2]["messages"]))
 
-    async def test_a_legacy_mention_wake_with_only_a_note_is_asked_once(self, monkeypatch):
+    async def test_a_mention_wake_with_only_a_note_is_asked_once(self, monkeypatch):
         h = patch_loop_io(monkeypatch, tools=[FakeTool("tell_owner", "Left Ellis a note on Today."),
                                               FakeTool("send_imessage")],
                           script=[ai("", call("tell_owner", message="Matt asked about dinner")), ai("Noted."),
                                   ai("ok")])
-        from services import mind_service
-
-        await _chat(message="@edward what time is dinner?", turn_source="mind", required_tools=["send_imessage"],
-                    allowed_tools=list(mind_service.LEGACY_WAKE_TOOLS))
+        await _chat(message="@edward what time is dinner?", turn_source="mind", required_tools=["send_imessage"])
         assert any(t.startswith("[SYSTEM] You were asked") for t in human_texts(h.calls[2]["messages"]))
 
     async def test_a_failed_send_does_not_count(self, monkeypatch):
@@ -598,16 +628,15 @@ class TestTheReplyCheck:
         assert any(t.startswith("[SYSTEM] You were asked") for t in human_texts(h.calls[2]["messages"]))
 
     async def test_a_ping_turns_final_text_is_its_reply(self, monkeypatch):
-        """AREA 3's runner posts the final text (critique #23)."""
+        """the runner posts the final text."""
         h = patch_loop_io(monkeypatch, tools=[FakeTool("send_message")], script=[ai("Here's the answer.")])
         out = await _chat(message="@edward ?", turn_source="ping",
                           policy=TurnPolicy(source="ping", may_reach_people=True, reply_to=(self.CHAT,)))
         assert out == "Here's the answer." and len(h.calls) == 1
 
-    async def test_legacy_required_tools_still_ask_once(self, monkeypatch):
+    async def test_required_tools_ask_once(self, monkeypatch):
         h = patch_loop_io(monkeypatch, tools=[FakeTool("send_imessage")], script=[ai("It's for Ellis."), ai("Fine.")])
-        await _chat(message="@edward hi", turn_source="mind", required_tools=["send_imessage"],
-                    allowed_tools=["send_imessage"])
+        await _chat(message="@edward hi", turn_source="mind", required_tools=["send_imessage"])
         assert len(h.calls) == 2
         assert any(t.startswith("[SYSTEM] You were asked") for t in human_texts(h.calls[1]["messages"]))
 
@@ -647,7 +676,7 @@ class TestCheckpoint:
         assert last.additional_kwargs["trace"]["tools"][0]["name"] == "web_search"
 
     async def test_non_streaming_answers_carry_a_trace_too(self, monkeypatch):
-        """A ping's conversation shows its reasoning and tools (pings-spec §2.6)."""
+        """A ping's conversation shows its reasoning and tools."""
         patch_loop_io(monkeypatch, tools=[FakeTool("web_search", "3 results")],
                       script=[ai("", call("web_search", query="x")), ai("Here it is.")])
         graph = FakeGraph()
@@ -674,23 +703,28 @@ class TestServerTools:
         assert ends[0]["result"] == "2 results"
 
 
-class TestAnthropic:
-    async def test_the_turn_is_never_elided_on_claude(self, monkeypatch):
-        monkeypatch.setattr(streaming, "provider_for", lambda model, given=None: "anthropic")
-        monkeypatch.setattr(tw, "CURRENT_TURN_MAX_CHARS", 20_000)
-        tools = [FakeTool("r", lambda a: "x" * 15_000)]
-        script = [ai("", call("r", n=i)) for i in range(3)] + [ai("done")]
-        h = patch_loop_io(monkeypatch, tools=tools, script=script)
-        await _chat(message="go")
-        assert not any(tw.is_elided(m.content) for m in _tool_messages(h.calls[3]))
+    async def test_a_fetch_of_an_unseen_url_says_search_first(self, monkeypatch):
+        """``url_not_in_prior_context`` says what to do instead."""
+        blocks = [{"type": "server_tool_use", "id": "srv1", "name": "web_fetch", "input": {"url": "https://x.example/a"}},
+                  {"type": "web_fetch_tool_result", "tool_use_id": "srv1",
+                   "content": {"type": "web_fetch_tool_error", "error_code": "url_not_in_prior_context"}},
+                  {"type": "text", "text": "I could not read it."}]
+        msg = ai("I could not read it.", additional_kwargs={"claude_content": blocks},
+                 response_metadata={"stop_reason": "end_turn"})
+        patch_loop_io(monkeypatch, tools=[FakeTool("web_fetch", "local")], script=[msg])
+        events = await run_stream(message="read x", **base_kwargs(FakeGraph()))
+        end = [e for e in events if e["type"] == "tool_end"][0]["result"]
+        assert end.startswith("Tool error: url_not_in_prior_context")
+        assert "search first" in end
 
-    async def test_the_codex_turn_still_elides(self, monkeypatch):
-        monkeypatch.setattr(tw, "CURRENT_TURN_MAX_CHARS", 20_000)
-        tools = [FakeTool("r", lambda a: "x" * 15_000)]
-        script = [ai("", call("r", n=i)) for i in range(3)] + [ai("done")]
+
+class TestAnthropic:
+    async def test_the_turn_goes_whole(self, monkeypatch):
+        tools = [FakeTool("r", lambda a: "x" * 25_000)]
+        script = [ai("", call("r", n=i)) for i in range(6)] + [ai("done")]
         h = patch_loop_io(monkeypatch, tools=tools, script=script)
         await _chat(message="go")
-        assert any(tw.is_elided(m.content) for m in _tool_messages(h.calls[3]))
+        assert [len(m.content) for m in _tool_messages(h.calls[6])] == [25_000] * 6
 
     def test_native_tools_bind_as_their_anthropic_dicts(self, monkeypatch):
         from types import SimpleNamespace
@@ -702,11 +736,10 @@ class TestAnthropic:
                  SimpleNamespace(name="memory", metadata={})]
         monkeypatch.delenv("EDWARD_NATIVE_COMPUTER_TOOLS", raising=False)
         monkeypatch.delenv("EDWARD_SERVER_WEB_TOOLS", raising=False)
-        assert tl.bind_specs(tools, "anthropic") == [spec, web, tools[2]]
-        assert tl.bind_specs(tools, "openai") == tools
+        assert tl.bind_specs(tools) == [spec, web, tools[2]]
         monkeypatch.setenv("EDWARD_NATIVE_COMPUTER_TOOLS", "off")
         monkeypatch.setenv("EDWARD_SERVER_WEB_TOOLS", "off")
-        assert tl.bind_specs(tools, "anthropic") == tools
+        assert tl.bind_specs(tools) == tools
 
     def test_claude_binds_with_parallel_calls_on(self):
         class LLM:
@@ -715,7 +748,7 @@ class TestAnthropic:
                 return self
 
         llm = LLM()
-        tl.bind_for_turn(llm, [types.SimpleNamespace(name="x", metadata={})], "anthropic")
+        tl.bind_for_turn(llm, [types.SimpleNamespace(name="x", metadata={})])
         assert llm.kw.get("parallel_tool_calls") is True and "tool_choice" not in llm.kw
 
 
@@ -738,7 +771,7 @@ class TestPingsHooks:
 
 
     async def test_the_turns_dollar_cap_is_recorded_as_its_own_budget(self, monkeypatch):
-        """Review 2026-10-11 (verified e2e): the per-turn cap noted ``cap``,
+        """The per-turn cap noted ``cap``,
         which the ping runner reads as the daily spend cap — the closing
         call's answer was dropped for "I've hit my limit for today"."""
         seen = {"stop": []}
@@ -826,7 +859,6 @@ class TestOnTheClaudeAdapter:
 
         client = FakeAnthropic(scripts)
         h = patch_loop_io(monkeypatch, tools=tools, script=[])
-        monkeypatch.setattr(streaming, "provider_for", lambda model, given=None: "anthropic")
         monkeypatch.setattr(streaming, "_build_llm",
                             lambda *a, **k: ChatClaude(client=client, model="claude-opus-5-5", effort="medium"))
         return client, h

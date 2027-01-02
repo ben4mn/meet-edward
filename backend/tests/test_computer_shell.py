@@ -69,10 +69,6 @@ async def test_stdin_cannot_eat_the_sentinel(home_env):
 
 @pytest.mark.asyncio
 async def test_his_shell_is_pointed_at_no_database(home_env, monkeypatch):
-    """Review 2026-10-12: the test cluster's OS-user superuser trusts
-    loopback, so the shell no longer gets a DATABASE_URL or libpq's PG*
-    (the profile refuses :5432 and :5433), whatever the backend's own
-    environment holds."""
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://edward:edward@localhost:5432/edward")
     monkeypatch.setenv("PGPORT", "5433")
     monkeypatch.setenv("PGPASSWORD", "hunter2")
@@ -171,8 +167,7 @@ def test_startup_sweep_spares_unrelated_process(home_env, tmp_path):
 
 class TestEviction:
     """A full pool never kills a command that is running in another thread
-    (review 2026-10-11: a long build was cut off mid-way and reported as
-    the command having exited)."""
+   ."""
 
     @pytest.mark.asyncio
     async def test_a_busy_session_is_never_evicted(self, home_env, monkeypatch):
@@ -214,3 +209,90 @@ class TestEviction:
         r = await running
         assert r.killed and not r.exited and r.kill_reason == "evicted for another thread"
         assert shell.format_for_model(r).startswith("Tool error: the command was killed — evicted")
+
+
+def test_a_long_output_is_never_spilled_through_a_planted_link(home_env, tmp_path, monkeypatch):
+    """The backend writes the spill file outside the sandbox, into a directory the shell can change: a
+    ``.out`` turned into a link to the live repo gets nothing."""
+    from services.computer import shell
+    repo = tmp_path / "edward"
+    shutil.rmtree(home_env["home"] / ".out")
+    os.symlink(repo, home_env["home"] / ".out")
+    where = shell._spill("x" * 100)
+    assert where == "(unavailable)"
+    assert list(repo.iterdir()) == []
+
+
+def test_startup_sweep_kills_the_shells_group_but_not_a_process_that_left_it(home_env, tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from services.computer import shell, home
+    left = tmp_path / "left.pid"
+    sid = "sweep-test-session"
+    script = (
+        "sleep 60 & echo $! > \"$0.stay\"; "
+        f"{sys.executable} -c 'import subprocess,sys; p=subprocess.Popen([\"sleep\",\"60\"], start_new_session=True); "
+        "open(sys.argv[1],\"w\").write(str(p.pid))' \"$0\"; "
+        "wait"
+    )
+    leader = subprocess.Popen(["/bin/bash", "-c", script, str(left)], start_new_session=True,
+                              env={**os.environ, "__EDWARD_SHELL_SESSION": sid})
+    detached = stay = None
+    try:
+        for _ in range(100):
+            if left.exists() and left.read_text() and (tmp_path / "left.pid.stay").exists():
+                break
+            time.sleep(0.05)
+        detached = int(left.read_text())
+        stay = int((tmp_path / "left.pid.stay").read_text())
+        # Which group is Edward's is _is_edward_shell's job (pinned above); here only what a kill of that
+        # group reaches.
+        monkeypatch.setattr(shell, "_is_edward_shell", lambda pgid, s: pgid == leader.pid and s == sid)
+        sdir = home.computer_dir() / "sessions"
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / f"{sid}.pid").write_text(f"{leader.pid}\n{sid}\n{time.time()}\n")
+        shell.sweep_stale_sessions()
+        leader.wait(timeout=5)
+        for _ in range(50):  # The group's own child dies with it
+            try:
+                os.kill(stay, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        with pytest.raises(ProcessLookupError):
+            os.kill(stay, 0)
+        os.kill(detached, 0)  # The one that left the group lives on
+    finally:
+        for pid in (detached, stay):
+            if pid:
+                try:
+                    os.kill(pid, 9)
+                except ProcessLookupError:
+                    pass
+        if leader.poll() is None:
+            leader.kill()
+
+
+# A test's shells die with the test.
+_LEFT_BEHIND = {}
+
+
+@pytest.mark.asyncio
+async def test_a_shell_is_started_here(home_env):
+    from services.computer import shell
+    await _run("true", cid="t-left-behind")
+    _LEFT_BEHIND["pgid"] = shell._pool._sessions["t-left-behind"].pgid
+    assert _LEFT_BEHIND["pgid"]
+
+
+def test_and_is_gone_by_the_next_test():
+    pgid = _LEFT_BEHIND.get("pgid")
+    if pgid is None:
+        pytest.skip("the shell test above did not run")
+    for _ in range(40):  # SIGKILL is asynchronous; give the kernel a moment
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail(f"the shell's process group {pgid} outlived its test")

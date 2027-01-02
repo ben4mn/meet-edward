@@ -1,10 +1,10 @@
 "use client";
 
-// His mind drifting on /screen (round 2, 2026-09-28): one of his recent
-// thoughts at a time, the next chosen at random after a random 25–70 s,
-// never one of the last two (lib/thinkingModel.ts pickMindThought /
-// nextMindDelayMs). One timer, re-armed after each change — nothing loops.
-// `rand` is injected so tests can drive it; the page passes Math.random.
+// His mind drifting on /screen (, 2026-09-28): one of his recent thoughts at a
+// time, the next chosen at random after a random 25–70 s, never one of the last
+// two (lib/thinkingModel.ts pickMindThought / nextMindDelayMs). One timer,
+// re-armed after each change — nothing loops. `rand` is injected so tests can
+// drive it; the page passes Math.random.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 

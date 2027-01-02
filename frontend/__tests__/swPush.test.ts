@@ -1,4 +1,4 @@
-// The push service worker, run for real in a sandbox (2026-09-24).
+// The push service worker, run for real in a sandbox.
 //
 // public/sw-push.js is a classic script imported by the generated worker,
 // so it cannot import lib/notificationNav.ts; it carries a plain-JS copy of

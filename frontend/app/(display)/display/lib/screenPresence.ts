@@ -5,21 +5,20 @@
 // mood and his one line come only from real signals:
 //
 //   * /api/display/signals — voice (speaking / listening), chat turns
-//     streaming, workers running, a fresh alert, an event about to start;
+//     streaming, a fresh alert, an event about to start;
 //   * /api/mind/now        — a wake running now (and why), approvals and
-//     unread thoughts waiting on the owner, the Codex quota, his hands in Chrome.
+//     unread thoughts waiting on the owner, the Claude credit, his hands in Chrome.
 //
 // They go through the app's own vocabulary (lib/edwardMood.ts), so the
 // screen says what the phone says. Priority:
 //
-//   offline > speak > listen > chat turn > wake > wants owner > workers
-//     > resting (quota) > sleepy > idle
+//   offline > speak > listen > chat turn > wake > wants the owner
+//     > resting (credit out) > sleepy > idle
 //
-// A background worker never hides something waiting on the owner. Alerts and
-// calendar events are glances (motion only, never a line): glanceCue says
+// Alerts and calendar events are glances (motion only, never a line): glanceCue says
 // when something new arrived, gazeToward which way the tile is.
 //
-// Review fixes (2026-09-26):
+// Review fixes:
 //   * his hands down (the Chrome link) is never hidden behind a busy line:
 //     the line says "· Chrome link down", the dot is amber, and `handsDown`
 //     turns his antenna tip amber on /screen;
@@ -33,7 +32,6 @@
 import {
   deriveMood,
   formatResetTime,
-  SPEND_CAP_NOTE,
   statusLabel,
   statusLine,
   type Beat,
@@ -93,11 +91,7 @@ export interface ScreenPresence {
 
 const BUSY: ReadonlySet<Mood> = new Set<Mood>(["think", "work", "speak", "listen"]);
 
-function plural(n: number, one: string, many: string): string {
-  return `${n} ${n === 1 ? one : many}`;
-}
-
-/** The app's EdwardSignals for what the screen knows (workers excluded). */
+/** The app's EdwardSignals for what the screen knows. */
 export function screenSignals(inp: ScreenInputs): EdwardSignals {
   const s = inp.signals;
   const m = inp.mindNow;
@@ -110,10 +104,10 @@ export function screenSignals(inp: ScreenInputs): EdwardSignals {
     turn: s && s.active_chat_streams > 0 ? { phase: "thinking", runningTools: 0 } : null,
     mindWaking: m?.waking ? { reason: m.waking.reason } : null,
     approvalsWaiting: household ? 0 : m?.approvals_waiting ?? 0,
+    needsWaiting: household ? 0 : m?.needs_waiting ?? 0,
     unreadThoughts: household ? 0 : m?.unread_thoughts ?? 0,
     quotaExhausted: m?.quota.exhausted ?? false,
     quotaResetsAt: m?.quota.resets_at ?? null,
-    quotaPeriod: m?.quota.period ?? null,
     handsDown: !household && m?.hands.connected === false,
     hour: inp.hour,
   };
@@ -129,19 +123,12 @@ export function screenPresence(inp: ScreenInputs, opts: StatusOpts = {}): Screen
     };
   }
   const signals = screenSignals(inp);
-  let mood = deriveMood(signals);
+  const mood = deriveMood(signals);
   let line = statusLine(signals, opts);
   let label = statusLabel(signals, opts);
 
   if (signals.turn && mood === "think") {
     line = "Thinking · in a chat";
-    label = `Edward · ${line}`;
-  }
-
-  const workers = inp.signals?.active_orchestrator_tasks ?? 0;
-  if (workers > 0 && (mood === "idle" || mood === "sleepy" || mood === "resting")) {
-    mood = "work";
-    line = `Working · ${plural(workers, "worker", "workers")}`;
     label = `Edward · ${line}`;
   }
 
@@ -157,7 +144,7 @@ export function screenPresence(inp: ScreenInputs, opts: StatusOpts = {}): Screen
   else if (mood === "attention" || mood === "resting" || handsDown) tone = "warn";
   else tone = "ok";
 
-  const poke = pokeFor(mood, signals, workers, handsDown, opts);
+  const poke = pokeFor(mood, signals, handsDown, opts);
   return { known: true, mood, line, label, tone, active: BUSY.has(mood), handsDown, poke };
 }
 
@@ -184,7 +171,6 @@ const WAKE_WORDS: Readonly<Record<string, string>> = {
 function pokeFor(
   mood: Mood,
   s: EdwardSignals,
-  workers: number,
   handsDown: boolean,
   opts: StatusOpts,
 ): PokeReply {
@@ -204,11 +190,6 @@ function pokeFor(
           : "Thinking something over";
         return { beat: null, say: `${words} — one moment.` };
       }
-      if (workers > 0) {
-        // A worker runs in the background; he himself is free to answer.
-        const who = workers === 1 ? "A worker is" : `${workers} workers are`;
-        return { beat: "nod", say: `${who} on it — I'm here.` };
-      }
       return { beat: null, say: "Busy — one moment." };
     }
     case "attention":
@@ -222,14 +203,14 @@ function pokeFor(
       }
       return {
         beat: "perk",
-        say: s.unreadThoughts === 1
-          ? "1 new thought for you — it's in Chat."
-          : `${s.unreadThoughts} new thoughts for you — they're in Chat.`,
+        say: (s.needsWaiting ?? 0) === 1
+          ? "1 thing is waiting for you on Today."
+          : `${s.needsWaiting ?? 0} things are waiting for you on Today.`,
       };
     case "resting": {
       const when = s.quotaResetsAt ? formatResetTime(s.quotaResetsAt, opts) : null;
-      const spent = s.quotaPeriod === "day" ? "today's budget is spent" : "the week's quota is spent";
-      return { beat: null, say: when ? `Resting until ${when} — ${spent}.` : `Resting — ${spent}.` };
+      const why = "my Claude credit is out. I still answer you if I have a backup model.";
+      return { beat: null, say: when ? `Resting until ${when} — ${why}` : `Resting — ${why}` };
     }
     default:
       if (handsDown) return { beat: "wince", say: "My Chrome link is down — I can't use the browser until it's back." };
@@ -301,9 +282,7 @@ export function lastWakeCard(row: MindWakeRow | null | undefined, now: Date = ne
       body = "I couldn't finish that one. I'll look again next time.";
       break;
     case "skipped":
-      body = SPEND_CAP_NOTE.test(row.line ?? "")
-        ? "I sat that one out — today's budget is spent."
-        : "I sat that one out to save the week's quota.";
+      body = "I sat that one out — my Claude credit was out.";
       break;
     case "left_alone":
       body = row.line || "I looked around. Nothing needed me.";

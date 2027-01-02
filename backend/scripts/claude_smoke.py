@@ -3,7 +3,7 @@
 
 Sends a few real requests to the Anthropic API (costs a few cents) and
 prints what came back, so a change to ``services/claude_chat_model.py`` can
-be checked against the real thing before it is deployed:
+be checked against the real thing:
 
 1. one tool-using request (a bound ``get_weather`` tool) — stop_reason,
    tool_calls, usage;
@@ -13,8 +13,8 @@ be checked against the real thing before it is deployed:
    a mid-conversation system message — the streamed text, the reasoning
    summaries, the final usage.
 
-For ``claude-haiku-5-5`` and ``claude-opus-5-5``, both at low effort. At low
-effort the models usually skip thinking; ``--effort high --question "…"``
+For the three models the routes use (Haiku 5.5, Sonnet 5.6, Opus 5.6), at low
+effort. At low effort they usually skip thinking; ``--effort high --question "…"``
 with a question worth weighing makes step 3 replay real thinking blocks.
 
     cd backend && .venv/bin/python scripts/claude_smoke.py
@@ -84,7 +84,7 @@ def _usage_line(msg) -> str:
 
 
 async def _smoke(model: str, effort: str, question: str = DEFAULT_QUESTION) -> dict:
-    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+    from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
     from langchain_core.tools import tool
 
     from services.claude_chat_model import CLAUDE_CONTENT_KEY, STATIC_DYNAMIC_SPLIT, ChatClaude
@@ -143,7 +143,7 @@ async def _smoke(model: str, effort: str, question: str = DEFAULT_QUESTION) -> d
 
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--models", nargs="+", default=["claude-haiku-5-5", "claude-opus-5-5"])
+    parser.add_argument("--models", nargs="+", default=["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6"])
     parser.add_argument("--effort", default="low")
     parser.add_argument("--question", default=DEFAULT_QUESTION,
                         help="what to ask; a harder one makes the model think, so step 3 replays thinking blocks")
@@ -158,9 +158,9 @@ async def main() -> int:
         print("ANTHROPIC_API_KEY is not set (environment or .env)")
         return 1
 
-    from services import codex_call_ledger
+    from services import llm_spend
 
-    codex_call_ledger.WRITES_ENABLED = False  # nothing reaches a database from here
+    llm_spend.WRITES_ENABLED = False  # nothing reaches a database from here
     logging.basicConfig(level=logging.WARNING, format="%(message)s")
     logging.getLogger("services.claude_chat_model").setLevel(logging.INFO)
 

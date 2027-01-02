@@ -1,4 +1,4 @@
-"""Thoughts decay; intentions hold while they are live — mind rebuild Phase 9.
+"""Thoughts decay; intentions hold while they are live.
 
 A store that only grows is a store he eventually cannot read. A thought
 (``origin="thought"``) defaults to ``temporary`` unless it is an
@@ -45,15 +45,23 @@ def test_coerce_uses_the_origin_for_the_default():
 
 
 def test_pending_intention_is_protected_from_decay():
+    from types import SimpleNamespace
+
     from services.memory_decay_service import is_protected, should_retire
-    from tests.test_memory_decay import _mem
+
+    def _mem(**kw):
+        base = dict(content="watch ACME", origin="thought", about="self", source_ref=None, valid_until=None,
+                    last_used_at=None)
+        base.update(kw)
+        return SimpleNamespace(**base)
 
     intention = _mem(id="i1", memory_type="intention", temporal_nature="evolving",
                      created_at=NOW - timedelta(days=200))
     assert is_protected(intention, protected_ids={"i1"}) is True
-    assert is_protected(intention) is False
     assert should_retire(intention, now=NOW, protected_ids={"i1"}) is False
-    assert should_retire(intention, now=NOW) is True, "an intention nothing is waiting on ages out like anything else"
+    # An open intention lives until closed or given an end, whether or not an event waits on it.
+    assert is_protected(intention) is True
+    assert should_retire(intention, now=NOW) is False
     thought = _mem(id="t1", memory_type="context", temporal_nature="temporary", created_at=NOW - timedelta(days=60))
     assert is_protected(thought, protected_ids={"t1"}) is False, "only intentions are held by an event"
 
@@ -62,9 +70,8 @@ SUNDAY_3AM = datetime(2026, 10, 11, 8, 0, tzinfo=timezone.utc)  # 03:00 Sunday i
 
 
 def _sunday_nightly(monkeypatch, ms, *, sunday=True):
-    """The decay pass runs after Sunday's nightly (2026-10-11; it ran after
-    the Sunday 09:00 reflect before): pin the clock, say the day had
-    material, and keep triage and the pulse out of it."""
+    """The decay pass runs after Sunday's nightly: pin the clock, say the day had material, and keep the
+    tidy and the pulse out of it."""
     from services import expression_service
     from services import timezone_utils
     from tests.test_mind_service import _const
@@ -73,7 +80,8 @@ def _sunday_nightly(monkeypatch, ms, *, sunday=True):
     monkeypatch.setattr(timezone_utils, "_tz", None)
     monkeypatch.setattr(ms, "_now", lambda: SUNDAY_3AM if sunday else SUNDAY_3AM + timedelta(days=1))
     monkeypatch.setattr(ms, "nightly_has_material", _const(True))
-    monkeypatch.setattr(ms, "_nightly_triage", _const(None))
+    monkeypatch.setattr(ms, "_sleep_tidy", _const({}))
+    monkeypatch.setattr(ms, "_sleep_upkeep", _const(None))
     monkeypatch.setattr(expression_service, "pulse_in_background", lambda reason: None)
 
 
@@ -114,7 +122,7 @@ async def test_the_nightly_ledger_row_names_the_stamp_its_decay_pass_wrote(monke
     """Every row one pass retires carries the same ``valid_until`` (batch
     A2): the ledger row keeps that stamp, so a wrong forget is found and
     reverted by one value. The ids are left out — hundreds of them would
-    not fit the row's 600 characters (2026-09-27)."""
+    not fit the row's 600 characters."""
     import services.mind_service as ms
     from tests.test_mind_service import _stub
 
@@ -147,7 +155,7 @@ async def test_the_nightly_ledger_row_names_the_stamp_its_decay_pass_wrote(monke
 
 _LONG_REFLECTION = ["remember_search", "close_intention", "remember", "read_document", "list_goals",
                     "update_goal", "edit_document", "remember_update", "list_scheduled_events",
-                    "update_memory_confidence", "graph_memory_search", "cancel_scheduled_event"]
+                    "update_memory_confidence", "search_documents", "cancel_scheduled_event"]
 _STAMP = "2026-09-27T14:00:05.123456"
 
 
@@ -160,7 +168,7 @@ def _reflection_tools(n):
 @pytest.mark.parametrize("n_calls", [11, 30, 120])
 async def test_a_long_reflection_keeps_the_stamp_through_the_ledgers_600_character_cap(monkeypatch, n_calls):
     """``detail.decay.stamp`` is what ``run_memory_decay.py --revert-stamp``
-    reads to undo a wrong weekly forget (2026-09-27 review). ``_record_now``
+    reads to undo a wrong weekly forget. ``_record_now``
     put it after one tool name per call, and ``bounded_detail`` cuts the
     JSON text at 600 characters: about 28 calls of a reflection — inside its
     default 30 rounds — left a row that did not parse, the stamp in the part
@@ -253,7 +261,7 @@ async def test_a_failing_decay_pass_does_not_fail_the_wake(monkeypatch):
 
 
 @pytest.mark.integration
-async def test_decay_pass_holds_an_intention_until_its_event_is_done(clean_db):
+async def test_decay_pass_holds_an_open_intention_after_its_event_is_done(clean_db):
     from sqlalchemy import text
 
     from services.database import async_session
@@ -261,7 +269,7 @@ async def test_decay_pass_holds_an_intention_until_its_event_is_done(clean_db):
     from services.memory_service import Memory, store_memory
     from services.scheduled_events_service import create_event, mark_event_completed
 
-    mid = (await store_memory(Memory(id=None, content="Watching ACME for Ellis's bonus", memory_type="intention",
+    mid = (await store_memory(Memory(id=None, content="Watching the gym's hours for Ellis", memory_type="intention",
                                      importance=0.5, origin="thought", about="self", temporal_nature="evolving"))).id
     async with async_session() as s:
         await s.execute(text("UPDATE memories SET created_at = :old WHERE id = :id"),
@@ -276,8 +284,9 @@ async def test_decay_pass_holds_an_intention_until_its_event_is_done(clean_db):
 
     await mark_event_completed(ev.id, result="done")
     assert mid not in await pending_intention_ids()
+    # Still open — only close_intention or a named end ends it.
     out = await decay_stale_memories(dry_run=False, now=NOW)
-    assert out["retired"] == 1
+    assert out["retired"] == 0
 
 
 @pytest.mark.integration
@@ -287,15 +296,36 @@ async def test_wake_me_can_hold_an_intention(clean_db):
     from sqlalchemy import select
 
     from services.database import ScheduledEventModel, async_session
-    from services.graph.tools import wake_me
     from services.memory_service import Memory, store_memory
+    from services.toolset.schedule import schedule
 
     mid = (await store_memory(Memory(id=None, content="Watching ACME", memory_type="intention", importance=0.5,
                                      origin="thought", about="self"))).id
     when = (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()
-    out = await wake_me.ainvoke({"when": when, "why": "see whether ACME recovered", "memory_id": mid})
-    assert "Tool error" not in out, out
+    out = await schedule.ainvoke({"action": "add", "kind": "wake", "when": when, "what": "see whether ACME recovered", "memory_id": mid})
+    assert out.startswith("ok"), out
     async with async_session() as s:
         row = (await s.execute(select(ScheduledEventModel))).scalars().one()
     meta = json.loads(row.event_metadata)
     assert meta["type"] == "mind_wake" and meta["memory_id"] == mid
+
+
+async def test_memory_decay_hold_previews_and_retires_nothing(monkeypatch):
+    """EDWARD_MEMORY_DECAY=hold: nothing lapses."""
+    import services.mind_service as ms
+
+    runs = []
+
+    async def fake_decay(dry_run=True, **kw):
+        runs.append(dry_run)
+        return {"scanned": 10, "candidates": 3, "retired": 0 if dry_run else 3, "dry_run": dry_run}
+
+    monkeypatch.setattr(ms, "decay_stale_memories", fake_decay)
+    monkeypatch.setenv("EDWARD_MEMORY_DECAY", "hold")
+    out = await ms._sunday_decay()
+    assert runs == [True]
+    assert out == {"decay": {"candidates": 3, "retired": 0, "stamp": None, "held": True}}
+    monkeypatch.delenv("EDWARD_MEMORY_DECAY")
+    out = await ms._sunday_decay()
+    assert runs == [True, False]
+    assert "held" not in out["decay"]

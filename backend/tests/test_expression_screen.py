@@ -1,5 +1,5 @@
-"""The expression pulse knows about this Mac's screen (2026-09-07); the
-stage (2026-09-28): his scene, Ellis's hold, his last line, Ellis at the desk."""
+"""The expression pulse knows about this Mac's screen; the stage: his scene, Ellis's hold, his last
+line, Ellis at the desk."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +25,7 @@ def _signals(**kw):
 def test_prompt_names_the_mini_screen_and_its_tools():
     # With Edward's hands in Chrome (EDWARD_CHROME_HANDS=on); the stage is on this Mac.
     p = es.build_expression_system_prompt(chrome_hands=True, people=("Ellis",))
-    for needle in ("compose_screen", "say_on_screen", "reset_screen_layout", "look_at_screen", 'screen="mini"',
+    for needle in ("compose_screen", "say_on_screen", "reset_screen_layout", "look_at_screen", 'screen="mac"',
                    "browser_open"):
         assert needle in p
     assert "`set_screen_layout`" not in p and "tile" not in p.lower()

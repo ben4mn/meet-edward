@@ -1,13 +1,7 @@
 """The push ledger — every notification that leaves for the owner's phone, whoever sent it.
 
-Why (2026-09-12 audit): twelve code paths called ``push_service`` directly.
-Four of them think before they ring (the heartbeat dispatcher, the
-interrupt ladder, the ``send_push_notification`` tool, the wake-up ticks);
-the rest are templated — "Good morning", "Meeting prep: …", "Open items
-reminder", "Weekly patterns detected", the Codex cap alert — and none of
-them could see what the others had already said. The result on one
-morning: a raw-data briefing at 08:00, a memory report at 09:05, a
-dispatcher push at 09:47 and an escalation at 09:50.
+Why: many code paths can push, some of them templated, and none of them could
+see what the others had already said: four notifications in one morning.
 
 Three things live here:
 
@@ -33,25 +27,12 @@ from urllib.parse import parse_qs, urlparse
 
 from sqlalchemy import select, update
 
+from services import quiet_hours as quiet
 from services.owner import owner_text
-from services.speak_gate import in_quiet_hours, quiet_hours as configured_quiet_hours
 
 logger = logging.getLogger(__name__)
 
-# Local; 22:00–07:00 unless EDWARD_QUIET_HOURS says otherwise. The value at
-# import, for callers that want a constant; ``hold_reason`` reads
-# ``speak_gate.quiet_hours`` per call.
-QUIET_HOURS: tuple[int, int] = configured_quiet_hours()
-
-# Senders that weigh context (quiet hours, what was already said) before
-# ringing. Everything else is a template and goes through the hard hold.
-JUDGMENT_SOURCES = frozenset({"dispatcher", "interrupt", "tool", "wakeup", "alexa"})
-
 _BODY_CLIP = 90
-
-
-def _quiet(hour: int, start: int, end: int) -> bool:
-    return in_quiet_hours(hour, start, end)
 
 
 def hold_reason(
@@ -60,10 +41,8 @@ def hold_reason(
     respect_quiet_hours: bool,
     quiet_hours: Optional[tuple[int, int]] = None,
 ) -> Optional[str]:
-    """Why a push should not go out right now, or ``None`` to send it.
-    ``quiet_hours`` defaults to the configured window (``EDWARD_QUIET_HOURS``,
-    read per call)."""
-    if respect_quiet_hours and _quiet(local_hour, *(quiet_hours or configured_quiet_hours())):
+    """Why a push should not go out right now, or ``None`` to send it."""
+    if respect_quiet_hours and quiet.inside(local_hour, quiet_hours):
         return "quiet_hours"
     return None
 
@@ -115,29 +94,6 @@ def format_recent(rows: Iterable[Any], *, now: Optional[datetime] = None) -> str
     return "\n".join(lines) if lines else _NOTHING_PUSHED
 
 
-def spoke_recently(
-    rows: Iterable[Any],
-    *,
-    sources: set[str],
-    within_hours: float,
-    now: Optional[datetime] = None,
-) -> bool:
-    """Did one of ``sources`` actually reach the phone in the last N hours?
-
-    The templated 08:00 briefing uses this to stay quiet when the 07:00
-    wake-up tick (which has judgment) already said good morning.
-    """
-    now = now or datetime.now(timezone.utc)
-    cutoff = now - timedelta(hours=within_hours)
-    for row in rows:
-        if row.source not in sources or row.held_reason or not row.sent:
-            continue
-        sent_at = row.sent_at if row.sent_at.tzinfo else row.sent_at.replace(tzinfo=timezone.utc)
-        if sent_at >= cutoff:
-            return True
-    return False
-
-
 # --------------------------------------------------------------------------
 # Persistence
 # --------------------------------------------------------------------------
@@ -183,7 +139,7 @@ async def snooze(ledger_id: str, *, minutes: int = 60, now: Optional[datetime] =
 
 
 async def resend_due_snoozes(*, now: Optional[datetime] = None) -> int:
-    """Called from the ``*/5`` ``proactive_sweep`` (2026-10-11; the retired
+    """Called from the ``*/5`` ``proactive_sweep`` (the retired
     interrupt ladder's advance loop called it every 30 s)."""
     now = now or datetime.now(timezone.utc)
     try:
@@ -233,8 +189,12 @@ async def record(
     failed: int,
     held_reason: Optional[str],
     row_id: Optional[str] = None,
+    transport: Optional[str] = None,
 ) -> Optional[str]:
-    """Insert one ledger row. Never raises — a ledger failure must not stop a push."""
+    """Insert one ledger row. Never raises — a ledger failure must not stop a push.
+    ``transport`` is the wire(s) that were asked: ``web``, ``apns`` or
+    ``web+apns`` — the row is otherwise the same row whichever
+    wire carried it, so Done, Snooze and the budget read it alike."""
     try:
         from services.database import PushLogModel, async_session
 
@@ -253,6 +213,7 @@ async def record(
                     sent=int(sent),
                     failed=int(failed),
                     held_reason=held_reason,
+                    transport=(transport or None),
                 )
             )
             await session.commit()
@@ -270,9 +231,26 @@ async def mark_opened(
     ledger_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> int:
-    """Stamp ``opened_at`` on the pushes a tap or an opened chat answers."""
+    """Stamp ``opened_at`` on the pushes a tap or an opened chat answers.
+    How many rows that was (``mark_opened_ids`` says which)."""
+    return len(await mark_opened_ids(source=source, delivery_id=delivery_id, conversation_id=conversation_id,
+                                     ledger_id=ledger_id, now=now))
+
+
+async def mark_opened_ids(
+    *,
+    source: str,
+    delivery_id: Optional[str] = None,
+    conversation_id: Optional[str] = None,
+    ledger_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> list[str]:
+    """``mark_opened``, answering with the ids of the rows it opened — a tap
+    names a delivery and an opened thread a conversation, and whoever holds
+    the same question elsewhere (a Live Activity) needs the ledger rows
+    themselves to take it down. ``[]`` on any failure."""
     if not delivery_id and not conversation_id and not ledger_id:
-        return 0
+        return []
     now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)
     try:
         from services.database import PushLogModel, async_session
@@ -293,12 +271,12 @@ async def mark_opened(
                     PushLogModel.conversation_id == conversation_id,
                     PushLogModel.sent_at > now - timedelta(hours=24),
                 )
-            result = await session.execute(stmt)
+            opened = [str(row[0]) for row in (await session.execute(stmt.returning(PushLogModel.id))).all()]
             await session.commit()
-            return int(result.rowcount or 0)
+            return opened
     except Exception as exc:  # noqa: BLE001
         logger.warning("push ledger open-stamp failed: %s", exc)
-        return 0
+        return []
 
 
 def local_day_bounds_utc(now: Optional[datetime] = None, tz: Any = None) -> tuple[datetime, datetime]:
@@ -331,7 +309,7 @@ async def count_sent_today(
 ) -> Optional[int]:
     """How many pushes under ``source_prefix`` (minus the ``exclude``d
     sources) reached a device in the owner's local day. ``reach_service``'s push
-    budget reads it (2026-10-11). ``None`` when the ledger cannot be read —
+    budget reads it. ``None`` when the ledger cannot be read —
     the caller treats that as "budget used", never as zero."""
     start, end = local_day_bounds_utc(now, tz)
     try:
@@ -356,16 +334,28 @@ async def count_sent_today(
         return None
 
 
-async def recent(*, hours: float = 12, limit: int = 20) -> list[Any]:
-    """Newest first. Empty on any failure so a prompt still builds."""
+LIVE_SOURCE_PREFIX = "live:"
+
+
+async def recent(*, hours: float = 12, limit: int = 20, include_live: bool = False) -> list[Any]:
+    """Newest first. Empty on any failure so a prompt still builds.
+
+    Live Activity pushes (``live:working`` / ``live:asking``,
+    ``services/live_activity.py``) are left out unless asked
+    for: this is what the mind reads as "what I pushed to the owner", with "not
+    opened" beside each — and a status line on the lock screen is not an
+    ask he ignored. ``GET /api/push/log`` asks for them."""
     try:
         from services.database import PushLogModel, async_session
 
         cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=hours)
+        which = [PushLogModel.sent_at > cutoff]
+        if not include_live:
+            which.append(PushLogModel.source.not_like(f"{LIVE_SOURCE_PREFIX}%"))
         async with async_session() as session:
             result = await session.execute(
                 select(PushLogModel)
-                .where(PushLogModel.sent_at > cutoff)
+                .where(*which)
                 .order_by(PushLogModel.sent_at.desc())
                 .limit(limit)
             )
@@ -396,4 +386,5 @@ def serialize(row: Any) -> dict:
         "opened_at": (row.opened_at.isoformat() + "Z") if row.opened_at else None,
         "open_source": row.open_source,
         "snoozed_until": (row.snoozed_until.isoformat() + "Z") if getattr(row, "snoozed_until", None) else None,
+        "transport": getattr(row, "transport", None),
     }

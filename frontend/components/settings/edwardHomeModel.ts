@@ -1,15 +1,14 @@
-// What the Edward tab's landing says, decided from real signals only
+// What the Edward tab says, decided from real signals only
 // (docs/design-system-2026-09-25.md §1: "the animation is a claim, so it
 // must be true" — so is every line). Pure; pinned in __tests__/edwardHome.test.ts.
 //
 //   * his own words: the first sentences of the "Edward: state" document;
-//   * the three answers — Knows, Watches, Does;
 //   * one live line and a health tone per room, shared by the landing's
 //     rooms list and the desktop rail.
 
 import { formatRelative } from "../../lib/time";
 import { formatResetTime, reasonPhrase } from "../../lib/edwardMood";
-import type { MindNow, MindWakeRow } from "../../lib/mindNowApi";
+import type { MindNow } from "../../lib/mindNowApi";
 import type { RoomId } from "./settingsRooms";
 
 /** The one document he carries in his head (backend mind_service.STATE_DOC_TITLE). */
@@ -67,6 +66,14 @@ function clip(text: string, maxChars: number): string {
 /** The opening of his state page in his own voice: the first prose
  *  paragraph's first sentences (headings skipped), else the first list
  *  items as sentences. */
+/** The page's own header — "Rewritten Sat Dec 19, after the 3 AM wake. A
+ *  page, not a log." — is about the page, not him: never the excerpt
+ *  (F6; the owner's phone showed it as the Edward tab's lead line). */
+export function isStateHeader(paragraph: string): boolean {
+  const p = paragraph.trim();
+  return /^(?:rewritten|updated|last updated|written|as of)\b/i.test(p) || /\bnot a log\b/i.test(p);
+}
+
 export function stateExcerpt(content: string, opts: { sentences?: number; maxChars?: number } = {}): string {
   const count = opts.sentences ?? 2;
   const maxChars = opts.maxChars ?? 240;
@@ -99,7 +106,7 @@ export function stateExcerpt(content: string, opts: { sentences?: number; maxCha
   }
   flush();
 
-  const prose = paragraphs.map(plainInline).find((p) => p.length > 0);
+  const prose = paragraphs.map(plainInline).find((p) => p.length > 0 && !isStateHeader(p));
   if (prose) return clip(sentences(prose).slice(0, count).join(" "), maxChars);
   if (bullets.length) {
     const items = bullets
@@ -110,8 +117,6 @@ export function stateExcerpt(content: string, opts: { sentences?: number; maxCha
   }
   return "";
 }
-
-// ---------------------------------------------------------------- the answers
 
 function plural(n: number, one: string, many: string): string {
   return `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
@@ -130,14 +135,6 @@ export function memoryCount(stats: MemoryCount): number {
   return stats.live ?? stats.total;
 }
 
-export function knowsLine(stats: MemoryCount | null): string {
-  if (!stats) return "Search what he knows";
-  const base = plural(memoryCount(stats), "memory", "memories");
-  const today = stats.created_last_24h;
-  if (today == null) return base;
-  return today > 0 ? `${base} · ${today.toLocaleString("en-US")} today` : `${base} · nothing new today`;
-}
-
 /** `waiting` null: his mind could not be read, so nothing is claimed
  *  (design principle 2 — never "fine" when he can't see). */
 function waitingPhrase(waiting: number | null): string {
@@ -145,80 +142,9 @@ function waitingPhrase(waiting: number | null): string {
   return waiting > 0 ? `${waiting} waiting on you` : "nothing waiting on you";
 }
 
-export function watchesLine(intentions: number | null, waiting: number | null): string {
-  if (intentions == null) {
-    if (waiting == null) return "Can't check what's waiting right now";
-    const w = waitingPhrase(waiting);
-    return w.charAt(0).toUpperCase() + w.slice(1);
-  }
-  const head = intentions > 0 ? plural(intentions, "intention", "intentions") : "No open intentions";
-  return `${head} · ${waitingPhrase(waiting)}`;
-}
-
-export interface DoesAnswer {
-  title: string;
-  /** His closing line (or the last one that acted). */
-  detail: string | null;
-  /** The thought entry to read, when a wake left one. */
-  thoughtHref: string | null;
-  /** A wake is running right now. */
-  live: boolean;
-}
-
-const OUTCOME_WORDS: Record<string, string> = {
-  acted: "acted",
-  left_alone: "nothing needed doing",
-  failed: "didn't finish",
-};
-
 function rel(iso: string | null, o: TimeOptions): string | null {
   if (!iso) return null;
   return formatRelative(iso, { now: o.now, tz: o.tz });
-}
-
-function wakeTitle(r: MindWakeRow, o: TimeOptions): string {
-  const when = rel(r.at, o);
-  if (r.outcome === "skipped") return when ? `Skipped a wake ${when} · out of fuel` : "Skipped a wake · out of fuel";
-  const words = r.outcome ? OUTCOME_WORDS[r.outcome] : undefined;
-  const head = when ? `Woke ${when}` : "Woke";
-  return words ? `${head} · ${words}` : head;
-}
-
-function thoughtHref(r: MindWakeRow | null | undefined): string | null {
-  return r?.thought_id ? `/chat?c=${encodeURIComponent(r.thought_id)}` : null;
-}
-
-export function doesAnswer(now: MindNow | null, o: TimeOptions = {}): DoesAnswer {
-  if (!now) return { title: "What he does on his own", detail: null, thoughtHref: null, live: false };
-  if (now.waking) {
-    const phrase = reasonPhrase(now.waking.reason);
-    const lastActed = now.recent.find((r) => r.outcome === "acted");
-    return {
-      title: phrase ? `Awake now · ${phrase}` : "Awake now",
-      detail: lastActed?.line ? `Last acted ${rel(lastActed.at, o) ?? ""} — ${lastActed.line}`.replace("  ", " ") : null,
-      thoughtHref: thoughtHref(lastActed),
-      live: true,
-    };
-  }
-  const last = now.last ?? now.recent[0] ?? null;
-  if (!last) return { title: "No wakes yet", detail: null, thoughtHref: null, live: false };
-  if (last.outcome === "acted") {
-    return { title: wakeTitle(last, o), detail: last.line, thoughtHref: thoughtHref(last), live: false };
-  }
-  const acted = now.recent.find((r) => r !== last && r.outcome === "acted");
-  if (acted) {
-    const when = rel(acted.at, o);
-    const head = when ? `Last acted ${when}` : "Last acted";
-    return {
-      title: wakeTitle(last, o),
-      detail: acted.line ? `${head} — ${acted.line}` : head,
-      thoughtHref: thoughtHref(acted),
-      live: false,
-    };
-  }
-  // A failed wake's line is an error string — never owner-facing.
-  const detail = last.outcome === "left_alone" ? last.line : null;
-  return { title: wakeTitle(last, o), detail, thoughtHref: thoughtHref(last), live: false };
 }
 
 // ---------------------------------------------------------------- the rooms
@@ -233,7 +159,6 @@ export interface RoomLineInput {
   intentions: number | null;
   memory: MemoryCount | null;
   heartbeat: { running: boolean; enabled: boolean } | null;
-  workersRunning: number | null;
   wishesOpen: number | null;
   house: { overall: string; problems: string[]; repairs: string[] } | null;
 }
@@ -267,9 +192,17 @@ function memoryLine(inp: RoomLineInput): RoomLine {
   return { tone: "ok", text: today != null && today > 0 ? `${base} · ${today.toLocaleString("en-US")} new today` : base };
 }
 
+/** What truly waits on the owner: approvals and Today's needs — a held
+ *  send is both, so counted once. Never unread thoughts. null: his mind
+ *  could not be read. */
+export function waitingOnOwner(mindNow: MindNow | null): number | null {
+  if (!mindNow) return null;
+  return Math.max(mindNow.approvals_waiting ?? 0, mindNow.needs_waiting ?? 0);
+}
+
 function attentionLine(inp: RoomLineInput): RoomLine {
   const hb = inp.heartbeat;
-  const waiting = inp.mindNow ? inp.mindNow.approvals_waiting ?? 0 : null;
+  const waiting = waitingOnOwner(inp.mindNow);
   if (!hb) {
     return waiting != null && waiting > 0
       ? { tone: "warn", text: `${waiting} waiting on you` }
@@ -285,16 +218,10 @@ function workLine(inp: RoomLineInput, o: TimeOptions): RoomLine {
   const q = inp.mindNow?.quota;
   if (q?.exhausted) {
     const when = q.resets_at ? formatResetTime(q.resets_at, { now: o.now, tz: o.tz }) : null;
-    return { tone: "warn", text: when ? `Out of fuel · back ${when}` : `Out of fuel for ${q.period === "day" ? "today" : "the week"}` };
+    return { tone: "warn", text: when ? `Out of fuel · back ${when}` : "Out of fuel" };
   }
-  const wishes = inp.wishesOpen ? ` · ${plural(inp.wishesOpen, "open wish", "open wishes")}` : "";
-  if (inp.workersRunning == null) {
-    return inp.wishesOpen ? { tone: "neutral", text: plural(inp.wishesOpen, "open wish", "open wishes") } : { tone: "neutral", text: "Can't see his workers right now" };
-  }
-  if (inp.workersRunning > 0) {
-    return { tone: "info", text: `${plural(inp.workersRunning, "worker", "workers")} running${wishes}` };
-  }
-  return { tone: "ok", text: `Nothing running${wishes}` };
+  if (inp.wishesOpen == null) return { tone: "neutral", text: "Can't see his work right now" };
+  return { tone: "ok", text: inp.wishesOpen ? `${plural(inp.wishesOpen, "change", "changes")} to myself next up` : "Nothing to change about myself" };
 }
 
 /** A watchdog line for the owner: no exit codes or pids. */

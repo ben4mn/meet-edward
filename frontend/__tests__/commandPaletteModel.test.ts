@@ -1,4 +1,4 @@
-// R/G red for components/layout/commandPaletteModel.ts — the ⌘K palette.
+// For components/layout/commandPaletteModel.ts — the ⌘K palette.
 //
 // One list, grouped: with nothing typed, recent conversations first, then
 // actions. With a query every source is matched (actions, conversations,
@@ -80,7 +80,7 @@ describe("buildPalette", () => {
     const p = buildPalette({ query: "a", actions, conversations, settings });
     const labels = Object.fromEntries(p.groups.map((g) => [g.id, g.label]));
     assert.equal(labels.actions, "Actions");
-    assert.equal(labels.conversations, "Conversations");
+    assert.equal(labels.conversations, "Chats and thoughts");
     if (labels.settings) assert.equal(labels.settings, "Settings");
   });
 

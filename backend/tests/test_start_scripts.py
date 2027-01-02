@@ -1,9 +1,9 @@
-"""backend/start.sh, backend/start-graph-worker.sh and frontend/run-launchd.sh:
-what the unsandboxed processes start with (review 2026-10-12).
+"""backend/start.sh and frontend/run-launchd.sh:
+what the unsandboxed processes start with.
 
 * No ``.env`` secret in the start-up environment: any process of the same
   user (Edward's sandboxed shell included) can read another's with sysctl
-  KERN_PROCARGS2. The backend and the worker load ``.env`` themselves once
+  KERN_PROCARGS2. The backend loads ``.env`` itself once
   running; the scripts read only the settings they need, and hand over the
   ``~`` paths ``.env`` holds expanded, as sourcing it used to.
 * PATH: the venv's bin, then the system's own directories, then Postgres
@@ -36,7 +36,6 @@ EDWARD_PHOTOS_DIR=~/edward-photos
 export EDWARD_SCRATCH_DIR=~/scratch-here
 QUOTED_TILDE="~/stays-as-written"
 TOKENIZERS_PARALLELISM=true
-GRAPHITI_ENABLED=true
 """
 
 RECORDER = """#!/bin/bash
@@ -49,7 +48,7 @@ def _checkout(tmp_path: Path) -> Path:
     (repo / "backend" / ".venv" / "bin").mkdir(parents=True)
     (repo / "scripts" / "lib").mkdir(parents=True)
     (repo / "frontend" / "node_modules" / "next" / "dist" / "bin").mkdir(parents=True)
-    for rel in ("backend/start.sh", "backend/start-graph-worker.sh", "scripts/lib/edward-env.sh",
+    for rel in ("backend/start.sh", "scripts/lib/edward-env.sh",
                 "frontend/run-launchd.sh"):
         shutil.copy(ROOT / rel, repo / rel)
     (repo / ".env").write_text(DOTENV)
@@ -158,22 +157,6 @@ def test_the_environment_still_wins_over_dotenv(tmp_path):
     assert env["EDWARD_PHOTOS_DIR"] == "/srv/photos"
 
 
-def test_the_graph_worker_starts_the_same_way(tmp_path):
-    repo = _checkout(tmp_path)
-    log = tmp_path / "graph-worker.log"
-    r, recorded, home = _run(repo / "backend" / "start-graph-worker.sh", tmp_path,
-                             EDWARD_GRAPH_WORKER_LOG=str(log))
-    assert recorded, r.stdout + r.stderr
-    assert not (tmp_path / "recorded.txt.planted").exists()
-    for secret in SECRETS:
-        assert secret not in recorded, secret
-    env = _env_of(recorded)
-    assert "GRAPHITI_ENABLED" not in env, "read for the decision, never exported"
-    venv = os.path.realpath(repo / "backend" / ".venv")
-    _assert_safe_path(env["PATH"], home, first=f"{venv}/bin")
-    assert _argv(recorded).startswith("workers.graph_worker:app --host 127.0.0.1 --port 8001")
-
-
 def test_the_frontend_runs_next_by_absolute_path_on_a_safe_path(tmp_path):
     repo = _checkout(tmp_path)
     log = tmp_path / "frontend.log"
@@ -202,7 +185,7 @@ def test_the_launchagents_path_puts_the_system_first():
     assert "<key>HOMEBREW_PREFIX</key>" in r.stdout
 
 
-@pytest.mark.parametrize("rel", ["backend/start.sh", "backend/start-graph-worker.sh", "frontend/run-launchd.sh"])
+@pytest.mark.parametrize("rel", ["backend/start.sh", "frontend/run-launchd.sh"])
 def test_no_script_sources_dotenv(rel):
     text = (ROOT / rel).read_text()
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))

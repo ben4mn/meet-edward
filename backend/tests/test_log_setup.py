@@ -1,11 +1,4 @@
-"""Unit tests for services/log_setup.py.
-
-Regression origin (2026-09-02): /tmp/edward-backend.log had 42k lines and
-not one timestamp. 591 Codex 401s, 213 entity-extraction timeouts and a
-347-second triage cycle could not be placed in time without the database.
-`logger.info` lines were invisible too — nothing ever configured logging,
-so Python's last-resort handler only showed WARNING and above.
-"""
+"""Unit tests for services/log_setup.py."""
 
 import io
 import logging

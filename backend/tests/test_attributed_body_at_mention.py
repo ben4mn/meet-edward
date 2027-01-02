@@ -1,23 +1,5 @@
-"""
-Regression: iMessage tap-mentions like ``@Edward …`` must decode with
-the ``@`` intact so ``MENTION_PATTERN`` matches and heartbeat fires the
-fast-path triage.
-
-Context: the owner typed ``@Edward …`` in two iMessage threads, and
-iMessage's address-book autocomplete silently converted the typed name
-into a formal tap-mention — the ``text`` column went NULL and the content
-moved to ``attributedBody``. Edward's attributed-body decoder *was*
-extracting the right text, but ``_strip_leading_control`` was peeling the
-leading ``@`` because ``@`` sat in the "stray frame byte" strip set. The
-reconstructed text began ``Edward …``, the mention regex missed it, the
-listener never called ``trigger_immediate_triage``, and Edward went
-silent until the owner manually scheduled a replay.
-
-The fixture is a ``streamtyped`` attributedBody built with the suite's own
-encoder (``tests.fixtures.fake_chatdb.attributed_body``) around an invented
-message of the same shape: a leading tap-mention, a second sentence, a
-curly apostrophe (multi-byte UTF-8) and a one-byte length prefix.
-"""
+"""An ``@Edward`` tap-mention keeps its leading ``@`` when read from ``attributedBody``, so the
+mention is detected."""
 
 from services.heartbeat.imessage_decoder import decode_attributed_body
 from tests.fixtures.fake_chatdb import attributed_body

@@ -1,4 +1,4 @@
-"""Mail's health, and the pieces reading and sending email share (2026-10-11).
+"""Mail's health, and the pieces reading and sending email share.
 
 iCloud mail reaches Edward only while Mail.app runs on the host Mac: it
 fills the Envelope Index the listener and ``messages(mail_search)`` read. It
@@ -32,7 +32,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from services.owner import owner_emails, owner_text
+from services.owner import owner_emails, owner_name, owner_text
 
 INDEX_STALE_HOURS = 24
 LISTENER_SILENT_MIN = 30
@@ -111,7 +111,7 @@ HTML_LINKS_MAX = 20
 def html_links(html: Optional[str]) -> List[str]:
     """The http(s) targets of an HTML email's links, in order, once each,
     at most 20 — read before ``html_to_text`` strips the tags, since
-    receipts and tracking mail rarely print the URL (2026-10-11 review)."""
+    receipts and tracking mail rarely print the URL."""
     out: List[str] = []
     for m in _HREF.finditer(html or ""):
         url = _html.unescape(next(g for g in m.groups() if g is not None)).strip()
@@ -280,10 +280,25 @@ async def email_block() -> Dict[str, Any]:
         gmail["account"] = await gmail_service.get_email_address() if gmail["connected"] else None
     except Exception as exc:  # noqa: BLE001
         gmail["error"] = type(exc).__name__
+    # Each account: its address, label, sign-in and last clean sync.
+    try:
+        listed = await gmail_service.account_list() if gmail["connected"] else []
+    except Exception as exc:  # noqa: BLE001
+        listed, gmail["error"] = [], type(exc).__name__
+    polls = (gmail["listener"] or {}).get("accounts") or {}
+    gmail["accounts"] = [{
+        "id": a.get("id"), "address": a.get("address"), "label": a.get("label"), "primary": a.get("primary"),
+        "signed_in": not gmail_service.token_refresh_failed(a.get("id")),
+        "last_sync_at": (polls.get(a.get("id")) or {}).get("last_ok_at") or a.get("last_sync_at"),
+        "last_error": (polls.get(a.get("id")) or {}).get("last_error"),
+    } for a in listed]
     if gmail["connected"]:
-        if gmail_service.token_refresh_failed():
+        lapsed = [a for a in gmail["accounts"] if not a["signed_in"]]
+        if gmail_service.token_refresh_failed() or lapsed:
             gmail["signed_in"] = False
-            warnings.append(GMAIL_LAPSED)
+            warnings.append(GMAIL_LAPSED if len(gmail["accounts"]) <= 1 else
+                            f"{len(lapsed) or 1} of {len(gmail['accounts'])} Gmail accounts need reconnecting — "
+                            f"{owner_name()} reconnects them in Settings → Gmail")
         if gmail["listener_enabled"]:
             w = _listener_warning("the Gmail listener", gmail["listener"], tracks.get("gmail_poll_seconds"))
             if w:
@@ -319,7 +334,7 @@ async def cached_public_summary() -> Dict[str, str]:
     """``public_summary(email_block())`` kept for 60 s, and hits that arrive
     together share one check: ``GET /api/health/email`` is public and
     reachable through the tunnel, and a check runs pgrep, opens Mail's index
-    and asks Postgres (2026-10-11 review)."""
+    and asks Postgres."""
     global _public_inflight
     hit = _public_cache
     if hit is not None and _clock() - hit[0] < PUBLIC_SUMMARY_TTL_S:
@@ -386,6 +401,12 @@ async def owner_addresses() -> List[str]:
         from services import gmail_service
 
         found.append(await gmail_service.get_email_address() or "")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from services import gmail_service
+
+        found.extend(a.get("address") or "" for a in await gmail_service.account_list())  # every account
     except Exception:  # noqa: BLE001
         pass
     try:

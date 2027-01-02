@@ -43,7 +43,7 @@ const MIND = normalizeMindNow({
   recent: [],
   approvals_waiting: 0,
   unread_thoughts: 0,
-  quota: { used_percent: 40, exhausted: false, resets_at: "2026-09-29T09:00:00Z" },
+  quota: { exhausted: false, resets_at: "2026-09-29T09:00:00Z" },
   hands: { connected: true, down_for_s: null },
 });
 
@@ -63,9 +63,15 @@ describe("presenceSignals", () => {
   it("a live chat turn is his phase and running tools", () => {
     const turn = turnWith([{ type: "tool_start", tool_name: "web_search" }]);
     const s = presenceSignals({ ...base, chat: { turn, isVoiceMode: false, voicePhase: null } });
-    assert.deepEqual(s.turn, { phase: "working", runningTools: 1, toolsUsed: 1 });
+    assert.deepEqual(s.turn, { phase: "working", runningTools: 1, toolsUsed: 1, runningTool: "web_search" });
     assert.equal(deriveMood(s), "work");
     assert.equal(statusLine(s), "Working · 1 tool");
+  });
+
+  it("names the running tool only while it runs (his prop is never stale)", () => {
+    const done = turnWith([{ type: "tool_start", tool_name: "web_search" }, { type: "tool_end", tool_name: "web_search", result: "ok" }]);
+    const s = presenceSignals({ ...base, chat: { turn: done, isVoiceMode: false, voicePhase: null } });
+    assert.equal(s.turn?.runningTool ?? null, null);
   });
 
   it("'Working · N tools' counts the tools used this turn, not only the one running (review: it always read 1)", () => {
@@ -117,12 +123,14 @@ describe("presenceSignals", () => {
     const mindNow = normalizeMindNow({
       ...MIND,
       approvals_waiting: 2,
+      needs_waiting: 5,
       unread_thoughts: 1,
-      quota: { used_percent: 100, exhausted: true, resets_at: "2026-09-29T09:00:00Z" },
+      quota: { exhausted: true, resets_at: "2026-09-29T09:00:00Z" },
       hands: { connected: false, down_for_s: 300 },
     });
     const s = presenceSignals({ ...base, mindNow });
     assert.equal(s.approvalsWaiting, 2);
+    assert.equal(s.needsWaiting, 5);
     assert.equal(s.unreadThoughts, 1);
     assert.equal(s.quotaExhausted, true);
     assert.equal(s.quotaResetsAt, "2026-09-29T09:00:00Z");
@@ -301,12 +309,12 @@ describe("mindBeat", () => {
 });
 
 describe("beat gate", () => {
-  it("plays a beat at once, then holds the next one inside 1.2 s", () => {
+  it("plays a beat at once, then holds the next one inside the 2 s gap", () => {
     const a = admitBeat(NEW_GATE, "nod", 10_000);
     assert.equal(a.play, "nod");
     const b = admitBeat(a.gate, "nod", 10_300);
     assert.equal(b.play, null);
-    assert.equal(b.waitMs, 900);
+    assert.equal(b.waitMs, 1_700);
     assert.equal(b.gate.held, "nod");
   });
 
@@ -315,10 +323,10 @@ describe("beat gate", () => {
     const b = admitBeat(a.gate, "acted", 100);
     const c = admitBeat(b.gate, "nod", 200);
     assert.equal(c.gate.held, "acted");
-    const r = releaseHeld(c.gate, 1_300);
+    const r = releaseHeld(c.gate, 2_100);
     assert.equal(r.play, "acted");
     assert.equal(r.gate.held, null);
-    assert.equal(r.gate.lastAt, 1_300);
+    assert.equal(r.gate.lastAt, 2_100);
   });
 
   it("releasing too early waits again; releasing nothing plays nothing", () => {
@@ -326,7 +334,7 @@ describe("beat gate", () => {
     const b = admitBeat(a.gate, "nod", 100);
     const early = releaseHeld(b.gate, 500);
     assert.equal(early.play, null);
-    assert.equal(early.waitMs, 700);
+    assert.equal(early.waitMs, 1_500);
     assert.equal(releaseHeld(NEW_GATE, 5).play, null);
   });
 });

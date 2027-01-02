@@ -1,6 +1,6 @@
 """services/media/present.py — the ping trigger's media: at most 6 images and
 one PDF of at most 8 MB inline, each labelled with its ``attachment:<rowid>``
-ref (pings-media-spec §3.3), and everything else as a short text note."""
+ref, and everything else as a short text note."""
 
 import base64
 
@@ -49,8 +49,8 @@ class TestImages:
     async def test_labels_carry_the_ref(self, views):
         table, _ = views
         table["attachment:449321"] = MediaView(kind="image", images=[JPEG], text="")
-        out = await present.turn_attachments([_att(449321, label="attachment:449321 · IMG_3533.heic · from Parker 7:20 pm")])
-        assert out == [{"filename": "attachment:449321 · IMG_3533.heic · from Parker 7:20 pm", "mime_type": "image/jpeg",
+        out = await present.turn_attachments([_att(449321, label="attachment:449321 · IMG_1.heic · from Parker 7:20 pm")])
+        assert out == [{"filename": "attachment:449321 · IMG_1.heic · from Parker 7:20 pm", "mime_type": "image/jpeg",
                         "data": base64.b64encode(JPEG).decode("ascii")}]
 
     async def test_a_default_label(self, views):

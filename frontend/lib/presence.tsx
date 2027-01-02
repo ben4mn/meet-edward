@@ -22,19 +22,19 @@
 // comes back, never while hidden; a failed poll is retried after 5 s and
 // then with exponential backoff (≤ 5 min).
 //
-// The first paint (2026-09-26): every answer is kept in localStorage
-// (MIND_NOW_CACHE_KEY) and a cold open paints one under ten minutes old at
-// once. With none, he makes no claim until the first answer (`known:
-// false`: an empty line, "Edward" for the label, plain idle) — never a
-// "Resting" guess while an approval may be waiting.
+// The first paint: every answer is kept in localStorage (MIND_NOW_CACHE_KEY) and
+// a cold open paints one under ten minutes old at once. With none, he makes no
+// claim until the first answer (`known: false`: an empty line, "Edward" for the
+// label, plain idle) — never a "Resting" guess while an approval may be waiting.
 //
 // Beats (`beat` = the last one, with a rising `key` to watch): nod — a tool
-// in the chat turn went well, or the turn finished; wince — a tool or the
-// turn failed; acted — a send/push/note went out in the turn, or mind/now's
-// last wake changed to one that acted; perk — back in the foreground after
-// ≥ 15 s away; wave — the first open of the local day (localStorage
-// LAST_WAVE_KEY). Beats are ≥ 1.2 s apart; of two held the one that matters
-// more plays. The avatar plays `beat.beat` whenever `beat.key` changes.
+// in the chat turn went well, the turn finished, or the owner answered a question
+// (shimmy — he took the choice Edward would have); wince — a tool or the turn
+// failed; acted — a send/push/note went out in the turn, or mind/now's last
+// wake changed to one that acted; perk — back in the foreground after ≥ 15 s
+// away; wave — the first open of the local day (localStorage LAST_WAVE_KEY).
+// Beats are ≥ 2 s apart; of two held the one that matters more plays. The
+// avatar plays `beat.beat` whenever `beat.key` changes.
 
 import React, {
   useCallback,
@@ -66,6 +66,7 @@ import {
   type PollTiming,
 } from "./presenceModel";
 import type { Turn } from "./turnModel";
+import { ANSWERED_EVENT, type AnsweredDetail } from "./questions";
 
 /** localStorage: when Edward last waved (ISO); one wave per local day. */
 export const LAST_WAVE_KEY = "edward:lastWaveAt";
@@ -84,7 +85,7 @@ export interface EdwardPresence {
   mood: Mood;
   /** The one honest line under his name ("Working · 2 tools", "Thinking · morning wake"). */
   status: string;
-  /** The longer aria-label / title form ("Edward · Resting until Tue 3pm (week's quota spent)"). */
+  /** The longer aria-label / title form ("Edward · Resting until Tue 3pm (Claude credit out)"). */
   label: string;
   /** The last one-shot beat, or null before the first. */
   beat: PresenceBeat | null;
@@ -153,7 +154,7 @@ export function EdwardPresenceProvider({ children, enabled = true, timing, clock
   const timingRef = useRef(timing);
   timingRef.current = timing;
 
-  // ---- beats: one at a time, ≥ 1.2 s apart --------------------------------
+  // ---- beats: one at a time, ≥ 2 s apart --------------------------------
   const gateRef = useRef<BeatGate>(NEW_GATE);
   const beatKeyRef = useRef(0);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -206,6 +207,17 @@ export function EdwardPresenceProvider({ children, enabled = true, timing, clock
     const b = turnBeat(prev, turn);
     if (b) emit(b);
   }, [turn, emit]);
+
+  // The owner answered a question of his --------------------------
+  useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    const onAnswered = (e: Event) => {
+      const beat = (e as CustomEvent<AnsweredDetail>).detail?.beat;
+      if (beat) emit(beat);
+    };
+    window.addEventListener(ANSWERED_EVENT, onAnswered);
+    return () => window.removeEventListener(ANSWERED_EVENT, onAnswered);
+  }, [enabled, emit]);
 
   // ---- the day's first open ---------------------------------------------------
   useEffect(() => {
@@ -326,6 +338,15 @@ export function EdwardPresenceProvider({ children, enabled = true, timing, clock
   const online = isOnline(navOnline, failures);
   const known = !enabled || answered || mindNow !== null;
   const signals = presenceSignals({ chat, online, known, mindNow, hour });
+
+  // `screen` is where he changes his looks: what he has on is asked for as it ends, not at the next poll.
+  const tool = signals.turn?.runningTool ?? null;
+  const lastTool = useRef(tool);
+  useEffect(() => {
+    if (lastTool.current === "screen" && tool !== "screen") pollRef.current();
+    lastTool.current = tool;
+  }, [tool]);
+
   const signalsKey = JSON.stringify(signals);
 
   const value = useMemo<EdwardPresence>(

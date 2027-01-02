@@ -1,4 +1,4 @@
-// R/G TDD red for Bucket A (frontend half).
+// Times: parsing and words.
 //
 // The backend now emits UTC ISO strings ending in "Z". The frontend must be
 // the single place that localises. `lib/time.ts` provides helpers that:
@@ -73,10 +73,10 @@ describe("formatClock", () => {
   });
 });
 
-// L1 (2026-09-27 follow-ups): the app had two clock formats — lib/time.ts
-// said Intl's "9:00 AM" (the sidebar, the Listening log, Skills, Usage,
-// Memories, Files) while Today, presence and the backend say "7:34 pm"
-// (lib/edwardMood.formatClock, today_service._clock). One format now.
+// The app had two clock formats — lib/time.ts said Intl's "9:00 AM" (the
+// sidebar, the Listening log, Skills, Usage, Memories, Files) while Today,
+// presence and the backend say "7:34 pm" (lib/edwardMood.formatClock,
+// today_service._clock). One format now.
 import { formatClock as moodClock } from "../lib/edwardMood.ts";
 import { joinClockParts } from "../lib/time.ts";
 
@@ -98,7 +98,7 @@ describe("one clock format: \"7:34 pm\"", () => {
   });
 
   // The hub's clocks and the calendar's times hold a Date (a naive calendar
-  // time is the mini's local time, so it must not be re-read as UTC).
+  // time is the Mac's local time, so it must not be re-read as UTC).
   it("formatClock takes a Date as well as an ISO string", () => {
     assert.equal(formatClock(new Date("2026-04-22T00:34:00Z"), { tz: "America/Chicago" }), "7:34 pm");
     assert.equal(formatClock(new Date(NaN), { tz: "America/Chicago" }), "");

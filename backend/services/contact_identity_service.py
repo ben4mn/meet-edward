@@ -11,7 +11,7 @@ from email.utils import parseaddr
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import desc, or_, select
 
 from services.database import (
     ContactIdentityAliasModel,
@@ -19,12 +19,15 @@ from services.database import (
     HeartbeatEventModel,
     async_session,
 )
+from services.owner import owner_name
 
 logger = logging.getLogger(__name__)
 
 RAW_FALLBACK = "raw_fallback"
 ADDRESS_BOOK_MATCH = "address_book_match"
 THREAD_NAME_MATCH = "thread_name_match"
+OWNER = "owner"
+OWNER_LABEL = f"{owner_name()}"
 
 
 @dataclass(frozen=True)
@@ -98,7 +101,13 @@ def _looks_like_raw_identifier(value: str | None) -> bool:
     digits = _digits(text)
     if len(digits) >= 7 and len(digits) >= len(re.sub(r"\s+", "", text)) - 4:
         return True
-    return bool(re.fullmatch(r"@?[a-z0-9_.-]{3,}", text.casefold()))
+    # A handle has an @, a digit, an underscore or a dot. A single word of
+    # letters ("Theo", "Matt", "Parker") is a name: treating it as
+    # a handle would throw away every one-word contact name.
+    folded = text.casefold()
+    if re.fullmatch(r"[a-z][a-z'\-]*", folded):
+        return False
+    return bool(re.fullmatch(r"@?[a-z0-9_.-]{3,}", folded))
 
 
 def _looks_like_fallback_label(value: str | None) -> bool:
@@ -109,10 +118,12 @@ def _is_true_name(candidate: str | None, raw_identifier: str | None) -> bool:
     text = _compact_text(candidate)
     if not text:
         return False
-    alias_key, _alias_type, normalized = alias_key_for(raw_identifier)
+    alias_key, alias_type, normalized = alias_key_for(raw_identifier)
     if normalized and text.casefold() == normalized.casefold():
         return False
     if alias_key and text.casefold() == alias_key.casefold():
+        return False
+    if alias_type == "email" and normalized and text.casefold() == normalized.partition("@")[0]:
         return False
     return not _looks_like_raw_identifier(text) and not _looks_like_fallback_label(text)
 
@@ -136,7 +147,7 @@ def _redact_identifier(raw_identifier: str | None) -> str:
 
 
 def _log_alias(alias_key: str | None) -> str:
-    """An alias for the log (2026-10-11): ``phone:•••1234``,
+    """An alias for the log: ``phone:•••1234``,
     ``email:j•••@example.com``, ``handle:•••`` — never the whole number,
     address or handle."""
     alias_type, _, value = (alias_key or "").partition(":")
@@ -187,7 +198,7 @@ def _raw_mapping(raw_data: str | dict | None) -> dict[str, Any]:
 
 async def _lookup_address_book_name(raw_identifier: str | None) -> str | None:
     """The owner's address book name for a phone or an email (an Apple ID sender
-    has an email handle, 2026-10-11), else None."""
+    has an email handle), else None."""
     alias_key, alias_type, normalized = alias_key_for(raw_identifier)
     if not alias_key or alias_type not in ("phone", "email"):
         return None
@@ -227,31 +238,35 @@ async def _lookup_thread_name(
     chat_identifier: str | None,
     chat_name: str | None,
 ) -> str | None:
-    clauses = []
-    if raw_identifier:
-        clauses.append(HeartbeatEventModel.sender == raw_identifier)
-    alias_key, _alias_type, normalized = alias_key_for(raw_identifier)
-    if normalized and normalized != raw_identifier:
-        clauses.append(HeartbeatEventModel.sender == normalized)
-    if chat_identifier:
-        clauses.append(HeartbeatEventModel.chat_identifier == chat_identifier)
-    if not clauses:
+    """The name this same handle was stored under before. Only the sender's
+    own rows count, never another participant of a shared chat, and
+    each row's own ``contact_name`` comes before its ``display_label`` (a
+    label can be a past wrong guess; the contact name is the address book's
+    word for that handle)."""
+    senders = {s for s in (raw_identifier,) if s}
+    _alias_key, _alias_type, normalized = alias_key_for(raw_identifier)
+    if normalized:
+        senders.add(normalized)
+    if not senders:
         return None
 
     async with async_session() as session:
         rows = list((await session.execute(
             select(
-                HeartbeatEventModel.display_label,
                 HeartbeatEventModel.contact_name,
-                HeartbeatEventModel.sender,
+                HeartbeatEventModel.display_label,
             )
-            .where(or_(*clauses))
+            .where(
+                HeartbeatEventModel.sender.in_(sorted(senders)),
+                HeartbeatEventModel.is_from_user.isnot(True),
+            )
             .order_by(desc(HeartbeatEventModel.created_at))
             .limit(50)
         )).all())
 
-    for display_label, contact_name, sender in rows:
-        for candidate in (display_label, contact_name, sender):
+    for column in (0, 1):
+        for row in rows:
+            candidate = row[column]
             if _is_true_name(candidate, raw_identifier):
                 return _compact_text(candidate)
     return None
@@ -284,8 +299,24 @@ async def resolve_contact_identity(
     chat_name: str | None = None,
     source: str | None = None,
     raw_data: str | dict | None = None,
+    from_me: bool = False,
 ) -> ContactIdentity:
-    """Resolve inbound metadata into a stable person key and display label."""
+    """Resolve inbound metadata into a stable person key and display label.
+
+    ``from_me``: the owner's own line, whose sender is the chat partner's handle
+    and whose ``contact_name`` is "the owner" — never that handle's name."""
+    if from_me:
+        if not _compact_text(sender):
+            # The owner's own line in a group: no handle to name, and no alias to
+            # read (``handle:owner`` once held whichever name came last).
+            return ContactIdentity(
+                person_key=_person_key_from_name(OWNER_LABEL),
+                display_label=OWNER_LABEL,
+                provenance=OWNER,
+                alias_key=None,
+                raw_identifier=None,
+            )
+        contact_name = None
     raw = _compact_text(sender) or _compact_text(contact_name) or _compact_text(chat_identifier)
     alias_key, alias_type, normalized = alias_key_for(raw)
     if not alias_key:
@@ -411,21 +442,18 @@ def append_identity_raw_data(raw_data: str | None, identity: ContactIdentity) ->
     return json.dumps(payload)
 
 
-# Moved from the notification dispatcher when it was retired (mind rebuild
-# Phase 5): how a heartbeat event is labelled and grouped by who sent it.
+# How a heartbeat event is labelled and grouped by who sent it.
 
-def event_group_label(event) -> str:
+def sender_label(event) -> str:
+    """Who sent this row, by the sender's own name: the row's
+    ``contact_name`` (the address book's word for that handle) before its
+    ``display_label`` (the identity step's guess, which can be wrong), then the raw sender. Empty when none."""
+    sender = getattr(event, "sender", None)
+    contact = getattr(event, "contact_name", None)
+    if _is_true_name(contact, sender):
+        return _compact_text(contact) or ""
     return (
         (getattr(event, "display_label", None) or "").strip()
-        or (getattr(event, "contact_name", None) or "").strip()
-        or (getattr(event, "sender", None) or "").strip()
-        or (getattr(event, "chat_identifier", None) or "").strip()
-        or "Unknown"
+        or (contact or "").strip()
+        or (sender or "").strip()
     )
-
-
-def group_events_by_sender(events) -> dict:
-    groups: dict = {}
-    for evt in events:
-        groups.setdefault(event_group_label(evt), []).append(evt)
-    return groups

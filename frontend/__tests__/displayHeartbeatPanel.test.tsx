@@ -1,6 +1,6 @@
-// /screen's heartbeat tile, empty (2026-09-26): one live Edward per screen.
-// The "All quiet." Edward is a still illustration, not a second Edward
-// blinking and glancing beside the real one.
+// /screen's heartbeat tile, empty: one live Edward per screen. The "All quiet."
+// Edward is a still illustration, not a second Edward blinking and glancing
+// beside the real one.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

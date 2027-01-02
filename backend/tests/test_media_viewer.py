@@ -1,5 +1,5 @@
-"""services/media/viewer.py — ``media.view(ref)``, what AREA 2's ``look`` and
-the ping turn see (pings-media-spec §3.2). Refs: ``attachment:<rowid>``,
+"""services/media/viewer.py — ``media.view(ref)``, what the ``look`` and
+the ping turn see. Refs: ``attachment:<rowid>``,
 ``file:<id>`` and local paths; anything else is ``unsupported:`` so ``look``
 uses its own path. Paths are resolved, opened without following a link,
 and must hold the media their bytes say they hold."""

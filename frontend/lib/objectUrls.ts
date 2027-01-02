@@ -1,8 +1,7 @@
-// Attachment previews: one object URL per file, made once, revoked when
-// the file leaves the composer (2026-09-26). Pure — the create/revoke
-// functions are passed in — so the rule is pinned without a DOM. Keyed by
-// the File object itself: two photos both called IMG_0001.jpg are two
-// previews.
+// Attachment previews: one object URL per file, made once, revoked when the file
+// leaves the composer. Pure — the create/revoke functions are passed in — so the
+// rule is pinned without a DOM. Keyed by the File object itself: two photos both
+// called IMG_0001.jpg are two previews.
 
 export function syncObjectUrls<F extends object>(
   prev: ReadonlyMap<F, string>,

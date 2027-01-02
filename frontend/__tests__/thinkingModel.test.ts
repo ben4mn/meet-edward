@@ -1,8 +1,8 @@
-// His thinking on /screen (2026-09-28): GET /api/screen/live, folded for the
-// thought lane. Only while a mind or surfaces turn really runs; lines fade
-// with age; receipts are tool names in his words; a finished turn folds into
-// one "Earlier · 2:10 pm — …" line for ten minutes (round 2: after that his
-// mind drifts through his recent thoughts, each labelled with its own time).
+// His thinking on /screen: GET /api/screen/live, folded for the thought lane.
+// Only while a mind or surfaces turn really runs; lines fade with age; receipts
+// are tool names in his words; a finished turn folds into one "Earlier · 2:10 pm
+// — …" line for ten minutes (after that his mind drifts through his recent
+// thoughts, each labelled with its own time).
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -19,6 +19,10 @@ import {
   mindPool,
   nextMindDelayMs,
   pickMindThought,
+  MAX_STEPS,
+  OLDEST_OPACITY,
+  SETTLED_MS,
+  SETTLED_SURFACES_MS,
   thoughtView as view,
   type RecentThought,
   type ScreenLive,
@@ -60,14 +64,16 @@ describe("thoughtView", () => {
     assert.equal(v.since, "5:30 pm");
   });
 
-  it("older lines fade: the oldest ~0.35, the newest fully there", () => {
+  it("older lines step back but stay readable, the newest fully there", () => {
     const v = thoughtView(live(), NOW, { tz });
     assert.deepEqual(v.lines.map((l) => l.text), [
       "Parker asked about Saturday.", "Ellis said last week he's free after two.", "I shouldn't answer for him.",
     ]);
-    assert.equal(v.lines[0].opacity, 0.35);
-    assert.equal(v.lines[2].opacity, 1);
-    assert.ok(v.lines[1].opacity > 0.35 && v.lines[1].opacity < 1);
+    assert.deepEqual(v.lines.map((l) => l.opacity), [0.76, 0.84, 1]);
+    const l = live();
+    l.thinking!.lines = Array.from({ length: 12 }, (_, i) => ({ text: `line ${i}`, at: ago(50 - i) }));
+    assert.equal(Math.min(...thoughtView(l, NOW, { tz }).lines.map((x) => x.opacity)), OLDEST_OPACITY);
+    assert.ok(OLDEST_OPACITY >= 0.6);
     assert.equal(v.lines[2].newest, true);
   });
 
@@ -88,21 +94,55 @@ describe("thoughtView", () => {
     assert.match(v.receipts[2].label, /…$/, "a running tool reads as in progress");
   });
 
-  it("the stream interleaves lines and receipts in the order they happened", () => {
+  it("the stream: thoughts with the finished steps between them; the running one is on its own line", () => {
     const v = thoughtView(live(), NOW, { tz });
-    assert.deepEqual(v.stream.map((x) => x.type), ["line", "receipt", "line", "receipt", "line", "receipt"]);
-    const chips = v.stream.filter((x) => x.type === "receipt");
-    assert.ok(chips.every((c) => c.opacity > 0 && c.opacity <= 1));
-    assert.equal(v.stream[v.stream.length - 1].opacity, 1, "the newest thing is fully there");
+    assert.deepEqual(v.stream.map((x) => x.type), ["line", "steps", "line", "steps", "line"]);
+    assert.match(v.now?.label ?? "", /…$/);
+    assert.equal(v.now?.elapsed, null, "two seconds is not worth saying");
+    assert.equal(v.stream[v.stream.length - 1].opacity, 1, "the newest thought is fully there");
   });
 
-  it("only the last few moments stay in the stream", () => {
+  it("a long step says how long, so a wait is never blank", () => {
     const l = live();
-    l.thinking!.lines = Array.from({ length: 8 }, (_, i) => ({ text: `line ${i}`, at: ago(50 - i) }));
-    l.thinking!.receipts = Array.from({ length: 12 }, (_, i) => ({ tool: "web_search", state: "ok" as const, at: ago(100 - i) }));
+    const at = (s: number) => {
+      l.thinking!.receipts = [{ tool: "web_search", state: "running", at: ago(s) }];
+      return thoughtView(l, NOW, { tz }).now?.elapsed;
+    };
+    assert.deepEqual([9, 14, 47, 60, 185].map(at), [null, "10 s", "40 s", "1 min", "3 min"]);
+  });
+
+  it("a run of steps never pushes his thoughts off: one row, twins counted, the last few named", () => {
+    const l = live();
+    l.thinking!.lines = [{ text: "Let me look.", at: ago(200) }];
+    l.thinking!.receipts = Array.from({ length: 12 }, (_, i) => ({
+      tool: i < 6 ? ["web_search", "leave_note"][i % 2] : "read_imessage_thread", state: "ok" as const, at: ago(100 - i),
+    }));
     const v = thoughtView(l, NOW, { tz });
-    assert.ok(v.stream.length <= 9, String(v.stream.length));
-    assert.equal(v.stream[v.stream.length - 1].type, "line", "the newest thing is kept");
+    assert.deepEqual(v.stream.map((x) => x.type), ["line", "steps"]);
+    const row = v.stream[1];
+    assert.ok(row.type === "steps");
+    assert.equal(row.steps.length, MAX_STEPS);
+    assert.equal(row.steps[MAX_STEPS - 1].count, 6);
+    assert.equal(row.more, 4);
+  });
+
+  it("before his first thought it says what he is starting on", () => {
+    const l = live();
+    l.thinking!.lines = [];
+    l.thinking!.receipts = [];
+    assert.equal(thoughtView(l, NOW, { tz }).opening, "Reading your messages…");
+    l.thinking!.about = "some_internal_reason";
+    assert.equal(thoughtView(l, NOW, { tz }).opening, "Gathering my thoughts…");
+    assert.equal(thoughtView(live(), NOW, { tz }).opening, null);
+  });
+
+  it("lines not come to yet hold back, and the steps after them; the running step is always true", () => {
+    const l = live();
+    const keys = thoughtView(l, NOW, { tz }).lines.map((x) => x.key);
+    const v = thoughtView(l, NOW, { tz, waiting: new Set(keys.slice(1)) });
+    assert.deepEqual(v.stream.map((x) => x.type), ["line", "steps"]);
+    assert.equal(v.lines[0].newest, true);
+    assert.ok(v.now);
   });
 
   it("before the labels load, a receipt is still a readable name, never snake_case", () => {
@@ -138,6 +178,31 @@ describe("thoughtView", () => {
     assert.equal(v.fold?.line, "Earlier · 5:22 pm — I went over the lunch messages. Nothing needed you.");
   });
 
+  it("a finished turn stays up with its thoughts and what he concluded", () => {
+    const fold = (ago_: number, over: object = {}) => ({
+      text: "He's free after two.", about: "messages", at: ago(ago_), tools: 2, turn: "t1",
+      lines: [{ text: "Parker asked about Saturday.", at: ago(ago_ + 30) }, { text: "He's free after two.", at: ago(ago_ + 5) }], ...over,
+    });
+    const note = { text: "Parker's plan waits for Ellis; I left a note.", at: ago(39), about: "messages", kind: "mind" };
+    const old = { text: "An older wake.", at: ago(3000), about: "messages", kind: "mind" };
+    const before = thoughtView(live({ thinking: null, folded: [fold(40)], recent: [old] }), NOW, { tz });
+    assert.equal(before.active, false, "not thinking any more");
+    assert.equal(before.settled, true);
+    assert.deepEqual(before.lines.map((x) => x.text), ["Parker asked about Saturday.", "He's free after two."]);
+    const v = thoughtView(live({ thinking: null, folded: [fold(40)], recent: [old, note] }), NOW, { tz });
+    assert.equal(v.lines[2].text, note.text, "his closing note once it is written");
+    assert.equal(v.lines[2].newest, true);
+    assert.equal(v.fold?.text, note.text);
+    assert.deepEqual(v.lines.slice(0, 2).map((x) => x.key), before.lines.map((x) => x.key), "nothing re-enters");
+    assert.equal(thoughtView(live({ thinking: null, folded: [fold(SETTLED_MS / 1000 + 5)] }), NOW, { tz }).settled, false);
+    assert.equal(thoughtView(live({ thinking: null, folded: [fold(SETTLED_SURFACES_MS / 1000 + 5, { about: "surfaces" })] }), NOW, { tz }).settled, false);
+    const cut = thoughtView(live({ thinking: null, folded: [fold(40, { text: "I didn't get to finish that." })], recent: [note] }), NOW, { tz });
+    assert.equal(cut.lines[cut.lines.length - 1].text, "I didn't get to finish that.", "a cut-off turn never reads as concluded");
+    const priv = thoughtView(live({ thinking: null, folded: [fold(40, { about: "speak" })] }), NOW, { tz });
+    assert.deepEqual(priv.lines.map((x) => x.text), ["Something came up — I looked into it"]);
+    assert.equal(thoughtView(live({ thinking: null, folded: [fold(40, { turn: undefined, lines: undefined })] }), NOW, { tz }).settled, false, "an older backend");
+  });
+
   it("a fold over ten minutes old is gone (his mind drifts on instead)", () => {
     assert.equal(FOLD_WITHIN_MS, 10 * 60_000);
     const v = thoughtView(live({ thinking: null, folded: [{ text: "Old.", about: null, at: ago(11 * 60), tools: 0 }] }), NOW, { tz });
@@ -164,7 +229,7 @@ describe("thoughtView", () => {
 });
 
 describe("stream keys survive the backend's rolling window", () => {
-  // screen_thoughts keeps the last 8 lines and 12 receipts; once full, each
+  // screen_thoughts keeps the last 24 lines and 12 receipts; once full, each
   // new one drops the oldest. A key built from the position would change for
   // every survivor and replay every fade.
   const rolled = (from: number, to: number, receipts = false) => {
@@ -185,21 +250,12 @@ describe("stream keys survive the backend's rolling window", () => {
     for (const x of b.lines) if (la.has(x.text)) assert.equal(x.key, la.get(x.text), x.text);
   });
 
-  it("receipts: every receipt still there keeps its key when the thirteenth arrives", () => {
+  it("receipts: every receipt still there keeps its key, and their row its own, when the thirteenth arrives", () => {
     const a = rolled(0, 12, true);
     const b = rolled(1, 13, true);
-    const aKeys = new Set(a.stream.map((x) => x.key));
-    const kept = b.stream.slice(0, -1).filter((x) => aKeys.has(x.key)).length;
-    assert.equal(kept, b.stream.length - 1, "all but the new receipt keep their keys");
+    assert.deepEqual(a.stream.map((x) => x.key), b.stream.map((x) => x.key));
     const ra = new Set(a.receipts.map((x) => x.key));
     assert.equal(b.receipts.filter((x) => ra.has(x.key)).length, 11);
-  });
-
-  it("a receipt keeps its key when it finishes (running → ok)", () => {
-    const a = live();
-    const b = live();
-    b.thinking!.receipts = b.thinking!.receipts.map((r) => (r.state === "running" ? { ...r, state: "ok" as const } : r));
-    assert.deepEqual(thoughtView(a, NOW, { tz }).stream.map((x) => x.key), thoughtView(b, NOW, { tz }).stream.map((x) => x.key));
   });
 
   it("keys stay unique when two items match", () => {
@@ -228,10 +284,9 @@ describe("liveOnStage", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// On his mind (round 2): when no turn runs and nothing just folded, the lane
-// drifts through his own recent thoughts — one at a time, at random, each
-// labelled with its own time, so a past thought never reads as live.
+// On his mind: when no turn runs and nothing just folded, the lane drifts
+// through his own recent thoughts — one at a time, at random, each labelled with
+// its own time, so a past thought never reads as live.
 // ---------------------------------------------------------------------------
 
 /** A rand that returns the given values in turn, then repeats the last. */

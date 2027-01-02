@@ -1,5 +1,5 @@
 """services/media/present.event_text — a heartbeat event's text with what its
-photos show (review 2026-10-11, minor, verified).
+photos show.
 
 Both ``mind_service.event_text`` (the mind pack's "Waiting on you") and
 ``noticing_service.event_text`` (the noticer's batch) first ask
@@ -59,9 +59,9 @@ def test_the_caption_is_kept_around_the_filled_placeholder():
 
 
 def test_the_hooks_cache_answers_before_the_event_is_rewritten():
-    hooks.note_description("attachment:7001", "a boarding pass, UA958, gate closes 21:40")
+    hooks.note_description("attachment:7001", "a boarding pass, XY123, gate closes 21:40")
     row = _row({"full_text": "[image: IMG_7001.heic attachment:7001]"})
-    assert "boarding pass, UA958" in present.event_text(row)
+    assert "boarding pass, XY123" in present.event_text(row)
 
 
 def test_a_placeholder_already_described_is_left_alone():

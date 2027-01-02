@@ -43,7 +43,7 @@ full_page_writes = off
 max_connections = 300
 shared_buffers = 128MB
 max_wal_size = 2GB
-checkpoint_timeout = 30min
+checkpoint_timeout = 2min
 autovacuum = on
 log_min_duration_statement = -1
 CONF
@@ -116,7 +116,21 @@ test_pg_createdb() {
   _superuser_psql -c "create database $db owner edward template template1" >/dev/null
 }
 
+# Checkpoints every 2 min, also on a cluster initialised before (2026-12-21):
+# each clean_db TRUNCATE leaves ~140 zero-length relation files that only the
+# next checkpoint unlinks. At 30 min a suite's database held 380K of them, and
+# pg_database_size (which stats every file; the health report's) took 19 s
+# idle and past the 120 s test timeout under load. fsync is off, so a
+# checkpoint here costs only the unlinks.
+test_pg_tune_sql() {
+  cat <<'SQL'
+alter system set checkpoint_timeout = '2min';
+select pg_reload_conf();
+SQL
+}
+
 test_pg_bootstrap() {
+  test_pg_tune_sql | _superuser_psql >/dev/null || return 1
   # The app's role, and pgvector in template1 so every new *_test database
   # has it without a superuser (init_db's CREATE EXTENSION IF NOT EXISTS is
   # then a no-op for the unprivileged `edward` role).

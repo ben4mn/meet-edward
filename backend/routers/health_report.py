@@ -1,4 +1,7 @@
-"""``GET /api/health/report?days=7`` — the ledgers summarized for a health check."""
+"""``GET /api/health/report?days=7`` — the ledgers summarized for a health check.
+
+The owner's cookie, or the audit token straight from this Mac
+(``services/audit_token.py``, checked in ``middleware/auth.py``)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-// Per-conversation composer attachments (L2, 2026-09-27 follow-ups).
+// Per-conversation composer attachments.
 //
 // Typed drafts stay with their thread (lib/drafts.ts, sessionStorage), but
 // the composer used to drop its attachments whenever the thread changed —
@@ -151,9 +151,9 @@ if (typeof window !== "undefined") {
   // This load's restore: what the page held before it loaded.
   void restoreDraftFiles();
   // Sign-out clears what the tab holds of the owner's (lib/authSession.ts
-  // clearSessionContent: the typed drafts). Signing out is a client
-  // navigation, so this map outlived it and the next sign-in put the files
-  // back in the composer (2026-09-27 review). AuthContext.logout dispatches
-  // the event synchronously, before the page leaves.
+  // clearSessionContent: the typed drafts). Signing out is a client navigation,
+  // so this map outlived it and the next sign-in put the files back in the
+  // composer. AuthContext.logout dispatches the event synchronously, before the
+  // page leaves.
   window.addEventListener(SIGNED_OUT_EVENT, resetDraftFiles);
 }

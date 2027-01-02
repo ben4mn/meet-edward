@@ -1,23 +1,5 @@
-"""ChatClaude pays per token: every request it sends is checked against the
-daily spend cap first and priced into ``llm_calls`` after (review
-2026-10-11).
-
-The spend branch built the cap (``llm_spend.check_spend`` behind
-``LLMRateGate``) and the ledger (``llm_spend.record_claude_call``), and the
-provider branch built ``ChatClaude`` — but nothing joined them: every Opus
-and Haiku call went out ungated and was written to ``codex_calls`` instead,
-so ``llm_calls`` stayed empty, the cap read $0.00 all day and the credits
-never fell while the real balance drained. These tests drive ``ChatClaude``
-over a fake ``AsyncAnthropic`` and pin the join:
-
-* the cap is checked before **every** HTTP request — the first, each
-  ``pause_turn`` continuation and the one retry — outside the code that
-  records the request, so a refused call sends nothing and records nothing;
-* each request is priced on its own usage (never ``_sum_usage``'s total,
-  which kept only the first segment's ``iterations`` and added prompts
-  together, pricing two 60K Haiku requests at the >100K card);
-* failures are recorded too (``ok=False``); nothing goes to ``codex_calls``.
-"""
+"""ChatClaude pays per token: every request it sends is checked against the daily spend cap first and priced
+into ``llm_calls`` after."""
 
 from __future__ import annotations
 
@@ -27,7 +9,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from services import llm_spend as ls
-from services.llm_rate_gate import LLMRateGate, LLMRateLimitDeferred
+from services.llm_rate_gate import LLMRateGate
 from tests.fixtures.fake_anthropic import FakeAnthropic, message, text, tool_use
 
 CHI = ZoneInfo("America/Chicago")
@@ -46,10 +28,6 @@ def gate(monkeypatch):
 
 @pytest.fixture
 def anthropic(monkeypatch):
-    monkeypatch.setenv("EDWARD_LLM_PROVIDER", "anthropic")
-    monkeypatch.setenv("EDWARD_DAILY_SPEND_CAP_USD", "10")
-    monkeypatch.setenv("EDWARD_BACKGROUND_SPEND_SHARE", "0.6")
-    monkeypatch.setenv("EDWARD_INTERACTIVE_RESERVE_USD", "3")
     from services import timezone_utils
 
     monkeypatch.setattr(timezone_utils, "get_user_tz", lambda: CHI)
@@ -75,15 +53,6 @@ def table(monkeypatch):
     monkeypatch.setattr(ls, "_insert", _insert)
     monkeypatch.setattr(ls, "WRITES_ENABLED", True)
     return T
-
-
-@pytest.fixture
-def no_codex_rows(monkeypatch):
-    from services import codex_call_ledger
-
-    seen = []
-    monkeypatch.setattr(codex_call_ledger, "schedule_call", lambda **row: seen.append(row))
-    return seen
 
 
 @pytest.fixture
@@ -117,9 +86,9 @@ OPUS_COST = 1000 * 4e-6 + 200 * 20e-6 + 5000 * 0.2e-6
 # --------------------------------------------------------- the ledger --
 
 @pytest.mark.unit
-async def test_a_claude_call_is_priced_into_llm_calls_and_never_into_codex_calls(
-        gate, anthropic, table, no_codex_rows):
+async def test_a_claude_call_is_priced_into_llm_calls(gate, anthropic, table):
     client = FakeAnthropic([message([text("Hello Ellis.")], usage=USAGE)])
+    assert await ls.spent_today() == 0.0          # The day is loaded, then bumped by the call
     msg = await _llm(client, purpose="tests.caller").ainvoke([HumanMessage(content="hi")])
     await ls.drain()
     assert msg.content == "Hello Ellis."
@@ -132,7 +101,6 @@ async def test_a_claude_call_is_priced_into_llm_calls_and_never_into_codex_calls
     assert row["latency_ms"] is not None and row["ttft_ms"] is not None
     assert await ls.spent_today() == pytest.approx(OPUS_COST)
     assert msg.response_metadata["estimated_cost_usd"] == pytest.approx(OPUS_COST)
-    assert no_codex_rows == []
 
 
 @pytest.mark.unit
@@ -169,55 +137,35 @@ async def test_a_failed_request_is_recorded_and_the_retry_is_checked_again(gate,
 # ------------------------------------------------------------ the cap --
 
 @pytest.mark.unit
-async def test_owners_turn_past_cap_and_reserve_sends_nothing_and_records_nothing(gate, anthropic, table):
-    table.spent = 13.0
-    client = FakeAnthropic([message([text("never")], usage=USAGE)])
-    with pytest.raises(ls.LLMSpendCapReached) as err:
-        await _llm(client).ainvoke([HumanMessage(content="hi")])
+async def test_without_a_cap_a_big_day_still_sends_and_records(gate, anthropic, table, monkeypatch):
+    monkeypatch.setenv("EDWARD_DAILY_SPEND_CAP_USD", "0")
+    table.spent = 500.0
+    client = FakeAnthropic([message([text("Hello Ellis.")], usage=USAGE)])
+    from services.call_purpose import purpose_scope
+
+    with purpose_scope("mind:free"):
+        msg = await _llm(client).ainvoke([HumanMessage(content="hi")])
     await ls.drain()
-    assert client.calls == []
-    assert table.rows == []
-    assert "midnight" in str(err.value)
+    assert msg.content == "Hello Ellis." and len(client.calls) == 1 and len(table.rows) == 1
 
 
 @pytest.mark.unit
-async def test_background_work_defers_at_the_share(gate, anthropic, table):
-    table.spent = 6.0
-    client = FakeAnthropic([message([text("never")], usage=USAGE)])
+async def test_background_work_past_its_share_reaches_no_model(gate, anthropic, table):
+    from services.llm_rate_gate import LLMRateLimitDeferred
+
+    table.spent = 500.0
+    client = FakeAnthropic([message([text("[]")], model="claude-haiku-5-5", usage=USAGE)])
     with pytest.raises(LLMRateLimitDeferred):
         await _llm(client, model="claude-haiku-5-5", priority="background",
                    purpose="memory_service.extract").ainvoke([HumanMessage(content="extract")])
     assert client.calls == []
-    assert table.rows == []
 
 
 @pytest.mark.unit
-async def test_remembering_what_owner_said_runs_past_the_background_line(gate, anthropic, table):
-    """The extraction of Ellis's own chat turn is background work done for
-    him: at $6.50 it still runs (review 2026-10-11); a wake's does not."""
-    from types import SimpleNamespace
-    from services import turn_ledger
-    from services.call_purpose import purpose_scope
-
-    table.spent = 6.5
-    client = FakeAnthropic([message([text("[]")], model="claude-haiku-5-5", usage=USAGE)])
-    token = turn_ledger._current.set(SimpleNamespace(source="chat", id="t1", conversation_id="c1"))
-    try:
-        await _llm(client, model="claude-haiku-5-5", priority="background",
-                   purpose="memory_service").ainvoke([HumanMessage(content="never text my mom after 9 pm")])
-        with purpose_scope("mind:evening"):
-            with pytest.raises(LLMRateLimitDeferred):
-                await _llm(client, model="claude-haiku-5-5", priority="background",
-                           purpose="memory_service").ainvoke([HumanMessage(content="extract")])
-    finally:
-        turn_ledger._current.reset(token)
-    assert len(client.calls) == 1
-
-
-@pytest.mark.unit
-async def test_a_continuation_that_would_pass_the_hard_stop_is_not_sent(gate, anthropic, table):
-    """The first request lands past the line; its ``pause_turn``
-    continuation is refused before it goes out."""
+async def test_a_continuation_that_would_pass_an_evals_stop_is_not_sent(gate, anthropic, table, monkeypatch):
+    """The first request lands past an eval's own stop (test tooling); its ``pause_turn`` continuation
+    is refused before it goes out."""
+    monkeypatch.setenv("EDWARD_EVAL_SPEND_STOP_USD", "13")
     table.spent = 12.99
     srv = tool_use("srvtoolu_1", "web_search", {"query": "x"}, server=True)
     first = message([srv], stop_reason="pause_turn", usage={"input_tokens": 10_000, "output_tokens": 100,
@@ -232,10 +180,10 @@ async def test_a_continuation_that_would_pass_the_hard_stop_is_not_sent(gate, an
 
 
 @pytest.mark.unit
-async def test_chatclaude_pays_per_token_whatever_the_switch_says(gate, table, monkeypatch):
-    """A ChatClaude built directly (the smoke script) is still Claude: the
-    cap and the ledger apply with the provider switch unset."""
-    monkeypatch.delenv("EDWARD_LLM_PROVIDER", raising=False)
+async def test_a_chatclaude_built_by_hand_pays_too(gate, table, monkeypatch):
+    """A ChatClaude built directly (the smoke script) meets the gate and the ledger as well (here, an
+    eval's own stop)."""
+    monkeypatch.setenv("EDWARD_EVAL_SPEND_STOP_USD", "10")
     table.spent = 20.0
     client = FakeAnthropic([message([text("never")], usage=USAGE)])
     with pytest.raises(ls.LLMSpendCapReached):
@@ -251,6 +199,7 @@ async def test_the_row_lands_in_the_table_and_the_next_call_sees_it(clean_db, ga
     from services.database import async_session, LLMCallModel
 
     monkeypatch.setattr(ls, "WRITES_ENABLED", True)
+    monkeypatch.setenv("EDWARD_EVAL_SPEND_STOP_USD", "13")      # An eval's own stop: what remains to refuse
     big = {"input_tokens": 3_250_000, "output_tokens": 0, "cache_read_input_tokens": 0,
            "cache_creation_input_tokens": 0}                  # $13.00 on Opus 5.5
     client = FakeAnthropic([message([text("one")], usage=big), message([text("two")], usage=USAGE)])

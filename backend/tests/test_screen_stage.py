@@ -1,12 +1,4 @@
-"""services/screen_service.py — the stage (2026-09-28).
-
-Why (Ellis approved the canvas "Edward's Screen"): /screen stops being a 6×4
-tile grid and becomes a stage Edward writes on — one scene of freely
-placed pieces, where he stands, the lines he says, and his live thinking.
-Placement is pure and deterministic so the page and the pulse agree on
-what is where; a scene with one typo still lands; Ellis's asks hold the
-screen against Edward's own changes until they lapse.
-"""
+"""services/screen_service.py — the stage."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -277,7 +269,7 @@ class TestPlacement:
         assert warnings == ["there was no room above 'top'; you sit in the corner"]
 
     def test_a_blocked_perch_never_puts_him_on_a_piece(self):
-        # Review 2026-09-28: the note sits at the top (no room above it), the
+        # The note sits at the top (no room above it), the
         # words and the stat block every floor spot, and one cell each blocks
         # both corners and both edges — he was drawn over the words and told
         # "the stage is full" with 173 of 288 cells free.
@@ -324,12 +316,12 @@ class TestPlacement:
 
     def test_the_stock_scene_places_cleanly(self):
         scene = ss.default_scene()
-        assert [p["kind"] for p in scene["pieces"]] == ["clock", "calendar", "pets"]
+        assert [p["kind"] for p in scene["pieces"]] == ["clock", "calendar", "working_on"]
         assert [p["id"] for p in scene["pieces"]] == ["p1", "p2", "p3"]
         placed, me, warnings = ss.place_scene(scene)
         assert warnings == [] and len(placed) == 3
         # the page's FALLBACK_SCENE mirrors these cells
-        assert [_rect(p) for p in placed] == [(1, 1, 5, 2), (16, 1, 7, 6), (17, 7, 6, 5)]
+        assert [_rect(p) for p in placed] == [(1, 1, 5, 2), (16, 1, 7, 6), (16, 7, 7, 4)]
         assert me["at"] == "floor" and me["rect"]["x"] == 4 and scene["why"] == ""
 
 
@@ -362,7 +354,7 @@ class TestSnapshot:
                                  show=None, now=NOW)
         assert snap["stage"] == {"cols": 24, "rows": 12}
         assert snap["scene"]["source"] == "default" and snap["scene"]["why"] == ""
-        assert [p["kind"] for p in snap["scene"]["pieces"]] == ["clock", "calendar", "pets"]
+        assert [p["kind"] for p in snap["scene"]["pieces"]] == ["clock", "calendar", "working_on"]
         assert all("rect" in p for p in snap["scene"]["pieces"]) and "rect" in snap["scene"]["me"]
         assert snap["asked"] is None and snap["lines"] == [] and snap["owner_at_mini"] is False
         assert snap["now"] == NOW.isoformat()
@@ -401,7 +393,7 @@ class TestSnapshot:
         assert snap["asked"] is None and snap["held_until"] is None
 
     def test_the_page_is_told_of_a_hold_only_while_owners_ask_is_on_it(self):
-        # Review 2026-09-28: after a tap took Ellis's show down, the page still
+        # After a tap took Ellis's show down, the page still
         # read "You asked at 3:13 pm · stays up until 5:13 pm" under
         # Edward's own scene for two hours. The hold itself still stands
         # (a tap does not end it), and the pulse is still told of it.
@@ -447,7 +439,7 @@ class TestDescribe:
             "your scene (words 'A quiet Monday…', image, note 'A thought'; you stand on 'thought'; why: you're out)")
 
     def test_the_reply_says_where_each_piece_landed_not_where_it_asked(self):
-        # Review 2026-09-28: three pieces all asking for top-left were
+        # Three pieces all asking for top-left were
         # reported "top-left" though the image went right and the list,
         # shrunk, went to the bottom — with no word that the list moved.
         placed, me, warnings = _place([
@@ -462,10 +454,13 @@ class TestDescribe:
         assert "list 'L' was moved to make room" in warnings
 
     def test_a_piece_that_landed_where_it_asked_keeps_its_own_word(self):
-        # a big piece anchored left has its centre in the middle third
-        placed, me, _ = _place([{"kind": "words", "text": "Hi", "place": "left", "size": "l"}])
+        # A big piece anchored left has its centre in the middle third
+        placed, me, _ = _place([{"kind": "words", "text": "Hi", "place": "left", "size": "l"},
+                                {"kind": "clock", "place": "top-right", "size": "xs"},
+                                {"kind": "stat", "value": "1", "place": "bottom-right", "size": "xs"}])
         assert ss.region(placed[0]["rect"]) == "center"
-        assert ss.describe_placed(placed, me) == "words 'Hi' left; you stand on the floor"
+        assert ss.describe_placed(placed, me) == (
+            "words 'Hi' left, clock top-right, stat bottom-right; you stand on the floor")
 
     def test_the_description_does_not_change_between_polls(self):
         scene, _ = _norm([{"kind": "clock"}], why="calm")
@@ -501,17 +496,6 @@ class TestLines:
         assert len(long) <= 240 and long.endswith("…") and not long.endswith(" …")
         with pytest.raises(ValueError):
             ss.clean_line("   ")
-
-    def test_quiet_hours_are_ten_to_seven_in_owners_zone(self, monkeypatch):
-        from services import timezone_utils
-        monkeypatch.setattr(timezone_utils, "_tz", None)
-        monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
-        # 23:48 CDT
-        assert ss.is_quiet_hour(datetime(2026, 9, 8, 4, 48, tzinfo=timezone.utc)) is True
-        # 06:59 CDT
-        assert ss.is_quiet_hour(datetime(2026, 9, 8, 11, 59, tzinfo=timezone.utc)) is True
-        # 17:52 CDT
-        assert ss.is_quiet_hour(datetime(2026, 9, 7, 22, 52, tzinfo=timezone.utc)) is False
 
     def test_clock_is_owners_zone_lower_case(self, monkeypatch):
         from services import timezone_utils
@@ -623,7 +607,7 @@ class TestStored:
         assert snap["asked"]["until"] == (NOW + timedelta(minutes=60)).isoformat()
 
     async def test_a_short_show_does_not_cut_owners_longer_scene_hold(self, clean_db):
-        # Review 2026-09-28: a scene Ellis held all evening, then a 30-second
+        # A scene Ellis held all evening, then a 30-second
         # alert he asked for — the alert's end became the hold's, and the
         # next pulse replaced his scene five minutes later.
         await _fresh_row()
@@ -656,7 +640,7 @@ class TestStored:
         snap = await ss.get_snapshot(now=NOW)
         assert snap["asked"]["until"] == (NOW + timedelta(minutes=15)).isoformat()
 
-    async def test_lines_keep_the_last_six_and_are_quiet_at_night(self, clean_db, monkeypatch):
+    async def test_lines_keep_the_last_six_and_are_aloud_by_day(self, clean_db, monkeypatch):
         from services import timezone_utils
         monkeypatch.setattr(timezone_utils, "_tz", None)
         monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")

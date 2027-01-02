@@ -1,4 +1,4 @@
-// R/G for the chat's stick-to-bottom scrolling (2026-09-26).
+// For the chat's stick-to-bottom scrolling.
 //
 // While Edward streams, the transcript follows the newest line — unless Ellis
 // scrolled up to read something, in which case it leaves him there and
@@ -87,12 +87,12 @@ describe("reduceStick", () => {
   });
 });
 
-// 2026-09-26 review: only Ellis lets go. The composer's autosize collapses the
-// box for a moment ("height: auto" before measuring), the transcript grows
-// taller for that instant and the browser clamps scrollTop down a line —
-// read as "moved up", it dropped the live turn behind a "New reply" pill the
-// moment a queued follow-up wrapped to a second line. A scroll carries
-// whether Ellis's hands made it (wheel, touch, a key, the scrollbar).
+// Only Ellis lets go. The composer's autosize collapses the box for a moment
+// ("height: auto" before measuring), the transcript grows taller for that
+// instant and the browser clamps scrollTop down a line — read as "moved up", it
+// dropped the live turn behind a "New reply" pill the moment a queued follow-up
+// wrapped to a second line. A scroll carries whether Ellis's hands made it
+// (wheel, touch, a key, the scrollbar).
 describe("reduceStick: only Ellis's own scroll lets go", () => {
   const stuckAt = (top: number) => at(INITIAL_STICK, top, 0).state;
 
@@ -123,10 +123,10 @@ describe("reduceStick: only Ellis's own scroll lets go", () => {
   });
 });
 
-// 2026-09-26 review: tapping "Thought for 9s · …" or a pack card on the last
-// message grew the content while stuck, and the pin threw the header he
-// tapped off the top. Opening something in the transcript is Ellis reading:
-// let go (no pill), so it opens downward under his finger.
+// Tapping "Thought for 9s · …" or a pack card on the last message grew the
+// content while stuck, and the pin threw the header he tapped off the top.
+// Opening something in the transcript is Ellis reading: let go (no pill), so it
+// opens downward under his finger.
 describe("reduceStick: Ellis opens something in the transcript", () => {
   it("lets go without a pin, so the tapped header stays where it was", () => {
     const s = at(INITIAL_STICK, 900, 0).state;

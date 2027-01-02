@@ -1,24 +1,4 @@
-"""
-Regression: read_imessage_thread returned "no messages found" for EVERY chat.
-
-Found 2026-08-22 while simulating Edward reading Ellis's iMessages. Live symptom,
-for a 1:1 chat with over 100,000 matching rows in chat.db:
-
-    read_imessage_thread: no messages found for +15555550171.
-
-Two independent defects, both in the before_rowid handling:
-
-1. The model supplied before_rowid=0 (it could not express "omitted" — see
-   tests/test_codex_schema_preserves_null.py). ``before_rowid is not None`` is
-   True for 0, so the query became "AND m.ROWID < 0" and matched nothing.
-   ROWID is a positive autoincrement; a non-positive bound can never be a real
-   request, so treat it as "no bound".
-
-2. The error path used plain truthiness — ``if before_rowid:`` — which is False
-   for 0, so the tool printed the GENERIC "no messages found for {chat}" instead
-   of the paginated message naming the rowid. The one line that would have
-   revealed the cause was the one it never printed. The two guards must agree.
-"""
+"""``read_imessage_thread`` refuses a bad ``before_rowid``."""
 
 from __future__ import annotations
 

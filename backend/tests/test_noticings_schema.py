@@ -1,7 +1,6 @@
-"""The noticings table and ``edward_notes.dismissed_at`` (AREA 1, 2026-10-11).
+"""The noticings table and ``edward_notes.dismissed_at``.
 
-Why: proactivity is "notice, then speak" (docs/research-2026-10-10/
-proactivity-spec.md §6). Every private noticing, every care alert and every
+Why: proactivity is "notice, then speak". Every private noticing, every care alert and every
 gate decision is a ``noticings`` row, so "did noticing work?" is a query. A
 note Ellis pressed "Done" on carries ``dismissed_at`` so the learning ladder
 can tell a dismissal from a note that simply expired. Both are additive and

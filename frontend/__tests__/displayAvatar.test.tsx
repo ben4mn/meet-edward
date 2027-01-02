@@ -1,5 +1,5 @@
-// R/G red for DisplayAvatar swapping to Pane internals while keeping
-// the state-driven prop contract used by StageEdward and friends.
+// For DisplayAvatar swapping to Pane internals while keeping the state-driven
+// prop contract used by StageEdward and friends.
 //
 // Contract: passing `state` translates via paneActivity into the right
 // activity class on .pane-avatar.
@@ -38,9 +38,10 @@ describe("DisplayAvatar (Pane edition)", () => {
     assert.equal(activityClass(container as any), "act-listen");
   });
 
-  it("looking-left → act-look", () => {
+  it("looking-left → idle, looking left", () => {
     const { container } = render(<DisplayAvatar state="looking-left" />);
-    assert.equal(activityClass(container as any), "act-look");
+    assert.equal(activityClass(container as any), "act-stand");
+    assert.equal((container.querySelector(".pane-avatar") as HTMLElement).dataset.gaze, "left");
   });
 
   it("respects size prop", () => {
@@ -94,16 +95,15 @@ describe("DisplayAvatar moods", () => {
     assert.equal(el.dataset.beat, "nod");
   });
 
-  it("passes the accent through as his light", () => {
-    const el = pane(render(<DisplayAvatar accent="#3b82f6" />).container);
-    assert.equal(el.style.getPropertyValue("--pane-accent"), "#3b82f6");
+  it("his light is always Edward's emerald (an accent is ignored)", () => {
+    const { container } = render(<DisplayAvatar accent="#3b82f6" />);
+    assert.doesNotMatch(container.innerHTML, /3b82f6/i);
   });
 });
 
-// ---------------------------------------------------------------------------
-// The screen passes his real mood and label (2026-09-26): the legacy
-// `state` only knew idle/thinking/speaking/listening, so waiting on Ellis,
-// resting on a spent quota or offline could not be drawn at all.
+// The screen passes his real mood and label: the legacy `state` only knew
+// idle/thinking/speaking/listening, so waiting on Ellis, resting on a spent
+// quota or offline could not be drawn at all.
 // ---------------------------------------------------------------------------
 
 describe("DisplayAvatar with a mood from real signals", () => {

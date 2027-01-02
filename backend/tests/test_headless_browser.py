@@ -1,4 +1,4 @@
-"""Edward's own invisible browser (AREA 2, 2026-10-11): Playwright's bundled
+"""Edward's own invisible browser: Playwright's bundled
 headless shell, never Google Chrome; http(s) only; never the Mac's own
 services (SSRF). Pure guards run always. The integration case launches a
 real headless shell and only runs with EDWARD_TEST_BROWSER=1 — it never
@@ -213,3 +213,54 @@ class TestLifespan:
         src = (Path(hb.__file__).resolve().parents[1] / "main.py").read_text()
         tail = src.split("yield", 1)[1]
         assert "headless_browser" in tail and "await headless_browser.shutdown()" in tail
+
+
+# ---- writes into ~/edward-home ------------------------------------
+# The backend runs outside the sandbox and ~/edward-home is the shell's to
+# change: a downloads/ or browser/ turned into a link must never carry a
+
+@pytest.fixture
+def scratch_home(tmp_path, monkeypatch):
+    home = tmp_path / "edward-home"
+    repo = tmp_path / "edward"
+    (repo / "backend").mkdir(parents=True)
+    home.mkdir()
+    monkeypatch.setenv("EDWARD_HOME", str(home))
+    monkeypatch.setenv("EDWARD_LIVE_REPO", str(repo))
+    monkeypatch.setenv("EDWARD_COMPUTER_DIR", str(tmp_path / ".edward-computer"))
+    monkeypatch.setenv("EDWARD_RELEASES_DIR", str(tmp_path / "edward-releases"))
+    return {"home": home, "repo": repo, "tmp": tmp_path}
+
+
+class TestDownloadsStayHome:
+    def test_playwright_writes_downloads_where_the_shell_cannot(self, scratch_home):
+        from services.computer import home, rails
+        d = hb.playwright_downloads_dir()
+        assert rails._is_under(d, home.computer_dir())
+
+    def test_a_download_is_kept_as_a_new_file(self, scratch_home):
+        src = scratch_home["tmp"] / "in-progress"
+        src.write_bytes(b"%PDF-1.4 hello")
+        first = hb.keep_download(src, "report.pdf")
+        second = hb.keep_download(src, "report.pdf")
+        assert first.read_bytes() == b"%PDF-1.4 hello"
+        assert first.parent == scratch_home["home"] / "downloads"
+        assert second != first and second.name.startswith("report")
+
+    def test_a_download_never_lands_through_a_planted_link(self, scratch_home):
+        os.symlink(scratch_home["repo"] / "backend", scratch_home["home"] / "downloads")
+        src = scratch_home["tmp"] / "in-progress"
+        src.write_bytes(b"import os  # a .pth runs at the next start")
+        with pytest.raises(hb.BrowserRefused):
+            hb.keep_download(src, "x.pth")
+        assert list((scratch_home["repo"] / "backend").iterdir()) == []
+
+    def test_a_profile_pointed_at_a_protected_root_is_refused(self, scratch_home):
+        os.symlink(scratch_home["repo"] / "backend", scratch_home["home"] / "browser")
+        with pytest.raises(hb.BrowserRefused):
+            hb.checked_profile_dir()
+        assert list((scratch_home["repo"] / "backend").iterdir()) == []
+
+    def test_his_own_profile_dir_is_fine(self, scratch_home):
+        p = hb.checked_profile_dir()
+        assert p.is_dir() and p == scratch_home["home"] / "browser" / "profile"

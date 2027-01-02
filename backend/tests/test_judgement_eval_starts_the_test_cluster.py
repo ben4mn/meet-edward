@@ -1,6 +1,4 @@
 """The judgement check starts the test cluster it runs on (pre-deploy
-review, 2026-09-27).
-
 ``scripts/judgement_eval.py`` — the deploy gate before the mind runs
 unattended — takes its database from ``sandbox_env.safe_test_database_url``,
 whose default moved to ``edward_test`` on the :5433 test cluster. Only

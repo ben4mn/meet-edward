@@ -1,12 +1,12 @@
-"""Images in saved history (tools-spec §5.6; pings-media-spec §3.5).
+"""Images in saved history.
 
 A ``look`` result or a ping's photo goes to the model as image blocks for
 the turn that asked. In the checkpoint they become a line naming the ref,
 so later turns don't re-pay for (or evict on) base64. Requirements from
-AREA 3: (a) HumanMessage blocks as well as ToolMessage blocks; (b) blocks
+(a) HumanMessage blocks as well as ToolMessage blocks; (b) blocks
 replaced in place, so ``attachments[].block_index`` stays valid, and that
 entry marked ``dehydrated``; (c) the line carries ``describe_ref`` when
-AREA 3's media module knows the ref; (d) the checkpoint copy only.
+the media module knows the ref; (d) the checkpoint copy only.
 """
 
 from __future__ import annotations
@@ -28,9 +28,9 @@ PDF = {"type": "document", "source": {"type": "base64", "media_type": "applicati
 def _human_with_photo():
     return HumanMessage(
         content=[{"type": "text", "text": "@edward look at this"},
-                 {"type": "text", "text": "[Uploaded image: attachment:449321 · IMG_3533.heic · from Parker 7:20 pm]"},
+                 {"type": "text", "text": "[Uploaded image: attachment:449321 · IMG_1.heic · from Parker 7:20 pm]"},
                  IMG],
-        additional_kwargs={"attachments": [{"block_index": 2, "file_id": None, "filename": "IMG_3533.heic",
+        additional_kwargs={"attachments": [{"block_index": 2, "file_id": None, "filename": "IMG_1.heic",
                                             "mime_type": "image/jpeg"}]},
         id="h1")
 
@@ -64,7 +64,7 @@ def test_the_description_rides_when_media_knows_the_ref(monkeypatch):
 
 
 def test_without_area_3s_media_module_the_window_strips_on_its_own(monkeypatch):
-    """The fallback: no ``services.media`` (AREA 3 rolled back) — the
+    """The fallback: no ``services.media`` — the
     window's own rule, the description from nowhere."""
     hooks = types.ModuleType("services.media.hooks")
     hooks.describe_ref = lambda ref: "screenshot of a Ticketmaster order" if ref == "attachment:449321" else None
@@ -111,7 +111,7 @@ def test_checkpoint_messages_strip_them():
 
 
 def test_a_dehydrated_upload_still_shows_as_a_photo():
-    """The PWA rebuilds the chip from file storage (pings-media-spec §3.5)."""
+    """The PWA rebuilds the chip from file storage."""
     from routers.conversations import serialize_checkpoint_message
 
     hm = HumanMessage(
@@ -129,7 +129,7 @@ class TestPwaUploads:
     """A photo or PDF Ellis uploads in the PWA is labelled ``[Uploaded image:
     X | file_id: Y]``; ``file_id:`` is not ``file:``, so the saved line
     named no target and look could not open one — every follow-up lost the
-    picture (review 2026-10-11)."""
+    picture."""
 
     def _upload(self, mime="image/png", file_id="7f3c2a10-aaaa-bbbb-cccc-000000000001"):
         from services.graph.streaming import _build_human_message

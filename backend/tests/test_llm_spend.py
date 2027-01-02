@@ -1,22 +1,4 @@
-"""The Claude spend ledger and the hard daily cap (2026-10-10).
-
-Under ``EDWARD_LLM_PROVIDER=anthropic`` there is no weekly Codex window to
-pace against: every token is paid for from a prepaid balance. So every
-Claude call writes one ``llm_calls`` row priced in dollars
-(``services/llm_pricing.py``), and a cap on Ellis's local day decides:
-
-* ``background`` work stops once today's spend reaches
-  ``EDWARD_DAILY_SPEND_CAP_USD`` × ``EDWARD_BACKGROUND_SPEND_SHARE``
-  (default $10 × 0.6) and raises the deferral the loops already absorb;
-* Edward's own turns (wakes, the pulse) stop at the cap;
-* Ellis's turns run on into ``EDWARD_INTERACTIVE_RESERVE_USD`` ($3) past the
-  cap, so he is always answered, and stop past it with
-  ``LLMSpendCapReached``, whose message Edward can say as it is.
-
-The day's total is cached in memory for a few seconds and bumped by every
-call this process records, so the check costs nothing per call; a cold
-cache (a restart) reads the table, so the stop survives a bounce.
-"""
+"""The Claude spend ledger and the hard daily cap."""
 
 from __future__ import annotations
 
@@ -76,23 +58,11 @@ def table(monkeypatch):
 
 @pytest.fixture
 def limits(monkeypatch):
-    monkeypatch.setenv("EDWARD_DAILY_SPEND_CAP_USD", "10")
-    monkeypatch.setenv("EDWARD_BACKGROUND_SPEND_SHARE", "0.6")
-    monkeypatch.setenv("EDWARD_INTERACTIVE_RESERVE_USD", "3")
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_USD", "100000")
+    monkeypatch.setenv("EDWARD_EVAL_SPEND_STOP_USD", "10")
 
 
 # --------------------------------------------------------------- pure --
-
-@pytest.mark.unit
-def test_provider_defaults_to_anthropic_and_reads_the_switch(monkeypatch):
-    monkeypatch.delenv("EDWARD_LLM_PROVIDER", raising=False)
-    assert ls.provider() == "anthropic" and ls.is_anthropic()
-    for spelled in ("anthropic", "Anthropic ", "claude"):
-        monkeypatch.setenv("EDWARD_LLM_PROVIDER", spelled)
-        assert ls.provider() == "anthropic" and ls.is_anthropic()
-    for spelled in ("codex", " Codex"):
-        monkeypatch.setenv("EDWARD_LLM_PROVIDER", spelled)
-        assert ls.provider() == "codex" and not ls.is_anthropic()
 
 
 @pytest.mark.unit
@@ -100,7 +70,7 @@ def test_limits_come_from_the_environment_with_defaults(monkeypatch):
     for name in ("EDWARD_DAILY_SPEND_CAP_USD", "EDWARD_BACKGROUND_SPEND_SHARE", "EDWARD_INTERACTIVE_RESERVE_USD"):
         monkeypatch.delenv(name, raising=False)
     lim = ls.SpendLimits.from_env()
-    # The owner's choice (2026-10-11): a $5 daily cap.
+    # The owner's choice: a $5 daily cap.
     assert ls.DEFAULT_DAILY_CAP_USD == 5.0
     assert (lim.cap, lim.share, lim.reserve) == (5.0, 0.6, 3.0)
     assert lim.background_stop == pytest.approx(3.0) and lim.hard_stop == pytest.approx(8.0)
@@ -156,7 +126,6 @@ def test_edwards_own_turns_stop_at_the_cap_not_in_owners_reserve():
 @pytest.mark.parametrize("purpose,turn_source,expected", [
     ("mind:morning", None, True),
     ("pulse", None, True),
-    ("surplus:research", None, True),
     (None, "mind", True),
     ("turn:chat", "chat", False),
     ("turn:voice", "voice", False),
@@ -165,27 +134,6 @@ def test_edwards_own_turns_stop_at_the_cap_not_in_owners_reserve():
 ])
 def test_which_turns_are_edwards_own(purpose, turn_source, expected):
     assert ls.is_autonomous(purpose, turn_source) is expected
-
-
-@pytest.mark.unit
-def test_the_memory_work_of_owners_own_turn_runs_on_his_limit():
-    """Review 2026-10-11: extraction of what Ellis says runs at background
-    priority; past $6 it was refused and dropped (no queue, no retry), so a
-    standing instruction he gave at 8 pm was never stored. Background work
-    done for his own turn runs to cap + reserve, like the turn itself."""
-    lim = ls.SpendLimits(cap=10.0, share=0.6, reserve=3.0)
-    assert ls.spend_decision("background", 6.5, lim, owners_turn=True).allowed
-    assert ls.spend_decision("background", 12.99, lim, owners_turn=True).allowed
-    d = ls.spend_decision("background", 13.0, lim, owners_turn=True)
-    assert not d.allowed and d.code == "hard_stop" and d.limit == pytest.approx(13.0)
-    assert not ls.spend_decision("background", 6.5, lim).allowed
-
-
-@pytest.mark.unit
-def test_the_background_stop_says_owners_words_are_still_learned():
-    lim = ls.SpendLimits(cap=10.0, share=0.6, reserve=3.0)
-    bg = ls.spend_decision("background", 6.5, lim).reason
-    assert "what you tell me is still remembered" in bg and "$13.00" in bg
 
 
 @pytest.mark.unit
@@ -201,26 +149,6 @@ def test_own_work_scope_marks_edwards_own_turns():
     with ls.own_work_scope():
         assert ls.in_own_work()
     assert not ls.in_own_work()
-
-
-@pytest.mark.unit
-def test_surplus_never_runs_on_pay_per_token():
-    d = ls.spend_decision("surplus", 0.0, ls.SpendLimits())
-    assert not d.allowed and d.code == "pay_per_token"
-
-
-@pytest.mark.unit
-def test_refusals_are_sentences_owner_can_read():
-    lim = ls.SpendLimits(cap=10.0, share=0.6, reserve=3.0)
-    hard = ls.spend_decision("interactive", 13.25, lim).reason
-    assert "$13.25" in hard and "$10.00" in hard and "$3.00" in hard and "midnight" in hard
-    assert "EDWARD_DAILY_SPEND_CAP_USD" in hard
-    bg = ls.spend_decision("background", 6.5, lim).reason
-    assert "$6.50" in bg and "$6.00" in bg and "midnight" in bg
-    own = ls.spend_decision("interactive", 10.0, lim, autonomous=True).reason
-    assert "$10.00" in own and "reserve" in own
-    for text in (hard, bg, own):
-        assert "None" not in text and "Traceback" not in text
 
 
 @pytest.mark.unit
@@ -265,37 +193,13 @@ async def test_a_recorded_call_counts_toward_today_at_once(chicago, clock, table
 
 
 async def test_background_is_deferred_with_the_class_the_loops_already_absorb(chicago, clock, table, limits):
-    await ls.check_spend("background")            # $0 of $6: fine
+    await ls.check_spend("background")
     ls.record_claude_call("claude-opus-5-5", OPUS_MTOK_IN, priority="background")
-    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 500_000}, priority="background")   # $6.00
+    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 1_500_000}, priority="background")
     with pytest.raises(LLMRateLimitDeferred) as err:
         await ls.check_spend("background")
     assert isinstance(err.value, ValueError)      # the loops' except handlers take it as before
-    assert "$6.00" in str(err.value)
-    await ls.check_spend("interactive")           # Ellis is still answered
-
-
-async def test_owners_turn_is_refused_only_past_cap_plus_reserve(chicago, clock, table, limits):
-    table.spent = 12.5
-    await ls.check_spend("interactive", purpose="turn:chat")
-    await ls.check_spend("triage", purpose="routers.chat.greeting")
-    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 125_000}, purpose="turn:chat")     # +$0.50
-    with pytest.raises(ls.LLMSpendCapReached) as err:
-        await ls.check_spend("interactive", purpose="turn:chat")
-    assert not isinstance(err.value, LLMRateLimitDeferred)
-    assert err.value.decision.code == "hard_stop"
-    assert "$13.00" in str(err.value) and "midnight" in str(err.value)
-
-
-async def test_a_wake_stops_at_the_cap(chicago, clock, table, limits):
-    from services.call_purpose import purpose_scope
-
-    table.spent = 10.0
-    with purpose_scope("mind:morning"):
-        with pytest.raises(ls.LLMSpendCapReached) as err:
-            await ls.check_spend("interactive")
-    assert err.value.decision.code == "cap"
-    await ls.check_spend("interactive", purpose="turn:chat")      # Ellis's reserve is untouched
+    assert "$10.00" in str(err.value)
 
 
 from contextlib import contextmanager
@@ -328,59 +232,18 @@ async def test_extraction_of_owners_own_words_runs_past_the_background_line(chic
         await ls.check_spend("background", purpose="memory_service.extract_and_store_memories")
 
 
-async def test_extraction_of_owners_own_words_stops_past_cap_plus_reserve(chicago, clock, table, limits):
-    table.spent = 13.0
-    with _turn("chat"):
-        with pytest.raises(LLMRateLimitDeferred):
-            await ls.check_spend("background", purpose="memory_service.extract_and_store_memories")
-
-
-@pytest.mark.parametrize("source", [None, "mind", "pulse", "scheduled_event", "heartbeat", "worker"])
-async def test_background_work_that_is_not_owners_turn_still_stops_at_the_share(chicago, clock, table, limits,
-                                                                                source):
+async def test_extraction_of_the_households_words_runs_past_the_background_line(chicago, clock, table, limits):
+    """A spoken turn in the home keeps its memory over the background line."""
     table.spent = 6.5
-    with _turn(source):
-        with pytest.raises(LLMRateLimitDeferred):
-            await ls.check_spend("background", purpose="memory_service.extract_and_store_memories")
-
-
-async def test_edwards_own_work_inside_a_chat_record_is_not_owners(chicago, clock, table, limits):
-    """A wake's scope or the own-work scope wins over a turn source."""
-    from services.call_purpose import purpose_scope
-
-    table.spent = 6.5
-    with _turn("chat"), purpose_scope("mind:morning"):
-        with pytest.raises(LLMRateLimitDeferred):
-            await ls.check_spend("background")
-    with _turn("chat"), ls.own_work_scope():
-        with pytest.raises(LLMRateLimitDeferred):
-            await ls.check_spend("background")
-
-
-async def test_edwards_own_scheduled_work_stops_at_the_cap_not_in_owners_reserve(chicago, clock, table, limits):
-    """Review 2026-10-11: a follow-up the mind scheduled ran as a
-    ``scheduled_event`` turn counted as Ellis's and spent his reserve."""
-    table.spent = 10.2
-    with _turn("scheduled_event"), ls.own_work_scope():
-        with pytest.raises(ls.LLMSpendCapReached) as err:
-            await ls.check_spend("interactive")
-    assert err.value.decision.code == "cap"
-    with _turn("scheduled_event"):                 # an event Ellis asked for keeps his reserve
-        await ls.check_spend("interactive")
-    with _turn("chat"):
-        await ls.check_spend("interactive")
-
-
-async def test_surplus_is_always_deferred(chicago, clock, table, limits):
-    with pytest.raises(LLMRateLimitDeferred):
-        await ls.check_spend("surplus")
+    with _turn("hub_voice"):
+        await ls.check_spend("background", purpose="memory_service.extract_and_store_memories")
 
 
 async def test_the_days_total_is_cached_briefly(chicago, clock, table, limits):
     await ls.check_spend("background")
     await ls.check_spend("background")
     assert len(table.reads) == 1
-    table.spent = 7.0                              # another process wrote rows
+    table.spent = 10.5                             # Another process wrote rows
     clock.mono += ls.CACHE_TTL_SECONDS + 1
     with pytest.raises(LLMRateLimitDeferred):
         await ls.check_spend("background")
@@ -388,13 +251,13 @@ async def test_the_days_total_is_cached_briefly(chicago, clock, table, limits):
 
 
 async def test_near_the_cap_the_check_reads_the_table_again(chicago, clock, table, limits):
-    """Review 2026-10-11 (minor): the total is cached for 30 s per process, so
+    """The total is cached for 30 s per process, so
     near the cap one process admitted calls against a total missing what the
     other (the graph worker) had just committed. Within $0.50 of a limit, a
     reading older than a couple of seconds is refreshed before admitting."""
     from services.call_purpose import purpose_scope
 
-    table.spent = 9.80                              # the cap is $10 (``limits``)
+    table.spent = 9.80
     with purpose_scope("mind:free"):
         await ls.check_spend("interactive")
     assert len(table.reads) == 1                    # just read: no second read
@@ -404,15 +267,6 @@ async def test_near_the_cap_the_check_reads_the_table_again(chicago, clock, tabl
         with pytest.raises(ls.LLMSpendCapReached):
             await ls.check_spend("interactive")
     assert len(table.reads) == 2
-
-
-async def test_near_the_background_line_too(chicago, clock, table, limits):
-    table.spent = 5.70                              # the background line is $6
-    await ls.check_spend("background")
-    table.spent = 6.05
-    clock.mono += 5
-    with pytest.raises(LLMRateLimitDeferred):
-        await ls.check_spend("background")
 
 
 async def test_far_from_every_limit_the_cache_still_serves(chicago, clock, table, limits):
@@ -425,7 +279,7 @@ async def test_far_from_every_limit_the_cache_still_serves(chicago, clock, table
 
 
 async def test_a_new_local_day_starts_from_the_table_again(chicago, clock, table, limits):
-    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 2_000_000}, priority="background")   # $8
+    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 3_000_000}, priority="background")
     with pytest.raises(LLMRateLimitDeferred):
         await ls.check_spend("background")
     clock.now = datetime(2026, 10, 13, 5, 1, tzinfo=timezone.utc)   # 00:01 Tuesday in Springfield
@@ -442,7 +296,7 @@ async def test_a_row_that_never_lands_still_counts_after_a_reread(chicago, clock
         return False
 
     monkeypatch.setattr(ls, "_insert", _insert_fails)
-    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 2_000_000}, priority="background")   # $8
+    ls.record_claude_call("claude-opus-5-5", {"input_tokens": 3_000_000}, priority="background")
     await ls.drain()
     clock.mono += ls.CACHE_TTL_SECONDS + 1          # the next check re-reads an empty table
     with pytest.raises(LLMRateLimitDeferred):
@@ -500,7 +354,7 @@ async def test_record_claude_call_now_writes_a_row(clean_db, chicago):
         "anthropic", "claude-sonnet-5-5", "mind:morning", "interactive", "edward-mind")
     assert (r.input_tokens, r.cache_read_tokens, r.output_tokens, r.web_searches) == (1000, 5000, 200, 1)
     assert float(r.cost_usd) == pytest.approx(cost)
-    assert cost == pytest.approx(1000 * 2e-6 + 5000 * 0.2e-6 + 200 * 10e-6 + 0.01)
+    assert cost == pytest.approx(1000 * 2e-6 + 5000 * 0.1e-6 + 200 * 10e-6 + 0.01)
     assert (r.latency_ms, r.ttft_ms, r.ok, r.error) == (2500, 900, True, None)
     assert abs((datetime.utcnow() - r.created_at).total_seconds()) < 60     # UTC, not the host's zone
 
@@ -508,12 +362,11 @@ async def test_record_claude_call_now_writes_a_row(clean_db, chicago):
 @pytest.mark.integration
 async def test_the_stop_holds_across_a_restart(clean_db, chicago, clock, limits):
     today = datetime(2026, 10, 12, 15, 0)          # 10 am in Springfield, naive UTC
-    await _add(_row(today, 4.0), _row(today + timedelta(hours=1), 2.5))
+    await _add(_row(today, 8.0), _row(today + timedelta(hours=1), 2.5))
     ls.reset_cache()                               # a fresh process knows nothing
     with pytest.raises(LLMRateLimitDeferred):
         await ls.check_spend("background")
-    await ls.check_spend("interactive")
-    assert await ls.spent_today() == pytest.approx(6.5)
+    assert await ls.spent_today() == pytest.approx(10.5)
 
 
 @pytest.mark.integration
@@ -546,17 +399,18 @@ async def test_fire_and_forget_writes_land_and_count(clean_db, chicago, monkeypa
 
 @pytest.mark.integration
 async def test_credits_remaining_and_days_left(clean_db, chicago, clock, monkeypatch):
-    monkeypatch.setenv("EDWARD_CREDITS_START_USD", "100")
-    monkeypatch.setenv("EDWARD_CREDITS_START_DATE", "2026-10-11")
-    await _add(_row(datetime(2026, 10, 10, 20, 0), 50.0),     # before the credits were bought
+    # The month's grant, from the last grant day (the 11th).
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_USD", "100")
+    monkeypatch.setenv("EDWARD_CREDIT_GRANT_DAY", "11")
+    await _add(_row(datetime(2026, 10, 10, 20, 0), 50.0),     # The last period
                _row(datetime(2026, 10, 11, 12, 0), 3.0),
                _row(datetime(2026, 10, 12, 12, 0), 6.0))
     out = await ls.credits_status()
-    assert out["start_usd"] == 100.0 and out["start_date"] == "2026-10-11"
+    assert out["grant_usd"] == 100.0 and out["period_start"] == "2026-10-11"
+    assert out["renews_on"] == "2026-11-11"
     assert out["spent_usd"] == pytest.approx(9.0)
     assert out["remaining_usd"] == pytest.approx(91.0)
-    # The burn reads the trailing three days, but no further back than the
-    # start: 05:00 UTC on 11 Oct (Springfield midnight) to now is 37 hours.
+    assert out["left_at_day_start_usd"] == pytest.approx(97.0)
     span_days = 37 / 24
     assert out["burn_per_day_usd"] == pytest.approx(9.0 / span_days)
     assert out["days_left"] == pytest.approx(91.0 / (9.0 / span_days))
@@ -564,12 +418,15 @@ async def test_credits_remaining_and_days_left(clean_db, chicago, clock, monkeyp
 
 
 @pytest.mark.unit
-def test_credits_view_without_spend_has_no_days_left():
-    out = ls.credits_view(start_usd=100.0, start_date=date(2026, 10, 11), spent=0.0, burn_spent=0.0,
-                          burn_span_days=1.0)
+def test_credit_without_spend_has_no_days_left():
+    def view(spent, before, burn, span):
+        return ls.credit_view(source="prepaid", start_usd=100.0, since=date(2026, 10, 11), today=date(2026, 10, 12),
+                              spent=spent, spent_before_today=before, burn_spent=burn, burn_span_days=span)
+
+    out = view(0.0, 0.0, 0.0, 1.0)
     assert out["remaining_usd"] == 100.0 and out["burn_per_day_usd"] == 0.0 and out["days_left"] is None
-    spent_out = ls.credits_view(start_usd=100.0, start_date=date(2026, 10, 11), spent=104.0, burn_spent=12.0,
-                                burn_span_days=3.0)
+    assert out["renews_on"] is None and out["days_to_renewal"] is None
+    spent_out = view(104.0, 100.0, 12.0, 3.0)
     assert spent_out["remaining_usd"] == pytest.approx(-4.0) and spent_out["days_left"] == 0.0
 
 

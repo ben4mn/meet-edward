@@ -4,7 +4,7 @@ allowlisted environment his shell runs in.
 Everything here is path and environment plumbing: pure getters plus
 ``ensure_home`` (which creates the layout) and ``shell_env`` (which builds
 the shell's environment). No secrets ever reach the shell's environment —
-reading files is allowed by design (broad access, 2026-10-11) but for
+reading files is allowed by design (broad access) but for
 Edward's own credentials (``rails.SECRET_FILES``), the model sees redacted
 output, and nothing valuable is sitting in ``os.environ`` for a command to
 echo.
@@ -40,6 +40,34 @@ def edward_home() -> Path:
     return (host_home() / "edward-home").resolve()
 
 
+def resolve_path(raw: str | os.PathLike) -> Path:
+    """A path Edward wrote, read the way his shell reads it: ``~`` is his
+    home (the shell's ``HOME``), and so is ``~/edward-home`` — the name the
+    rest of the system calls it. Relative paths are under his home; absolute
+    ones and ``~user`` are as written. Not resolved through links: callers
+    resolve and check the rails on the result.
+
+    One reader for every tool that takes his paths: the shell reads
+    ``~/edward-home/x`` as ``~/edward-home/edward-home/x``."""
+    text = os.fspath(raw).strip()
+    mine = edward_home()
+    if text == "~" or text.startswith("~/"):
+        rest = text[2:]
+        for name in {"edward-home", mine.name}:
+            if rest.rstrip("/") == name:
+                rest = ""
+            elif rest.startswith(name + "/"):
+                rest = rest[len(name) + 1:]
+            else:
+                continue
+            break
+        return mine / rest if rest else mine
+    if text.startswith("~"):
+        return Path(os.path.expanduser(text))
+    p = Path(text)
+    return p if p.is_absolute() else mine / p
+
+
 def computer_dir() -> Path:
     """Backend-owned, not writable by the shell: the profile, pidfiles,
     cached keg list. Overridable with ``EDWARD_COMPUTER_DIR`` for tests."""
@@ -71,19 +99,18 @@ def releases_dir() -> Path:
 
 
 def evolve_dir() -> Path:
-    roots = os.getenv("EDWARD_COMPUTER_WORKTREE_ROOTS") or os.getenv("EDWARD_CODEX_WORKTREE_ROOTS") or "~/edward-evolve"
+    roots = os.getenv("EDWARD_COMPUTER_WORKTREE_ROOTS") or "~/edward-evolve"
     first = roots.split(os.pathsep)[0]
     return Path(os.path.expanduser(first)).resolve()
-
-
-def scratch_dir() -> Path:
-    return Path(os.path.expanduser(os.getenv("EDWARD_SCRATCH_DIR", "~/edward-scratch"))).resolve()
 
 
 # The subdirectories under ~/edward-home that ``ensure_home`` creates.
 _HOME_SUBDIRS = (
     "bin", "skills", "projects", "downloads", "jobs", "tmp",
     ".npm-global", ".out", ".trash", "browser/profile",
+    # How his scripts reach him (``bin/edward`` → the spool the
+    # sweep drains) and the snapshot of his loops they can read.
+    "outbox", ".state",
 )
 
 
@@ -97,22 +124,28 @@ and tools you want to reuse.
 
 Layout
 - bin/        your executables (on your PATH)
+              bin/edward reaches you from a script; bin/agents runs coding sessions;
+              bin/jobs runs long work and wakes you when it ends
+- studies/    what `agents study` found out about you, one file a question
 - skills/     things you built to reuse: <name>/SKILL.md + scripts
 - projects/   work in progress
 - downloads/  where your browser saves files
-- jobs/       background job logs (nohup CMD > jobs/NAME.log 2>&1 &)
+- jobs/       a folder for each long job (~/bin/jobs run -- CMD), its log in it
+- outbox/     what `edward` and `agents` leave for the backend to do for you
 - tmp/        scratch space (your TMPDIR)
 - .venv/      your Python 3.12 virtualenv
 - .out/       full output of commands that were cut short for the chat
 
 The rails (your computer enforces these; a refusal names the rail)
 - You can't write to your live code ({REPO} — read it, change it
-  in a clone under ~/edward-evolve) or to ~/edward-releases, or to the
+  with `agents evolve`: skills/evolve/SKILL.md), or to the
   data {OWNER}'s running services live on.
 - You can't launch or script apps, or kill what you didn't start.
 - You can't reach Edward's databases (production on :5432, the test
-  cluster on :5433) or his own API; what you know is in the memory tool.
-  A project that needs Postgres runs its own in ~/edward-home.
+  cluster on :5433), his own API (:8000, :3000) or the WhatsApp bridge
+  (:8080); what you know is in the memory tool, and
+  `edward` (settings, rules, health, app) and `agents` ask the backend for you. A project that needs
+  Postgres runs its own in ~/edward-home.
 - Secrets in command output are redacted before anyone reads them.
 """
 
@@ -120,7 +153,6 @@ _SKILLS_INDEX = """\
 # Skills index
 
 One line per thing you built to reuse, pointing at skills/<name>/SKILL.md.
-(Empty for now.)
 """
 
 
@@ -210,8 +242,6 @@ def shell_env() -> Dict[str, str]:
         "HOMEBREW_NO_ANALYTICS": "1",
         "HOMEBREW_NO_ENV_HINTS": "1",
         "EDWARD_FAKE_EMBEDDINGS": "1",
-        "GRAPHITI_ENABLED": "false",
-        "GRAPHITI_INGEST_ENABLED": "false",
         "EDWARD_HOME": str(root),
     }
     # Carry a few harmless identity/locale values through from the host.
@@ -221,6 +251,64 @@ def shell_env() -> Dict[str, str]:
     for name, value in src.items():
         if name.startswith("LC_") and value:
             env[name] = value
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return _free_env(env)
     for name in _NEVER_IN_SHELL:
         env.pop(name, None)
     return env
+
+
+def _psql_dir() -> str:
+    return (os.getenv("EDWARD_PG_BIN") or "").strip() or f"{homebrew_prefix()}/opt/postgresql@16/bin"
+
+
+def _free_env(base: Dict[str, str]) -> Dict[str, str]:
+    """``EDWARD_GUARDRAILS=off``: a normal environment — the
+    backend's own (API keys included), his home as ``HOME`` so ``~`` still
+    means ``~/edward-home``, psql on the PATH and his production database in
+    ``DATABASE_URL`` (libpq's form, so ``psql "$DATABASE_URL"`` works) and
+    libpq's ``PG*``."""
+    env: Dict[str, str] = {k: v for k, v in os.environ.items() if v is not None}
+    env.pop("TEST_DATABASE_URL", None)
+    env.update(base)
+    parts = base["PATH"].split(os.pathsep)
+    psql = _psql_dir()
+    if psql not in parts:
+        parts.insert(3, psql)
+    env["PATH"] = os.pathsep.join(parts)
+    env.update(database_env())
+    return env
+
+
+def database_env() -> Dict[str, str]:
+    """``DATABASE_URL`` and libpq's ``PG*`` for the backend's own database
+    (the env's ``DATABASE_URL``, else ``services.database``'s default)."""
+    from urllib.parse import unquote, urlsplit
+
+    raw = os.getenv("DATABASE_URL") or ""
+    if not raw:
+        try:
+            from services.database import DATABASE_URL as raw  # noqa: N811
+        except Exception:  # noqa: BLE001
+            return {}
+    scheme, _, rest = raw.partition("://")
+    url = "postgresql://" + rest if scheme.startswith("postgres") else raw
+    out: Dict[str, str] = {"DATABASE_URL": url}
+    try:
+        parts = urlsplit(url)
+        if parts.hostname:
+            out["PGHOST"] = parts.hostname
+        if parts.port:
+            out["PGPORT"] = str(parts.port)
+        if parts.username:
+            out["PGUSER"] = unquote(parts.username)
+        if parts.password:
+            out["PGPASSWORD"] = unquote(parts.password)
+        db = parts.path.lstrip("/")
+        if db:
+            out["PGDATABASE"] = db
+    except ValueError:
+        pass
+    return out

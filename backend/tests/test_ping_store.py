@@ -1,5 +1,5 @@
 """The ping store: claim, mark, due, recovery reads, limits, the dedupe,
-the mind's pack lines, the report and the prune (AREA 3, 2026-10-11).
+the mind's pack lines, the report and the prune.
 
 ``pings`` times are naive UTC; the send ledger's are timestamptz and are
 always bound aware (on this Central-time Mac a naive cutoff missed a row
@@ -142,7 +142,7 @@ async def test_the_dedupe_window_is_aware_and_chat_spelling_free(clean_db):
 
 
 async def test_the_dedupe_is_one_pings_own(clean_db):
-    """Review 2026-10-11 (verified): one ping's timeout template made the next
+    """One ping's timeout template made the next
     ping's, three minutes later, a "deduped" no-op — its asker got nothing."""
     await _send_row(ping_id=1, message="Sorry — this took longer - Edward 🤖")
     since = datetime.now(timezone.utc) - timedelta(minutes=10)

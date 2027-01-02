@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sell something</title></head>
+<body>
+<main>
+  <h1>New listing</h1>
+  <div class="photos">
+    <button type="button" id="add">Add photos</button>
+    <input type="file" id="photos" accept="image/*" multiple style="display:none">
+  </div>
+  <div id="zone" role="button" tabindex="0" style="border:2px dashed #999;padding:20px">Drop the receipt here
+    <input type="file" id="receipt" accept=".pdf,.jpg" hidden>
+  </div>
+  <button type="button" id="cover">Choose a cover</button>
+  <p><label>Condition <select id="condition">
+    <option value="">Pick one</option><option value="n">New</option><option value="u">Used, good</option>
+  </select></label></p>
+  <p><label>Title <input id="title" name="title"></label></p>
+  <iframe title="Description" sandbox="allow-same-origin" width="500" height="120" srcdoc="<body contenteditable='true'></body>"></iframe>
+  <h2>What this page holds</h2>
+  <pre id="got">nothing yet</pre>
+</main>
+<script>
+  // Every shape a real listing page uses: a button in front of a hidden input,
+  // a drop zone that owns one, an input that exists only once clicked, and a
+  // text editor in a frame of its own.
+  const got = {};
+  const $ = (id) => document.getElementById(id);
+  const show = () => { $("got").textContent = Object.entries(got).map(([k, v]) => k + ": " + v).join("\n"); };
+  const names = (files) => [...files].map((f) => f.name + " (" + f.size + " bytes)").join(", ");
+  for (const id of ["photos", "receipt"]) {
+    $(id).addEventListener("change", (e) => { got[id] = names(e.target.files); show(); });
+  }
+  $("add").addEventListener("click", () => $("photos").click());
+  $("condition").addEventListener("change", (e) => { got.condition = e.target.value; show(); });
+  $("cover").addEventListener("click", () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/jpeg";
+    input.onchange = () => { got.cover = names(input.files); show(); };
+    input.click();
+  });
+</script>
+</body>
+</html>

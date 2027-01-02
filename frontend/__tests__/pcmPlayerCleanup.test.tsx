@@ -1,4 +1,4 @@
-// The voice player's output graph (review 2026-09-26,
+// The voice player's output graph (
 // pcm-output-graph-not-disconnected): each voice session wired a
 // gain → analyser pair into the shared AudioContext and left it there when
 // the view went away. Unmounting disconnects the pair.

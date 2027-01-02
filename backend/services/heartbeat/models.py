@@ -1,6 +1,7 @@
+"""Shapes of the heartbeat's routes: events, config, status."""
+
 from pydantic import BaseModel
 from typing import Optional
-from datetime import datetime
 
 
 class AllowedSender(BaseModel):
@@ -24,31 +25,13 @@ class HeartbeatEventSchema(BaseModel):
     briefed: bool = False
 
 
-class TriageCycleSchema(BaseModel):
-    id: str
-    cycle_number: int
-    events_total: int = 0
-    events_rule_filtered: int = 0
-    events_dismissed: int = 0
-    events_noted: int = 0
-    events_acted: int = 0
-    events_escalated: int = 0
-    layer_reached: int = 1
-    haiku_input_tokens: int = 0
-    haiku_output_tokens: int = 0
-    sonnet_wakes: int = 0
-    duration_ms: int = 0
-    summary: Optional[str] = None
-    created_at: str
-
-
 class HeartbeatConfigSchema(BaseModel):
     enabled: bool = True
     triage_interval_seconds: int = 900
     digest_token_cap: int = 800
     allowed_senders: list[AllowedSender] = []
     imessage_enabled: bool = True
-    imessage_poll_seconds: int = 10
+    imessage_poll_seconds: int = 3
     imessage_thread_limit_direct: int = 30
     imessage_thread_limit_group: int = 75
     calendar_enabled: bool = False

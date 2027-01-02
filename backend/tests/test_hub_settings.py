@@ -79,3 +79,86 @@ def test_unknown_keys_are_dropped_not_stored():
 def test_normalize_is_idempotent():
     once = svc.normalize({"slide_seconds": 45, "transition": "slide"})
     assert svc.normalize(once) == once
+
+
+# ---------------------------------------------------------------------------
+# The album's screensaver settings
+# ---------------------------------------------------------------------------
+
+def test_the_new_settings_have_their_defaults():
+    s = svc.normalize({})
+    assert s["order"] == "shuffle"
+    assert s["only"] == "all"
+    assert s["show_clock"] is True
+    assert s["show_captions"] is False
+    assert s["memories"] is True
+    assert s["screensaver_minutes"] == 2
+    assert s["night_mode"] == "off"
+    assert s["night_start"] == 22
+    assert s["night_end"] == 7
+
+
+def test_mix_is_a_transition_now():
+    assert svc.normalize({"transition": "mix"})["transition"] == "mix"
+
+
+@pytest.mark.parametrize("order", ["shuffle", "album", "newest"])
+def test_every_order_is_accepted(order):
+    assert svc.normalize({"order": order})["order"] == order
+
+
+def test_an_unknown_order_falls_back():
+    assert svc.normalize({"order": "backwards"})["order"] == "shuffle"
+    assert svc.normalize({"order": 7})["order"] == "shuffle"
+
+
+def test_only_takes_all_favorites_or_a_cleaned_tag():
+    assert svc.normalize({"only": "favorites"})["only"] == "favorites"
+    assert svc.normalize({"only": "  Pets "})["only"] == "pets"
+    assert svc.normalize({"only": "<script>"})["only"] == "script"
+    assert svc.normalize({"only": "x" * 80})["only"] == "x" * 24
+    assert svc.normalize({"only": "!!!"})["only"] == "all"
+    assert svc.normalize({"only": None})["only"] == "all"
+    assert svc.normalize({"only": ["pets"]})["only"] == "all"
+
+
+def test_the_booleans_coerce():
+    s = svc.normalize({"show_clock": "false", "show_captions": 1, "memories": 0})
+    assert (s["show_clock"], s["show_captions"], s["memories"]) == (False, True, False)
+
+
+def test_screensaver_minutes_is_clamped_and_zero_means_never():
+    """The photos come back after a stretch nobody touches the screen, or never (0)."""
+    assert svc.normalize({"screensaver_minutes": 0})["screensaver_minutes"] == 0
+    assert svc.normalize({"screensaver_minutes": -4})["screensaver_minutes"] == 0
+    assert svc.normalize({"screensaver_minutes": 999})["screensaver_minutes"] == 120
+    assert svc.normalize({"screensaver_minutes": "30"})["screensaver_minutes"] == 30
+    assert svc.normalize({"screensaver_minutes": "soon"})["screensaver_minutes"] == 2
+
+
+def test_the_old_idle_minutes_does_not_carry_over():
+    s = svc.normalize({"idle_minutes": 9})
+    assert "idle_minutes" not in s
+    assert s["screensaver_minutes"] == svc.DEFAULT_SCREENSAVER_MINUTES == 2
+
+
+def test_night_mode_and_its_hours():
+    s = svc.normalize({"night_mode": "dim", "night_start": 21, "night_end": 6})
+    assert (s["night_mode"], s["night_start"], s["night_end"]) == ("dim", 21, 6)
+    assert svc.normalize({"night_mode": "black"})["night_mode"] == "black"
+    assert svc.normalize({"night_mode": "strobe"})["night_mode"] == "off"
+    assert svc.normalize({"night_start": 24})["night_start"] == 23
+    assert svc.normalize({"night_end": -3})["night_end"] == 0
+    assert svc.normalize({"night_start": "late"})["night_start"] == 22
+
+
+def test_the_full_shape_is_idempotent():
+    once = svc.normalize({"only": "Pets", "night_mode": "dim", "screensaver_minutes": 9, "order": "album"})
+    assert svc.normalize(once) == once
+
+
+def test_the_weathers_town_is_kept_as_typed_and_bounded():
+    assert svc.normalize({})["weather_place"] == ""
+    assert svc.normalize({"weather_place": "  springfield,   illinois "})["weather_place"] == "springfield, illinois"
+    assert svc.normalize({"weather_place": 7})["weather_place"] == ""
+    assert len(svc.normalize({"weather_place": "x" * 500})["weather_place"]) == svc.MAX_PLACE_LENGTH

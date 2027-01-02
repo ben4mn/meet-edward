@@ -1,4 +1,4 @@
-// R/G red for "What does Edward have on…" (Memory room's live view).
+// For "What does Edward have on…" (Memory room's live view).
 //
 // Files have no server search, so the old view fetched the newest 8 and
 // filtered those — a file from last month could never be found. Now the

@@ -1,29 +1,12 @@
-"""Binding chat stand-down (2026-07-09).
-
-Someone in a group chat: "@edward I'm talking to them, not you" → Edward:
-"Got it — I'll stay out of this one." → two minutes later their next message
-arrived as a fresh follow-up and he messaged them again — breaking his own
-promise, with the owner actively replying in the same thread.
-
-The owner's decision: stand-downs are REMEMBERED AND BINDING. Edward's
-judgment decides when to stand down (he calls the stand_down tool himself),
-but once recorded the send tools refuse that chat in turns the owner is not
-part of, anything that needs attention goes to the owner instead, and a
-fresh @edward mention in that chat (or expiry, 24h) releases it.
-
-The legacy heartbeat reply turns that enforced it inline
-(``_execute_classification``, ``STANDDOWN_EXCLUDED_TOOLS``, the context
-line, the mention trigger) left with the legacy triage engine; the record,
-lookup and release below are what the send tools, the mind path and the
-ping runner use.
-"""
+"""Binding chat stand-down: a chat told "I'll stay out of this one" stays quiet until Edward is
+addressed there again."""
 
 import inspect
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from services.heartbeat import triage_service
+from services.heartbeat import standdown
 
 
 # ---------------------------------------------------------------------------
@@ -41,13 +24,13 @@ def test_standdown_model_exists():
 
 @pytest.mark.integration
 async def test_record_then_get_active(clean_db):
-    await triage_service.record_standdown("+15550001111", requested_by="Rowan")
+    await standdown.record_standdown("+15550001111", requested_by="Rowan")
 
-    active = await triage_service._get_active_standdown("+15550001111")
+    active = await standdown.get_active_standdown("+15550001111")
     assert active is not None
     assert active.requested_by == "Rowan"
 
-    assert await triage_service._get_active_standdown("+15559990000") is None
+    assert await standdown.get_active_standdown("+15559990000") is None
 
 
 @pytest.mark.integration
@@ -63,32 +46,32 @@ async def test_expired_standdown_is_inactive(clean_db):
         ))
         await session.commit()
 
-    assert await triage_service._get_active_standdown("+15550001111") is None
+    assert await standdown.get_active_standdown("+15550001111") is None
 
 
 @pytest.mark.integration
 async def test_release_standdown(clean_db):
-    await triage_service.record_standdown("+15550001111", requested_by="Rowan")
-    await triage_service._release_standdown("+15550001111")
+    await standdown.record_standdown("+15550001111", requested_by="Rowan")
+    await standdown.release_standdown("+15550001111")
 
-    assert await triage_service._get_active_standdown("+15550001111") is None
+    assert await standdown.get_active_standdown("+15550001111") is None
 
 
 @pytest.mark.integration
 async def test_re_recording_refreshes(clean_db):
-    await triage_service.record_standdown("+15550001111", requested_by="Rowan")
+    await standdown.record_standdown("+15550001111", requested_by="Rowan")
     # A second stand-down in the same chat must not crash (upsert/refresh).
-    await triage_service.record_standdown("+15550001111", requested_by="Rowan")
+    await standdown.record_standdown("+15550001111", requested_by="Rowan")
 
-    assert await triage_service._get_active_standdown("+15550001111") is not None
+    assert await standdown.get_active_standdown("+15550001111") is not None
 
 
 async def test_get_active_fails_open_to_none(monkeypatch):
     def boom():
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(triage_service, "async_session", boom)
-    assert await triage_service._get_active_standdown("+15550001111") is None
+    monkeypatch.setattr(standdown, "async_session", boom)
+    assert await standdown.get_active_standdown("+15550001111") is None
 
 
 # ---------------------------------------------------------------------------
@@ -105,9 +88,4 @@ async def test_stand_down_tool_records(clean_db):
     )
 
     assert "stood down" in result.lower() or "stand-down" in result.lower()
-    assert await triage_service._get_active_standdown("+15550001111") is not None
-
-
-def test_stand_down_tool_is_registered():
-    src = inspect.getsource(__import__("services.tool_registry", fromlist=["x"]))
-    assert "stand_down" in src
+    assert await standdown.get_active_standdown("+15550001111") is not None

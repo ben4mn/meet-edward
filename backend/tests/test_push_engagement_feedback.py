@@ -1,4 +1,4 @@
-"""Push engagement after the engine layer (mind rebuild Phase 8).
+"""Push engagement after the engine layer.
 
 Two writers remain: ``mark_event_acted_on`` and ``mark_recent_pushes_acted``.
 The per-entity affinity table and the relationship-thread refresh are

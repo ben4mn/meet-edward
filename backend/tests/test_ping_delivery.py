@@ -1,5 +1,4 @@
-"""Delivering the runner's own reply or fallback into the ping's chat
-(AREA 3, pings-media-spec §2.9, 2026-10-11).
+"""Delivering the runner's own reply or fallback into the ping's chat.
 
 The runner posts text only when the turn didn't: its final text, or a
 template. Every path that could double-reply or leak is pinned:
@@ -82,7 +81,7 @@ _LEAK = ('<invoke name="send_message">\n<parameter name="chat_id">chat123</param
 
 
 async def test_a_tool_call_written_as_text_is_never_posted(clean_db, monkeypatch, told):
-    """The last line of defence (bench §6.1): whatever path handed delivery
+    """The last line of defence: whatever path handed delivery
     the text, the markup never reaches the chat — the honest template
     goes instead."""
     from services.pings import fallback
@@ -169,7 +168,7 @@ async def test_the_same_text_within_ten_minutes_is_not_sent_again(clean_db, monk
 
 
 async def test_another_pings_same_template_is_still_sent(clean_db, monkeypatch, told):
-    """Review 2026-10-11 (verified): one ping's timeout template, 3 min old, made
+    """One ping's timeout template, 3 min old, made
     the next ping's own a "deduped" no-op and its asker heard nothing."""
     await _ledger_row("Sorry — this took longer than 10 minutes", datetime.now(timezone.utc) - timedelta(minutes=3),
                       ping_id=1)

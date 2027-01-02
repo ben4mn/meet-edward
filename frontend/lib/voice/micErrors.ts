@@ -3,7 +3,7 @@
 // voiceRecorderErrors.test.ts).
 
 /**
- * getUserMedia's failure in Edward's words (L14, 2026-09-27 follow-ups: the
+ * getUserMedia's failure in Edward's words (2026-09-27 follow-ups: the
  * owner used to read "No microphone found." and "Microphone permission denied…"). First
  * person, and each says what to do; anything unrecognised passes through.
  * The voice view's headline reads a mic failure as "I can't hear you"

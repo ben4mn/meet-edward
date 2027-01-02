@@ -1,7 +1,9 @@
 "use client";
 
-// Edward, sized for the app: the presence bar, the dock, chat, login, the
-// voice view. Internally the shared Pane character (components/pane).
+// Edward, sized for the app — the one wrapper every surface uses: the
+// presence bar, the dock, chat, login, the voice view, /screen and the hub.
+// Internally the shared Pane character (components/pane): a still poster
+// that hands over to the clay one once it has loaded.
 //
 // Defaults follow the design system (§4):
 //   * ≤36px is a bust (head and shoulders) and still — a dock icon or a
@@ -14,10 +16,11 @@
 import React, { type CSSProperties, type MutableRefObject } from "react";
 
 import type { Beat, Gaze, Mood } from "@/lib/edwardMood";
+import type { Locomotion } from "@/lib/edwardBody";
+import type { Prop } from "@/lib/edwardProp";
 import type { EdwardLife } from "@/lib/useEdwardLife";
 import { usePresenceHandsDown, usePresenceProvided } from "@/lib/presenceContext";
-import { cn } from "@/lib/utils";
-import { PaneSvg, type PaneVariant } from "./pane/PaneSvg";
+import { EdwardFigure, type PaneVariant } from "./pane/EdwardFigure";
 
 export type EdwardAvatarSize = "sm" | "md" | "lg" | "xl" | number;
 
@@ -49,6 +52,14 @@ export interface EdwardAvatarProps {
   /** His hands in Chrome are down: the antenna tip (his trust light) goes
    *  amber. Default: the presence provider's signal; false outside it. */
   handsDown?: boolean;
+  /** How he moves: idle, walk, run, hop, climb, sit, fall, peek, push. */
+  locomotion?: Locomotion;
+  /** What he holds. Default: the live Edward holds the prop of the tool
+   *  running in the owner's turn (the live layer asks the presence provider);
+   *  every other one nothing. */
+  prop?: Prop;
+  /** Mirror him (walking left). */
+  facingLeft?: boolean;
   className?: string;
   /** Tooltip; also the accessible name when `aria-label` is absent. */
   title?: string;
@@ -86,6 +97,9 @@ export function EdwardAvatar({
   perkOnReturn,
   lipsync,
   handsDown,
+  locomotion,
+  prop,
+  facingLeft,
   className,
   title,
   "aria-label": ariaLabel,
@@ -99,7 +113,7 @@ export function EdwardAvatar({
   const providedHandsDown = usePresenceHandsDown();
 
   return (
-    <PaneSvg
+    <EdwardFigure
       size={px}
       mood={mood ?? "idle"}
       beat={beat}
@@ -111,7 +125,10 @@ export function EdwardAvatar({
       perkOnReturn={perkOnReturn ?? (live && !provided)}
       lipsync={lipsync}
       handsDown={handsDown ?? providedHandsDown}
-      className={cn(className)}
+      locomotion={locomotion}
+      prop={prop}
+      facingLeft={facingLeft}
+      className={className}
       title={title}
       ariaLabel={ariaLabel}
       onClick={onClick}

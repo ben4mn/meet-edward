@@ -1,9 +1,9 @@
 "use client";
 
-// The nodes of the work rail's timeline (2026-09-26). One flat surface — no
-// card inside a card: each node is a small icon chip on a hairline, a label
-// in plain words (lib/toolLabels.ts), its status on the right, and the raw
-// details one tap away. Prose is Inter; mono only for code and JSON.
+// The nodes of the work rail's timeline. One flat surface — no card inside a
+// card: each node is a small icon chip on a hairline, a label in plain words
+// (lib/toolLabels.ts), its status on the right, and the raw details one tap
+// away. Prose is Inter; mono only for code and JSON.
 //
 //   running  → a still emerald dot         done  → duration + a muted ✓
 //              (nothing loops inside the transcript — design system §7)
@@ -42,12 +42,14 @@ import {
   Lightbulb,
   Link2,
   ListChecks,
+  Smile,
   Mail,
   MapPin,
   MessagesSquare,
   Minus,
   Monitor,
   MousePointerClick,
+  Phone,
   Search,
   Send,
   Server,
@@ -64,11 +66,13 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 import type { ToolActivity } from "@/lib/ChatContext";
 import { describeTool, pendingArgsSummary, type ToolIcon } from "@/lib/toolLabels";
 import { isOutwardAct, isToolFailure } from "@/lib/turnModel";
-import { formatElapsed } from "@/lib/workRail";
+import { callLinkFromResult } from "@/lib/callLink";
+import { formatElapsed, type ReasoningStep } from "@/lib/workRail";
 
 export const TOOL_ICONS: Record<ToolIcon, LucideIcon> = {
   alarm: AlarmClock,
@@ -98,11 +102,13 @@ export const TOOL_ICONS: Record<ToolIcon, LucideIcon> = {
   lightbulb: Lightbulb,
   link: Link2,
   "list-checks": ListChecks,
+  smile: Smile,
   mail: Mail,
   "map-pin": MapPin,
   messages: MessagesSquare,
   monitor: Monitor,
   note: StickyNote,
+  phone: Phone,
   pointer: MousePointerClick,
   search: Search,
   send: Send,
@@ -132,18 +138,40 @@ const CHIP_TONE: Record<ChipTone, string> = {
   bare: "",
 };
 
-/** One node: a chip on the hairline, then its content. */
+/**
+ * The thinking that led to a step, as its muted sub-line (#2): the
+ * heading, then the body — every line still on screen, never a node of its
+ * own beside the step.
+ */
+export function StepLead({ lead }: { lead: ReasoningStep }) {
+  const paragraphs = lead.body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
+  if (!lead.title && !paragraphs.length) return null;
+  return (
+    <div className="mt-0.5 text-footnote text-text-muted [overflow-wrap:anywhere]" data-testid="rail-lead">
+      {lead.title ? <p className="font-medium text-text-secondary/90">{lead.title}</p> : null}
+      {paragraphs.map((p, i) => (
+        <p key={i} className="whitespace-pre-wrap">
+          {inline(p)}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/** One node: a chip on the hairline, then its content, then the thought that led to it. */
 export function RailNode({
   chip,
   tone = "neutral",
   last = false,
   testId,
+  lead,
   children,
 }: {
   chip: ReactNode;
   tone?: ChipTone;
   last?: boolean;
   testId?: string;
+  lead?: ReasoningStep;
   children: ReactNode;
 }) {
   return (
@@ -158,7 +186,10 @@ export function RailNode({
       >
         {chip}
       </span>
-      <div className="min-w-0">{children}</div>
+      <div className="min-w-0">
+        {children}
+        {lead ? <StepLead lead={lead} /> : null}
+      </div>
     </li>
   );
 }
@@ -289,7 +320,18 @@ export function toolState(a: ToolActivity): NodeState {
 }
 
 /** A tool call in the timeline. */
-export function ToolNode({ activity, last }: { activity: ToolActivity; last?: boolean }) {
+export function ToolNode({
+  activity,
+  last,
+  lead,
+  recalled,
+}: {
+  activity: ToolActivity;
+  last?: boolean;
+  lead?: ReasoningStep;
+  /** His memory search, with the turn's automatic recall folded in: how many that found. */
+  recalled?: number;
+}) {
   const [open, setOpen] = useState(false);
   const detailsId = useId();
   const d = describeTool(activity.tool_name, activity.args_summary);
@@ -301,19 +343,36 @@ export function ToolNode({ activity, last }: { activity: ToolActivity; last?: bo
   const tone: ChipTone = state === "running" ? "running" : state === "error" ? "error" : acted ? "outward" : state === "stopped" ? "muted" : "neutral";
 
   return (
-    <RailNode chip={<Icon />} tone={tone} last={last} testId="rail-tool">
+    <RailNode chip={<Icon />} tone={tone} last={last} testId="rail-tool" lead={lead}>
       <NodeRow
         title={state === "running" ? d.live : state === "error" ? d.failed : d.title}
         titleClass={cn(
           acted ? "font-medium text-terminal-strong" : state === "stopped" ? "text-text-muted" : "text-text-primary",
         )}
-        status={<NodeStatus state={state} ms={activity.duration_ms} />}
+        status={
+          <>
+            {typeof recalled === "number" ? (
+              <span className="flex h-[22px] flex-none items-center text-caption tabular-nums text-text-muted">
+                {recalled ? `${recalled} found` : "nothing relevant"}
+                <span aria-hidden className="mx-1">
+                  ·
+                </span>
+              </span>
+            ) : null}
+            <NodeStatus state={state} ms={activity.duration_ms} />
+          </>
+        }
         expandable={hasDetails && state !== "running"}
         open={open}
         onToggle={() => setOpen((o) => !o)}
         controls={detailsId}
       />
       {acted ? <p className="text-caption text-terminal-strong/80">Edward acted</p> : null}
+      {state === "done" && activity.tool_name === "call" ? (
+        <Link href={callLinkFromResult(activity.result)} className="inline-flex min-h-[44px] items-center text-caption text-text-secondary underline underline-offset-2 md:min-h-0">
+          See the call and its transcript
+        </Link>
+      ) : null}
       <ArgChips chips={d.chips} />
       {err ? <p className="mt-0.5 text-caption text-bad [overflow-wrap:anywhere]">{err}</p> : null}
       {open && hasDetails ? (
@@ -399,11 +458,11 @@ export function ReasoningNode({
 }
 
 /** A tool call being composed (its arguments streaming in): what they say, never the raw JSON. */
-export function PendingNode({ name, args, last }: { name: string; args: string; last?: boolean }) {
+export function PendingNode({ name, args, last, lead }: { name: string; args: string; last?: boolean; lead?: ReasoningStep }) {
   const d = describeTool(name, pendingArgsSummary(name, args));
   const Icon = TOOL_ICONS[d.icon] ?? Wrench;
   return (
-    <RailNode chip={<Icon />} tone="running" last={last} testId="tool-args-stream">
+    <RailNode chip={<Icon />} tone="running" last={last} testId="tool-args-stream" lead={lead}>
       <NodeRow title={d.live} status={<NodeStatus state="running" label="Preparing" />} />
       <ArgChips chips={d.chips} />
     </RailNode>

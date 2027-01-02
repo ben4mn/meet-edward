@@ -1,11 +1,4 @@
-"""The offer grammar: every reach to Ellis from Edward's own turns has one shape.
-
-Why (proactivity-spec §4.4, 2026-10-11): 0 of 33 pushes were opened in the
-evidence window. The ones that worked named whose message and when, said
-what was missing, held the irreversible step and asked one question. The
-lint is pure and returns its problems in words, so ``reach_service`` can
-hand them back to the model as a ``Tool error`` to fix once.
-"""
+"""The offer grammar: every reach to Ellis from Edward's own turns has one shape."""
 
 import pytest
 
@@ -134,7 +127,7 @@ def test_empty_text_is_a_problem_not_a_crash():
     assert lint(None) != []  # type: ignore[arg-type]
 
 
-# ---- a note that tells is not an offer (review 2026-10-11) -----------------
+# ---- a note that tells is not an offer -----------------
 #
 # Ellis's answer kept the grammar for can't-wait reach. Enforced on every note
 # from every model origin it refused a follow-through's report, the

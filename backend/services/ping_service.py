@@ -1,4 +1,4 @@
-"""The name AREA 2's ``send_message`` looks pings up by (AREA 3, 2026-10-11).
+"""The name ``send_message`` looks pings up by (2026-10-11).
 
 ``addressed_recently(chat_id, hours=24)`` is true when that chat pinged
 Edward (an @mention, a reply to him, the owner's self-chat) within ``hours``; the

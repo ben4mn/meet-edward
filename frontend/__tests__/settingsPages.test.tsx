@@ -1,4 +1,4 @@
-// R/G red for the Edward tab's navigation (2026-09-26).
+// For the Edward tab's navigation.
 //
 //  - A panel page is framed by PanelShell: one breadcrumb back to its room
 //    ("‹ Memory"), its title and one line — no "Edward menu" bar, no mono
@@ -93,9 +93,9 @@ describe("the A–Z page", () => {
     render(at("/settings/all", <AllSettingsPage />));
     const list = screen.getByRole("list", { name: "All settings" });
     const rows = within(list).getAllByRole("link");
-    assert.equal(rows.length, 21);
+    assert.equal(rows.length, 24);
     const memories = rows.find((a) => a.getAttribute("href") === "/settings/memories")!;
-    assert.match(memories.textContent ?? "", /Memory · What he remembers/);
+    assert.match(memories.textContent ?? "", /Memory · What I remember/);
     assert.doesNotMatch(document.body.textContent ?? "", /\bwas (Core|Integrations|Automation|System)\b/);
   });
 
@@ -124,6 +124,9 @@ describe("a panel's sub-view", () => {
     assert.deepEqual(panelFrame("heartbeat", q("")), {});
     assert.deepEqual(panelFrame("documents", null), {});
     assert.deepEqual(panelFrame("locale", q("view=log")), {});
+    // one call breadcrumbs to Calls and draws its own heading.
+    assert.deepEqual(panelFrame("calls", q("call=7")), { title: null, back: { href: "/settings/calls", label: "Calls" } });
+    assert.deepEqual(panelFrame("calls", q("")), {});
   });
 
   it("the heartbeat log breadcrumbs to Listening with 'Full log' as its one title", () => {

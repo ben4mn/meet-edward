@@ -10,11 +10,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { SettingsNavList } from "./SettingsNavList";
 import { settingsLocation } from "./settingsRooms";
-import { cn } from "@/lib/utils";
 
 export function SettingsSidebar() {
   const pathname = usePathname();
   const here = settingsLocation(pathname);
+  // The landing lists everything itself.
+  if (here.kind === "home") return null;
   return (
     <aside
       aria-label="Edward's rooms"
@@ -23,13 +24,9 @@ export function SettingsSidebar() {
       <div className="px-3 pt-5 pb-2">
         <Link
           href="/settings"
-          aria-current={here.kind === "home" ? "page" : undefined}
-          className={cn(
-            "flex h-9 items-center rounded-md px-2 text-title3 text-text-primary transition-colors duration-fast",
-            here.kind === "home" ? "bg-surface-3" : "hover:bg-surface-3/60",
-          )}
+          className="flex h-9 items-center rounded-md px-2 text-title3 text-text-primary transition-colors duration-fast hover:bg-surface-3/60"
         >
-          Edward
+          Settings
         </Link>
       </div>
       <SettingsNavList />

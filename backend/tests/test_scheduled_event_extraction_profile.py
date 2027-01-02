@@ -1,23 +1,4 @@
-"""A scheduled event's trigger is Edward's own words (memory audit §7.1, 2026-09-27).
-
-``scheduler_service`` runs a fired event through ``chat_with_memory`` with
-the default ``chat`` extraction profile, so the trigger — a reminder Edward
-or the heartbeat wrote days earlier ("in-app chat reminder only, do not
-contact Theo") — was read as Ellis speaking and stored as a ``heard``/``owner``
-instruction. 94 of 187 event rows say "in-app" and 56 say "do not
-message/contact"; 9 of the 35 live "standing instructions from Ellis" came
-from scheduled-event turns, including the two blanket rules retrieved 5,395
-and 4,025 times ("…must not message any external contact directly…").
-
-The ``scheduled_event`` profile (batch B makes the scheduler pass it; an
-unknown profile falls back to ``chat``, so merge order does not matter):
-  * the trigger is Edward's own: nothing is ``heard``; what the trigger
-    quotes from someone else is ``read``; an unlabelled row is his
-    ``thought``;
-  * a delivery note in the trigger is never an instruction about Ellis —
-    such rows are dropped, not stored;
-  * genuinely new facts that came out of the turn are kept.
-"""
+"""A scheduled event's trigger is Edward's own words."""
 
 from __future__ import annotations
 

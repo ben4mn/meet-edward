@@ -1,17 +1,4 @@
-"""Gmail OAuth: a server-side state and PKCE verifier (2026-10-11 audit, security 3).
-
-The public ``GET /api/gmail/oauth/callback`` took only ``code``: once a
-client id existed, anyone could run a flow with Edward's public client id
-and swap Ellis's connection for their own Gmail. And ``get_oauth_url``'s Flow
-auto-generated a PKCE verifier that was thrown away, so ``exchange_code``
-(a fresh Flow, no verifier) could never complete with Google.
-
-Now the authenticated ``GET /api/gmail/oauth/url`` stores ``{state:
-verifier}`` server-side (10 min, single use, bounded) and the callback
-refuses — 400, nothing stored — a missing, unknown, expired or reused
-state; a valid one exchanges the code with its own verifier. Every Google
-call is stubbed here; the network is refused for the whole module.
-"""
+"""Gmail OAuth: a server-side state and PKCE verifier."""
 
 from __future__ import annotations
 
@@ -116,17 +103,32 @@ async def gmail_db(clean_db):
 
 @pytest.fixture
 async def client():
+    """Ellis's browser: signed in to Edward."""
+    global _client
     from routers import gmail
+    from services.auth_service import COOKIE_NAME, create_access_token
 
     app = FastAPI()
     app.include_router(gmail.router, prefix="/api")
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="https://edward.test") as c:
+        c.cookies.set(COOKIE_NAME, create_access_token(), domain="edward.test")
+        _client = c
         yield c
+    _client = None
+
+
+_client = None
 
 
 async def _start() -> dict:
-    """What Ellis's Connect button gets: the Google URL, and its query."""
-    url = await gmail_service.get_oauth_url()
+    """What Ellis's Connect button gets: the Google URL, and its query — through the route when a
+    browser is open (it sets the binding cookie), else straight from the service."""
+    if _client is not None:
+        r = await _client.get("/api/gmail/oauth/url")
+        assert r.status_code == 200, r.text
+        url = r.json()["url"]
+    else:
+        url = await gmail_service.get_oauth_url(binding="unit-test-binding")
     query = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
     return query
 
@@ -254,21 +256,13 @@ async def _connect_as(client, google, email: str):
 
 
 @pytest.mark.integration
-async def test_an_account_other_than_gmail_account_is_refused(gmail_db, google, client, monkeypatch):
-    monkeypatch.setenv("GMAIL_ACCOUNT", OWNER)
-    r = await _connect_as(client, google, "someone.else@example.org")
-    assert r.status_code == 400
-    error = r.json()["error"]
-    assert "someone.else@example.org" in error and OWNER in error
-    assert await _stored() is None
-
-
-@pytest.mark.integration
-async def test_gmail_account_matches_without_regard_to_case(gmail_db, google, client, monkeypatch):
-    monkeypatch.setenv("GMAIL_ACCOUNT", " Owner@Example.COM ")
-    r = await _connect_as(client, google, OWNER)
-    assert r.status_code in (302, 307)
+async def test_gmail_account_names_the_primary_and_no_longer_limits_which(gmail_db, google, client, monkeypatch):
+    """Several accounts may be connected."""
+    monkeypatch.setenv("GMAIL_ACCOUNT", " owner@example.com ")
+    assert (await _connect_as(client, google, "someone.else@gmail.com")).status_code in (302, 307)
+    assert (await _connect_as(client, google, OWNER)).status_code in (302, 307)
     assert (await _stored()).email_address == OWNER
+    assert [a["address"] for a in await gmail_service.account_list()] == [OWNER, "someone.else@gmail.com"]
 
 
 @pytest.mark.integration
@@ -279,17 +273,18 @@ async def test_an_account_google_does_not_name_is_refused(gmail_db, google, clie
 
 
 @pytest.mark.integration
-async def test_a_different_account_cannot_replace_the_connected_one(gmail_db, google, client):
+async def test_a_different_account_never_replaces_the_connected_one(gmail_db, google, client):
+    """Signing in as another account adds it beside the first."""
     assert (await _connect_as(client, google, OWNER)).status_code in (302, 307)
     before = await _stored()
 
-    r = await _connect_as(client, google, "someone.else@example.org")
-    assert r.status_code == 400
-    assert "disconnect" in r.json()["error"].lower()
+    r = await _connect_as(client, google, "someone.else@gmail.com")
+    assert r.status_code in (302, 307)
     after = await _stored()
     assert after.email_address == OWNER
     assert after.refresh_token == before.refresh_token
     assert after.access_token == before.access_token
+    assert len(await gmail_service.account_list()) == 2
 
 
 # ---------------------------------------------- the stored row, once connected --
@@ -318,9 +313,13 @@ async def test_the_listeners_history_mark_is_saved(gmail_db, google, client):
 
 @pytest.mark.integration
 async def test_a_refusal_logs_its_reason_never_the_addresses(gmail_db, google, client, monkeypatch, capsys):
-    monkeypatch.setenv("GMAIL_ACCOUNT", OWNER)
-    r = await _connect_as(client, google, "someone.else@example.org")
+    assert (await _connect_as(client, google, OWNER)).status_code in (302, 307)
+    capsys.readouterr()
+    google.profile["emailAddress"] = "someone.else@gmail.com"
+    r = await client.get("/api/gmail/oauth/url", params={"account": OWNER})
+    state = {k: v[0] for k, v in parse_qs(urlparse(r.json()["url"]).query).items()}["state"]
+    r = await client.get(CALLBACK, params={"code": "4/code", "state": state})
     assert r.status_code == 400
     out = capsys.readouterr().out
-    assert "not_gmail_account" in out
+    assert "wrong_account" in out
     assert "@" not in out

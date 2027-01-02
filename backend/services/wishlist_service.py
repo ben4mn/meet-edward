@@ -1,10 +1,11 @@
-"""Edward's wishlist — features he wants the owner to build.
+"""Edward's wishlist — what he means to change about himself.
 
-Replaces the self-evolution machinery (2026-09-12). Edward cannot change
-his own code; when he notices something he wishes he could do, he logs it
-here with ``wish_for_feature`` and the owner reads the list in
-Settings → Work → Wishlist, builds what they agree with, and moves items
-through ``open → planned → building → done`` (or ``declined``).
+His own backlog: he files a wish with ``edward wish`` and builds it with
+``agents evolve``, and it goes live once it passes its tests
+(``services/agents/``): ``open → building → done``. In Settings → Work → Improving myself
+the owner reads it, asks for a change of their own (``source: "owner"``),
+puts one first, or drops one (``declined``, with a line saying it was them).
+``planned`` counts as open.
 
 Pure decisions (title normalization, duplicate detection, status and
 priority validation) sit above the I/O so they can be tested without a
@@ -14,6 +15,7 @@ bumps ``times_wanted`` — the count is the signal the owner reads.
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional
@@ -21,11 +23,15 @@ from typing import Any, Dict, Iterable, List, Optional
 from sqlalchemy import delete, select
 
 from services.database import WishlistItemModel, async_session
+from services.owner import owner_name
 
 STATUSES = ("open", "planned", "building", "done", "declined")
 ACTIVE_STATUSES = ("open", "planned", "building")
 
 MAX_TITLE = 200
+# The evidence ids one wish keeps: the newest win past this.
+MAX_EVIDENCE = 30
+MAX_EVIDENCE_ID = 80
 _PUNCT = re.compile(r"[^\w\s]", re.UNICODE)
 _WS = re.compile(r"\s+")
 
@@ -75,6 +81,73 @@ def normalize_priority(value: Any) -> int:
     return max(1, min(3, n))
 
 
+def merge_evidence(existing: Any, new: Any) -> List[str]:
+    """``existing`` then what ``new`` adds, without repeats, the newest
+    ``MAX_EVIDENCE`` kept. Either may be a list or a comma-separated string
+    (``obs:<id>``, ``fail:<ErrorClass>``, ``note:<id>`` …). Pure."""
+    def ids(raw: Any) -> List[str]:
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            raw = raw.split(",")
+        try:
+            return [" ".join(str(x).split())[:MAX_EVIDENCE_ID] for x in raw if str(x).strip()]
+        except TypeError:
+            return []
+
+    out: List[str] = []
+    for x in ids(existing) + ids(new):
+        if x not in out:
+            out.append(x)
+    return out[-MAX_EVIDENCE:]
+
+
+def _evidence(raw: Any) -> List[str]:
+    try:
+        return merge_evidence(json.loads(raw) if raw else [], None)
+    except ValueError:
+        return []
+
+
+DROPPED_BY_OWNER = f"{owner_name()} dropped this."
+# A line's date is the day it was written (UTC); how long the owner's no is worth telling.
+DROPPED_DAYS = 30
+_DROPPED = re.compile(r"\[(\d{4}-\d{2}-\d{2})\] " + re.escape(DROPPED_BY_OWNER))
+_PR = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def last_pr(detail: Optional[str]) -> Optional[str]:
+    """The newest pull request on the wish's lines (``agents pr`` and the
+    ship write it there), or None. Pure."""
+    found = _PR.findall(detail or "")
+    return found[-1] if found else None
+
+
+def in_order(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """His active wishes as he reads them: what the owner put first, then what the owner
+    asked for, then his own, each newest first as given. Pure."""
+    return sorted((w for w in items if (w.get("status") or "open") in ACTIVE_STATUSES),
+                  key=lambda w: (normalize_priority(w.get("priority")) != 1, w.get("source") != "owner"))
+
+
+def asked_words(wish: Dict[str, Any]) -> List[str]:
+    """What the owner said about it, for a pack's line: they asked, it goes first. Pure."""
+    out = [f"{owner_name()} asked for this"] if wish.get("source") == "owner" else []
+    return out + (["first in line"] if normalize_priority(wish.get("priority")) == 1 else [])
+
+
+def dropped_lines(items: Iterable[Dict[str, Any]], now: datetime) -> List[str]:
+    """The wishes the owner dropped in the last ``DROPPED_DAYS``: their no is a fact
+    he should have before he wishes for it again. Pure."""
+    since = (now - timedelta(days=DROPPED_DAYS)).strftime("%Y-%m-%d")
+    out = []
+    for w in items:
+        days = _DROPPED.findall(w.get("detail") or "") if w.get("status") == "declined" else []
+        if days and days[-1] >= since:
+            out.append(f"{w.get('title')} ({days[-1]})")
+    return [f"  {owner_name()} dropped lately: " + "; ".join(out)] if out else []
+
+
 def serialize(row: WishlistItemModel) -> Dict[str, Any]:
     return {
         "id": row.id,
@@ -86,6 +159,9 @@ def serialize(row: WishlistItemModel) -> Dict[str, Any]:
         "source": row.source or "edward",
         "conversation_id": row.conversation_id,
         "times_wanted": row.times_wanted or 1,
+        "evidence": _evidence(getattr(row, "evidence_json", None)),
+        "roadmap_id": getattr(row, "roadmap_id", None) or None,
+        "pr_url": last_pr(row.detail),
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "updated_at": row.updated_at.isoformat() if row.updated_at else None,
     }
@@ -116,8 +192,11 @@ async def add_wish(
     priority: int = 2,
     source: str = "edward",
     conversation_id: Optional[str] = None,
+    evidence: Any = None,
+    roadmap_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Log a wish, or fold it into the matching open one (``merged: True``)."""
+    """Log a wish, or fold it into the matching open one (``merged: True``).
+    ``evidence`` ids are kept and merged on a repeat."""
     title = (title or "").strip()[:MAX_TITLE]
     if not title:
         raise ValueError("a wish needs a title")
@@ -140,6 +219,10 @@ async def add_wish(
                 row.priority = normalize_priority(priority)
             if conversation_id and not row.conversation_id:
                 row.conversation_id = conversation_id
+            if evidence:
+                row.evidence_json = json.dumps(merge_evidence(_evidence(row.evidence_json), evidence))
+            if roadmap_id:
+                row.roadmap_id = str(roadmap_id).strip()[:20]
             row.updated_at = datetime.utcnow()
             await session.commit()
             await session.refresh(row)
@@ -156,6 +239,8 @@ async def add_wish(
             source=source,
             conversation_id=conversation_id,
             times_wanted=1,
+            evidence_json=json.dumps(merge_evidence([], evidence)) if evidence else None,
+            roadmap_id=(str(roadmap_id).strip()[:20] or None) if roadmap_id else None,
         )
         session.add(row)
         await session.commit()
@@ -188,8 +273,11 @@ async def update_wish(
     why: Optional[str] = None,
     detail: Optional[str] = None,
     priority: Optional[int] = None,
+    evidence: Any = None,
+    roadmap_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Edit any field; None when there is no such wish. A bad status raises."""
+    """Edit any field; None when there is no such wish. A bad status raises.
+    ``evidence`` is added to what the wish has; ``roadmap_id`` "" clears it."""
     new_status = normalize_status(status) if status is not None else None
     async with async_session() as session:
         row = await session.get(WishlistItemModel, wish_id)
@@ -205,6 +293,62 @@ async def update_wish(
             row.detail = detail.strip() or None
         if priority is not None:
             row.priority = normalize_priority(priority)
+        if evidence:
+            row.evidence_json = json.dumps(merge_evidence(_evidence(row.evidence_json), evidence))
+        if roadmap_id is not None:
+            row.roadmap_id = str(roadmap_id).strip()[:20] or None
+        row.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(row)
+        return serialize(row)
+
+
+async def raise_wish(
+    wish_id: str,
+    *,
+    why: Optional[str] = None,
+    evidence: Any = None,
+    status: Optional[str] = None,
+    roadmap_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Raise one wish by id (the nightly's ``edward wish --id``): the
+    ``why`` goes on its detail, ``evidence`` joins its own, and it counts as
+    wanted once more — unless a ``status`` is given (``done`` when it is
+    built, ``declined``…), which changes it without a bump. None when there
+    is no such wish."""
+    new_status = normalize_status(status) if status else None
+    async with async_session() as session:
+        row = await session.get(WishlistItemModel, wish_id)
+        if row is None:
+            return None
+        line = (why or "").strip()
+        if line:
+            stamp = datetime.utcnow().strftime("%Y-%m-%d")
+            row.detail = ((row.detail or "") + ("\n" if row.detail else "") + f"[{stamp}] {line}").strip()
+        if evidence:
+            row.evidence_json = json.dumps(merge_evidence(_evidence(row.evidence_json), evidence))
+        if roadmap_id:
+            row.roadmap_id = str(roadmap_id).strip()[:20]
+        if new_status is not None:
+            row.status = new_status
+        else:
+            row.times_wanted = (row.times_wanted or 1) + 1
+        row.updated_at = datetime.utcnow()
+        await session.commit()
+        await session.refresh(row)
+        return serialize(row)
+
+
+async def note_wish(wish_id: str, line: str) -> Optional[Dict[str, Any]]:
+    """A dated line on a wish's detail — no bump, no status change (
+    how a commissioned session ended). None when there is no such wish."""
+    text = " ".join((line or "").split())
+    async with async_session() as session:
+        row = await session.get(WishlistItemModel, wish_id)
+        if row is None or not text:
+            return serialize(row) if row is not None else None
+        stamp = datetime.utcnow().strftime("%Y-%m-%d")
+        row.detail = ((row.detail or "") + ("\n" if row.detail else "") + f"[{stamp}] {text}").strip()
         row.updated_at = datetime.utcnow()
         await session.commit()
         await session.refresh(row)

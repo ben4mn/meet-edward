@@ -1,6 +1,6 @@
 "use client";
 
-// The chat view's one screen-reader voice for a turn (review 2026-09-26,
+// The chat view's one screen-reader voice for a turn (
 // aria-live-turn-chatter): each coarse phase once, debounced so fast flips
 // collapse, then how the turn ended. Mounted in ChatWindow, outside the
 // phone bar (display:none on md+) and the composing fold. Words are pure in
@@ -29,8 +29,11 @@ export function TurnAnnouncer({
 
   const phase = coarsePhase(turn);
   const ended = turn && turn.endedAt != null ? turn : null;
-  const finalText = ended ? messages.find((m) => m.id === ended.id)?.content ?? "" : "";
-  const end = ended && endedSeen.current !== ended.id ? endAnnouncement(ended, finalText) : null;
+  const at = ended ? messages.findIndex((m) => m.id === ended.id) : -1;
+  const finalText = messages[at]?.content ?? "";
+  // He may answer with an emoji alone.
+  const reacted = messages[at - 1]?.reactions?.find((r) => r.by === "edward")?.emoji;
+  const end = ended && endedSeen.current !== ended.id ? endAnnouncement(ended, finalText, reacted) : null;
 
   useEffect(() => {
     if (end && ended) {

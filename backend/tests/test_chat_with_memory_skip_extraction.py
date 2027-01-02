@@ -1,13 +1,4 @@
-"""The expression pulse must never extract memories.
-
-The pulse turn in ``edward-surfaces`` consumes a signal pack (recent
-messages, presence, the pet board, calendar), not a conversation. Extracting
-from it produced rows like "no medications were scheduled at the time
-shown", which then raised contradiction flags against Biscuit's real steroid
-schedule (2026-09-05). 22 rows in a week came from that thread.
-
-Retrieval is untouched — the pulse still benefits from memory.
-"""
+"""The expression pulse must never extract memories."""
 
 from __future__ import annotations
 
@@ -67,7 +58,7 @@ async def test_pulse_turn_never_extracts(monkeypatch):
     async def _graph():
         return object()
 
-    # Since Phase 10 the pulse's turn is a surfaces wake: the chat call,
+    # The pulse's turn is a surfaces wake: the chat call,
     # settings and graph live in mind_service.
     import services.mind_service as ms
     monkeypatch.setattr(ms, "chat_with_memory", fake_chat)

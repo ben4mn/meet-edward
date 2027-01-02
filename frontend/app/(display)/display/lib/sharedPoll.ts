@@ -1,4 +1,4 @@
-// One poll per URL for Edward's screen and the hub (2026-09-26).
+// One poll per URL for Edward's screen and the hub.
 //
 // Before this, AlertStrip and useEdwardState each polled
 // /api/display/signals every 2 s — about 40 requests a minute from one tab,

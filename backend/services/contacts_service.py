@@ -1,7 +1,7 @@
 """
 Contacts: the owner's address book, read from the AddressBook SQLite stores.
 
-The SQLite stores are the primary source (2026-10-11): every
+The SQLite stores are the primary source: every
 ``Sources/<uuid>/AddressBook-v22.abcddb`` plus the top-level file, opened
 read-only. ``lookup_contact`` searches names (every word must appear in the
 first, middle, last or nick name or the organisation), ``lookup_handle``

@@ -2,7 +2,7 @@
 
 Edward was built for one person's Mac and household. This page maps what you will need to adapt.
 
-Before this release, Edward ran for months as one owner's assistant on an always-on Mac (a Mac mini makes a good host). Most of what was specific to that home is now a setting: `.env.example` describes every one, `backend/services/owner.py` covers who the owner is, and `backend/services/host_config.py` covers where Edward runs. A few places still assume that first host, and each one is marked in the code with an `ADAPT:` note. This page covers:
+Before it was public, Edward ran for months as one owner's assistant on an always-on Mac (a Mac mini makes a good host). Most of what was specific to that home is now a setting: `.env.example` describes every one, `backend/services/owner.py` covers who the owner is, and `backend/services/host_config.py` covers where Edward runs. A few places still assume that first host, and each one is marked in the code with an `ADAPT:` note. This page covers:
 
 1. [How to find the seams](#1-finding-the-seams)
 2. [Every `ADAPT:` note, by subsystem](#2-every-adapt-note)
@@ -19,7 +19,7 @@ From the checkout:
 ```bash
 grep -rn "ADAPT:" --include='*.py' --include='*.ts' --include='*.tsx' --include='*.sh' \
   --include='*.swift' --include='*.js' \
-  backend frontend scripts companion chrome-extension scriptable | grep -v node_modules
+  backend frontend scripts desktop chrome-extension scriptable | grep -v node_modules
 ```
 
 Every note has the same three parts:
@@ -30,7 +30,7 @@ Every note has the same three parts:
 #   To adapt: <the setting to change, or what to build>
 ```
 
-The line numbers below are from this release. If they drift, the grep is the authority. If you add code that assumes something about your own host, mark it the same way and add a row here.
+The tables below name the files; the grep finds the lines. If you add code that assumes something about your own host, mark it the same way and add a row here.
 
 Some things are settings, so you configure them rather than adapt them:
 
@@ -46,85 +46,79 @@ With `EDWARD_OWNER_NAME` unset, Edward says "the owner". Set it, and he uses you
 
 ## 2. Every ADAPT note
 
-### The model provider
-
-The default provider is the Claude API (`EDWARD_LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`). These two notes apply only if you opt into the Codex fallback.
-
-| Where | What is specific | What to change |
-|---|---|---|
-| `backend/services/codex_chat_model.py:1` | The Codex fallback calls ChatGPT's private backend (`chatgpt.com/backend-api/codex`) with the Codex CLI's OAuth login. It is unofficial, may break at any time and may conflict with OpenAI's terms. | Nothing on the default provider. To use it anyway, set `EDWARD_LLM_PROVIDER=codex`. `OPENAI_API_KEY` switches the fallback to the public OpenAI API. |
-| `backend/services/codex_auth_service.py:1` | Borrows the Codex CLI's login (`~/.codex/auth.json`, or `CODEX_AUTH_PATH`) and its OAuth client id to refresh tokens. | Same as above. |
-
 ### iMessage and the owner's identity
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/imessage_sent.py:13` | Edward sends iMessages as the owner, from the Apple ID that Messages on this Mac is signed into. Edward's own sends are told apart from yours by the chat.db ROWID the send reads back, then by a signature. | Sign Messages into your Apple ID and set `EDWARD_OWNER_HANDLES`. A separate Apple ID for Edward means reworking the echo checks ([prompt D](#d-a-separate-apple-id-or-number-for-edward)). |
-| `backend/services/pings/detect.py:92` | chat.db's `is_from_me` is read as "the owner wrote it". | With a separate Apple ID for Edward, `is_from_me` means Edward. Decide `from_owner` by the sender's handle instead (`owner.owner_handles()`), as in [prompt D](#d-a-separate-apple-id-or-number-for-edward). |
-| `backend/services/heartbeat/listener_imessage.py:110` | Reads `~/Library/Messages/chat.db` (and the AddressBook stores, for names) every 10 s. | Grant Full Disk Access ([§3](#3-macos-permissions)), then turn on **Messages** in Settings → Listening → Configuration. Without the grant, the listener logs the error and stops. |
+| `backend/services/imessage_sent.py` | Edward sends iMessages as the owner, from the Apple ID that Messages on this Mac is signed into. Edward's own sends are told apart from yours by the chat.db ROWID the send reads back, then by a signature. | Sign Messages into your Apple ID and set `EDWARD_OWNER_HANDLES`. A separate Apple ID for Edward means reworking the echo checks ([prompt D](#d-a-separate-apple-id-or-number-for-edward)). |
+| `backend/services/pings/detect.py` | chat.db's `is_from_me` is read as "the owner wrote it". | With a separate Apple ID for Edward, `is_from_me` means Edward. Decide `from_owner` by the sender's handle instead (`owner.owner_handles()`), as in [prompt D](#d-a-separate-apple-id-or-number-for-edward). |
+| `backend/services/heartbeat/listener_imessage.py` | Reads `~/Library/Messages/chat.db` (and the AddressBook stores, for names) as it changes. | Grant Full Disk Access ([§3](#3-macos-permissions)), then turn on **Messages** in Settings → Listening → Configuration. Without the grant, the listener logs the error and stops. |
+| `backend/services/pings/prompt.py` | How open Edward is about you with the people who write to him. It leans on his judgement: helpful, warm, and discreet about what is yours. | Tell him in chat ("don't tell anyone when I'm away"); it becomes a standing instruction he carries into every such turn. Change the prompt only if you want another starting point. |
 
 ### Mail
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/heartbeat/listener_email.py:39` | iCloud mail, and mail from any other Mail.app account, is read from Mail.app's own Envelope Index under `~/Library/Mail/V10`. Mail.app stays open so the index stays fresh. | Grant Full Disk Access and keep Mail.app running. If your macOS keeps the index somewhere else (the `V10` folder changes between releases), set `EDWARD_MAIL_ENVELOPE_INDEX`. Gmail goes through Google's API instead: [gmail-setup.md](gmail-setup.md). |
+| `backend/services/heartbeat/listener_email.py` | iCloud mail, and mail from any other Mail.app account, is read from Mail.app's own Envelope Index under `~/Library/Mail/V10`. Mail.app stays open so the index stays fresh. | Grant Full Disk Access and keep Mail.app running. If your macOS keeps the index somewhere else (the `V10` folder changes between releases), set `EDWARD_MAIL_ENVELOPE_INDEX`. Gmail goes through Google's API instead: [gmail-setup.md](gmail-setup.md). |
 
 ### Calendar and Reminders
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/calendar_service.py:50` | The calendar is read straight from Calendar's private SQLite store. Its schema is undocumented and was checked on one macOS version. | Grant Full Disk Access, or set `EDWARD_CALENDAR_SQLITE=off` to use apple-mcp only. `EDWARD_CALENDAR_DB` points at another copy of the store. If the store can't be read, Edward says so; he never reports an empty day instead. |
-| `backend/services/reminders_service.py:48` | Reminders are read from Reminders' private Core Data stores (`Data-*.sqlite`). | Grant Full Disk Access, or set `EDWARD_REMINDERS_SQLITE=off`. `EDWARD_REMINDERS_DIR` points at another stores directory. |
-| `backend/services/eventkit_service.py:92` | Calendar and Reminders writes go through a small Swift EventKit helper, and macOS has to grant that access to the backend's python. | `setup.sh` builds the helper (or run `bash backend/scripts/build_eventkit.sh`). Then, sitting at the Mac, run `bash backend/scripts/eventkit_request_access.sh` and click Allow. |
+| `backend/services/calendar_service.py` | The calendar is read straight from Calendar's private SQLite store. Its schema is undocumented and was checked on one macOS version. | Grant Full Disk Access, or set `EDWARD_CALENDAR_SQLITE=off` to use apple-mcp only. `EDWARD_CALENDAR_DB` points at another copy of the store. If the store can't be read, Edward says so; he never reports an empty day instead. |
+| `backend/services/reminders_service.py` | Reminders are read from Reminders' private Core Data stores (`Data-*.sqlite`). | Grant Full Disk Access, or set `EDWARD_REMINDERS_SQLITE=off`. `EDWARD_REMINDERS_DIR` points at another stores directory. |
+| `backend/services/eventkit_service.py` | Calendar and Reminders writes go through a small Swift EventKit helper, and macOS has to grant that access to the backend's python. | `setup.sh` builds the helper (or run `bash backend/scripts/build_eventkit.sh`). Then, sitting at the Mac, run `bash backend/scripts/eventkit_request_access.sh` and click Allow. |
 
 ### Integrations
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/mcp_client.py:24` | WhatsApp goes through the whatsapp-mcp project's Go bridge. The bridge runs outside Edward on 127.0.0.1:8080 and is paired once by scanning a QR code from its log. | Install whatsapp-mcp and run its bridge, either in a terminal or as a LaunchAgent of your own. Scan the QR code, then set `MCP_WHATSAPP_ENABLED=true` and `MCP_WHATSAPP_SERVER_DIR`, plus `MCP_WHATSAPP_BRIDGE_LOG` if the bridge logs somewhere other than `/tmp/whatsapp-bridge.log`. |
-| `backend/services/mcp_client.py:37` | apple-mcp is the jxnl/apple-mcp fork, run with bun from a local clone. Calendar, Contacts and Reminders are read from their own databases first; apple-mcp is only the fallback. | Install bun, clone the fork, run `bun install` there, then set `MCP_APPLE_ENABLED=true`. Set `BUN_PATH` (default `~/.bun/bin/bun`) and `MCP_APPLE_DIR` (default `~/apple-mcp`) if they live elsewhere. |
-| `backend/services/html_hosting_service.py:9` | The "publish a page" calls, which are retired, speak one hosting service's small upload API. | Point `HTML_HOSTING_URL` and `HTML_HOSTING_API_KEY` at a host that speaks it, or rewrite the calls. While both are unset, the calls say hosting is not configured. |
-| `backend/routers/alexa.py:18` | **A security gap.** Inbound Alexa requests are not signature-verified. Only the skill id is checked, and an Alexa turn runs as the owner speaking. Anyone who learns the skill id and the URL can run a turn as you. | Leave `ALEXA_SKILL_ID` unset unless you use the skill (the route then answers 503), or add Amazon's request verification ([prompt E](#e-alexa-request-signature-verification)). |
+| `backend/services/mcp_client.py` | WhatsApp goes through the whatsapp-mcp project's Go bridge. The bridge runs outside Edward on 127.0.0.1:8080 and is paired once by scanning a QR code from its log. | Install whatsapp-mcp and run its bridge, either in a terminal or as a LaunchAgent of your own. Scan the QR code, then set `MCP_WHATSAPP_ENABLED=true` and `MCP_WHATSAPP_SERVER_DIR`, plus `MCP_WHATSAPP_BRIDGE_LOG` if the bridge logs somewhere other than `/tmp/whatsapp-bridge.log`. |
+| `backend/services/mcp_client.py` | apple-mcp is the jxnl/apple-mcp fork, run with bun from a local clone. Calendar, Contacts and Reminders are read from their own databases first; apple-mcp is only the fallback. | Install bun, clone the fork, run `bun install` there, then set `MCP_APPLE_ENABLED=true`. Set `BUN_PATH` (default `~/.bun/bin/bun`) and `MCP_APPLE_DIR` (default `~/apple-mcp`) if they live elsewhere. |
+| `backend/services/html_hosting_service.py` | The "publish a page" calls, which are retired, speak one hosting service's small upload API. | Point `HTML_HOSTING_URL` and `HTML_HOSTING_API_KEY` at a host that speaks it, or rewrite the calls. While both are unset, the calls say hosting is not configured. |
 
 ### Edward's computer, browsers and screen
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/computer/rails.py:94` | The protected Homebrew kegs are the reference host's: python@3.12, whose path holds the privacy grants, and postgresql@16, which carries a pgvector built from source. Edward's shell may not write to or upgrade either keg, or Postgres's data directory. | If Homebrew is not at `/opt/homebrew` or `/usr/local`, set `HOMEBREW_PREFIX`. Edit `PROTECTED_FORMULAE` to the Python and Postgres formulae your production runs on. The rails protect those paths and a few others; they don't contain the shell, which runs as you ([below](#not-marked-but-worth-knowing), [prompt G](#g-edward-under-his-own-macos-user)). |
-| `backend/services/toolset/manual.py:27` | The Rails paragraph of the tool manual names those kegs and Postgres on :5432. | Change it together with `rails.py`. `tests/test_manual_rails_are_enforced.py` checks that the manual claims only what is enforced. |
-| `backend/services/browser_ext_service.py:39` | Edward's hands drive Google Chrome on this Mac through an unpacked extension that connects to `ws://127.0.0.1:8000/api/browser/ext`. The socket takes only a direct loopback connection (no proxy or tunnel headers) with the `chrome-extension://` Origin of Edward's own extension: `chrome-extension/manifest.json` carries a fixed public `key`, so its ID is always `appfgnpjahkedldopocalbkoommcalae`, and by default no other ID is accepted. | Off by default. To turn it on, set `EDWARD_CHROME_HANDS=on` and load `chrome-extension/` ([its README](../chrome-extension/README.md)). A fork that changes or removes the manifest's `key` gets another ID: set `EDWARD_CHROME_EXTENSION_ID` to it (comma-separated for several; it replaces the default). The key is public, so the pin keeps out your other extensions, not one built on purpose with the same key. Leave it off on a host where Edward must never touch your browser. |
-| `backend/services/screen_window_service.py:73` | The `/screen` stage is a tab in Google Chrome, found and sized over AppleScript (Finder, System Events). | Keep the hands off and open `/screen` yourself, in any browser on any display. Or have Claude write an equivalent for your browser (Safari, Arc) behind the same `ensure_screen_tab()` seam. |
-| `backend/services/browser_hands.py:692` | `look("screen")` captures this Mac's whole display with `screencapture`. | Grant Screen Recording to the backend's python. Without the grant, `look` answers that it could not capture the display. |
-| `backend/services/media/mediatool.py:25` | Photos, voice messages and videos rely on macOS tools (`sips`, `qlmanage`, `afconvert`, `avconvert`) and a Swift helper compiled on this Mac. | `setup.sh` builds the helper (it needs `xcode-select --install`), or point `EDWARD_MEDIATOOL` at a build. Without it, a video gets a poster frame only and a GIF its first frame. |
+| `backend/services/computer/rails.py` | The protected Homebrew kegs are the reference host's: python@3.12, whose path holds the privacy grants, and postgresql@16, which carries a pgvector built from source. Edward's shell may not write to or upgrade either keg, or Postgres's data directory. | If Homebrew is not at `/opt/homebrew` or `/usr/local`, set `HOMEBREW_PREFIX`. Edit `PROTECTED_FORMULAE` to the Python and Postgres formulae your production runs on. The rails protect those paths and a few others; they don't contain the shell, which runs as you ([below](#not-marked-but-worth-knowing), [prompt G](#g-edward-under-his-own-macos-user)). |
+| `backend/services/toolset/manual.py` | The Rails paragraph of the tool manual names those kegs and Postgres on :5432. | Change it together with `rails.py`. `tests/test_manual_rails_are_enforced.py` checks that the manual claims only what is enforced. |
+| `backend/services/browser_ext_service.py` | Edward's hands drive Google Chrome on this Mac through an unpacked extension that connects to `ws://127.0.0.1:8000/api/browser/ext`. The socket takes only a direct loopback connection (no proxy or tunnel headers) with the `chrome-extension://` Origin of Edward's own extension: `chrome-extension/manifest.json` carries a fixed public `key`, so its ID is always `appfgnpjahkedldopocalbkoommcalae`, and by default no other ID is accepted. | Off by default. To turn it on, set `EDWARD_CHROME_HANDS=on` and load `chrome-extension/` ([its README](../chrome-extension/README.md)). A fork that changes or removes the manifest's `key` gets another ID: set `EDWARD_CHROME_EXTENSION_ID` to it (comma-separated for several; it replaces the default). The key is public, so the pin keeps out your other extensions, not one built on purpose with the same key. Leave it off on a host where Edward must never touch your browser. |
+| `backend/services/screen_window_service.py` | The `/screen` stage is a tab in Google Chrome, found and sized over AppleScript (Finder, System Events). | Keep the hands off and open `/screen` yourself, in any browser on any display. Or have Claude write an equivalent for your browser (Safari, Arc) behind the same `ensure_screen_tab()` seam. |
+| `backend/services/browser_hands.py` | `look("screen")` captures this Mac's whole display with `screencapture`. | Grant Screen Recording to the backend's python. Without the grant, `look` answers that it could not capture the display. |
+| `backend/services/media/mediatool.py` | Photos, voice messages and videos rely on macOS tools (`sips`, `qlmanage`, `afconvert`, `avconvert`) and a Swift helper compiled on this Mac. | `setup.sh` builds the helper (it needs `xcode-select --install`), or point `EDWARD_MEDIATOOL` at a build. Without it, a video gets a poster frame only and a GIF its first frame. |
 
 ### The household hub and pet care
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/hub_service.py:44` | Pets and their care schedule come from a seed file, which is planted once into an empty board. The app has no editor for them. | Copy `backend/hub_seed.example.json`, describe your pets and set `EDWARD_HUB_SEED` to the file. A later edit takes effect only after you clear the `pets` and `care_items` rows. Or build an editor ([prompt A](#a-a-pets-and-care-editor)). |
-| `backend/services/care_watch.py:256` | The late-dose alert watches the timed meds on the hub's board, and pushes once per pet and slot when a dose is 45 min late. | Enter your pets' timed doses in the seed, or set `EDWARD_CARE_WATCH=off` if you have none. |
-| `frontend/app/(display)/hub/components/HubRoot.tsx:8` | The hub is laid out for one device: a 1280×720 touchscreen kiosk (a Raspberry Pi with a 7" display running Chromium against `/hub`). | Any kiosk-mode browser on `/hub` works ([pi-hub-setup.md](pi-hub-setup.md)). For another screen size, have Claude rework `hub.css`. |
-| `scripts/health_check.sh:441` | The deep check assumes a dedicated kiosk polls `/api/hub/*` all day, and reports a kiosk that has been silent for 6 h. | Set `EDWARD_HEALTH_HUB_KIOSK=1` to turn the check on. If your kiosk polls other routes, change `HUB_KIOSK_REQUEST`. |
+| `backend/services/hub_service.py` | Pets and their care schedule come from a seed file, which is planted once into an empty board. The app has no editor for them. | Copy `backend/hub_seed.example.json`, describe your pets and set `EDWARD_HUB_SEED` to the file. A later edit takes effect only after you clear the `pets` and `care_items` rows. Or build an editor ([prompt A](#a-a-pets-and-care-editor)). |
+| `backend/services/care_watch.py` | The late-dose alert watches the timed meds on the hub's board, and pushes once per pet and slot when a dose is 45 min late. | Enter your pets' timed doses in the seed, or set `EDWARD_CARE_WATCH=off` if you have none. |
+| `frontend/app/(display)/hub/components/HubRoot.tsx` | The hub is laid out for one device: a 1280×720 touchscreen kiosk (a Raspberry Pi with a 7" display running Chromium against `/hub`). | Any kiosk-mode browser on `/hub` works ([pi-hub-setup.md](pi-hub-setup.md)). For another screen size, have Claude rework `hub.css`. |
+| `scripts/health_check.sh` | The deep check assumes a dedicated kiosk polls `/api/hub/*` all day, and reports a kiosk that has been silent for 6 h. | Set `EDWARD_HEALTH_HUB_KIOSK=1` to turn the check on. If your kiosk polls other routes, change `HUB_KIOSK_REQUEST`. |
 
 ### The phone widget
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/graph/tools.py:3948` | The widget manual assumes one large Scriptable widget on an iPhone (`scriptable/edward-widget.js` fetching `GET /api/widget?token=…`). | Edit the "LARGE home screen widget" line for the widget size you use, or drop the widget tools. |
+| `backend/services/graph/tools.py` | The widget manual assumes one large Scriptable widget on an iPhone (`scriptable/edward-widget.js` fetching `GET /api/widget?token=…`). | Edit the "LARGE home screen widget" line for the widget size you use, or drop the widget tools. |
 
 ### Sign-in and the network
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `backend/services/auth_service.py:155` | The session cookie is `Secure`, which assumes HTTPS in front of Edward (a tunnel or a reverse proxy). Browsers also accept it from `http://localhost`. | Serve Edward over HTTPS, or set `EDWARD_COOKIE_SECURE=off` for a plain-HTTP LAN you trust. A kiosk on the LAN can use a browser flag instead ([pi-hub-setup.md](pi-hub-setup.md#signing-the-kiosk-in)). |
+| `backend/services/auth_service.py` | The session cookie is `Secure`, which assumes HTTPS in front of Edward (a tunnel or a reverse proxy). Browsers also accept it from `http://localhost`. | Serve Edward over HTTPS, or set `EDWARD_COOKIE_SECURE=off` for a plain-HTTP LAN you trust. A kiosk on the LAN can use a browser flag instead ([pi-hub-setup.md](pi-hub-setup.md#signing-the-kiosk-in)). |
 
 ### Operations
 
 | Where | What is specific | What to change |
 |---|---|---|
-| `scripts/install-launchagents.sh:82` | The nightly backup runs under the real path of the python3.12 behind `backend/.venv`, so one Full Disk Access grant covers both chat.db and a removable backup drive. | Grant that path Full Disk Access (the installer prints it) if backups go to a `/Volumes` drive. `EDWARD_FDA_PYTHON` picks another interpreter. Re-run the installer after `brew upgrade python@3.12`. |
-| `backend/scripts/run_backup_with_fda.py:15` | The same grant, seen from the backup script's side. | As above. Details are in [BACKUP.md](../backend/scripts/BACKUP.md). |
-| `backend/start-graph-worker.sh:10` | The knowledge graph (Graphiti + Kuzu) is optional and off. While `GRAPHITI_ENABLED` is unset, the worker sleeps 30 s and exits, so launchd backs off instead of looping. Ingestion is a second switch: the reference host kept it off while it chased Kuzu crashes during ingestion. | Set `GRAPHITI_ENABLED=true` (every new memory is queued, and the worker starts) and `GRAPHITI_INGEST_ENABLED=true` (the worker drains the queue into the graph), then run `bash scripts/install-launchagents.sh --with-graph`. Without the second, the worker answers searches from an empty graph and the queue only grows. Each memory takes the worker 80–130 s and a few calls on the `background` route, inside the daily spend cap; a row that crashes the worker three times is set aside as failed. `POST /api/memory/graph/backfill` queues the memories you already have. |
+| `scripts/install-launchagents.sh` | The nightly backup runs under the real path of the python3.12 behind `backend/.venv`, so one Full Disk Access grant covers both chat.db and a removable backup drive. | Grant that path Full Disk Access (the installer prints it) if backups go to a `/Volumes` drive. `EDWARD_FDA_PYTHON` picks another interpreter. Re-run the installer after `brew upgrade python@3.12`. |
+| `backend/scripts/run_backup_with_fda.py` | The same grant, seen from the backup script's side. | As above. Details are in [BACKUP.md](../backend/scripts/BACKUP.md). |
+
+### Edward for Mac
+
+Nothing to change in the code. The app asks for your Edward's address, and `EDWARD_BUNDLE_PREFIX` and `EDWARD_TEAM_ID` name and sign your own build ([desktop.md](architecture/desktop.md#building-it)). His body is drawn from the same files as the web's, so a new look goes into both.
 
 ### Not marked, but worth knowing
 
@@ -134,7 +128,7 @@ The default provider is the Claude API (`EDWARD_LLM_PROVIDER=anthropic` with `AN
 - **Ports.** The backend is on :8000 and the frontend on :3000 (the frontend's LaunchAgent pins `next start -p 3000`). The extension's socket address is written into `chrome-extension/background.js` (`BACKEND_WS`), and Edward's shell is refused TCP to both ports on any address (`APP_PORTS` in `backend/services/computer/rails.py`), so moving either port means changing those two as well. His shell is also refused the WhatsApp bridge's port (`WHATSAPP_BRIDGE_ADDR` in `backend/services/mcp_client.py`, default 8080) and both of Edward's Postgres clusters (:5432, :5433). The backend listens on every interface so a hub on your network can reach it; to keep it to this Mac, set `EDWARD_BACKEND_HOST=127.0.0.1`.
 
 - **Edward runs as your macOS user, and his sandbox is not a wall.** On the reference host the backend and Edward's shell ran as the owner. The Seatbelt profile protects specific things (the live checkout, his own credentials, Postgres' files and the protected kegs, his own API, the databases and the WhatsApp bridge) and stops accidents, but the shell can still write the rest of your home and Homebrew's prefix: shell startup files, `~/Library/LaunchAgents`, `node`, caches the backend loads from. Code planted there runs as you, outside the sandbox, at the next login or restart. The full list is in [computer.md](architecture/computer.md#what-the-sandbox-does-not-prevent). For real isolation, run Edward under his own macOS user ([prompt G](#g-edward-under-his-own-macos-user)); short of that, keep friends' pings on their default (no shell, no Chrome, no screens; `EDWARD_FRIENDS_FULL_TOOLSET` stays off) and point him only at pages and files you'd run yourself.
-- **The launchers ignore `~/.local/bin` and `~/bin`.** The LaunchAgents and the start scripts search `/usr/bin:/bin:/usr/sbin:/sbin` first, then Postgres 16's tools and Homebrew (`edward_service_path` in `scripts/lib/edward-env.sh`), so a program Edward's shell planted in your home never runs in their place. A tool you installed only in `~/.local/bin` (the `codex` CLI, `uvx` from its standalone installer, the `claude` CLI) is not found by the backend: install it with Homebrew, or link it into Homebrew's `bin`.
+- **The launchers ignore `~/.local/bin` and `~/bin`.** The LaunchAgents and the start scripts search `/usr/bin:/bin:/usr/sbin:/sbin` first, then Postgres 16's tools and Homebrew (`edward_service_path` in `scripts/lib/edward-env.sh`), so a program Edward's shell planted in your home never runs in their place. A tool you installed only in `~/.local/bin` (`uvx` from its standalone installer, the `claude` CLI) is not found by the backend: install it with Homebrew, or link it into Homebrew's `bin`.
 - **The backend reads `.env` itself.** The start scripts no longer export `.env` into the backend's start-up environment, which other processes of your user can read; a setting in your shell's environment now wins over `.env`, and a `.env` in `backend/` is not read (move it to the repo root).
 
 ---
@@ -181,6 +175,7 @@ This is why Edward's own shell may not write to or upgrade the python@3.12 keg. 
 
 Open Claude Code in your checkout. `CLAUDE.md` loads by itself, and it carries the house rules:
 
+- Tools, not rules, and One Edward: the two ideas every change is measured against ([architecture/README.md](architecture/README.md#tools-not-rules)).
 - Every change starts with a failing test.
 - Backend tests run only through `scripts/with-test-db-lock.sh` on the test cluster (:5433), never against the live database.
 - Update the `docs/architecture/` file of any subsystem you change. `backend/tests/test_doc_lint.py` fails when a doc names a path or route that does not exist.
@@ -201,7 +196,7 @@ owner can add, change and retire pets and care items without touching the databa
   at_time required for timed, window am|pm, kind feeding|med|supplement,
   needs_review, bundle_with pointing at a real slot.
 - Frontend: put the editor in the owner's Edward tab (the House room), not on
-  /hub/settings. The hub is a shared panel with no PIN, and nothing that changes
+  the hub's Settings app. The hub is a shared panel with no PIN, and nothing that changes
   data belongs there until it has one. Add the new panel slug to ROOM_SLUGS in
   frontend/components/settings/settingsRooms.ts and to settingsIndex.ts.
 - Keep the hub's design rules (docs/architecture/hub.md): window items never go
@@ -251,11 +246,11 @@ applied, bash fails closed.
 ```text
 Edward is kept alive by LaunchAgents that scripts/install-launchagents.sh writes
 (labels <EDWARD_LAUNCHD_PREFIX>.backend, .frontend, .healthcheck, .healthcheck-deep,
-.backup, .memory-report, optional .graph-worker). I want the same on a host with
+.backup, .memory-report). I want the same on a host with
 systemd.
 
 - Write scripts/install-systemd-units.sh mirroring the installer's options
-  (--with-graph, --without-backup, --dry-run, --uninstall). Use user units:
+  (--without-backup, --dry-run, --uninstall). Use user units:
   backend (backend/start.sh) and frontend (frontend/run-launchd.sh) with
   Restart=always and RestartSec=10, plus timers for health_check.sh every 5 min,
   health_check.sh --deep at 08:00, the backup at 03:30
@@ -305,29 +300,24 @@ TWILIO_AUTH_TOKEN is set, and answer only the owner's own numbers unless
 EDWARD_TWILIO_ANSWER_ANYONE=on.)
 ```
 
-### E. Alexa request signature verification
+### E. A PIN for the household hub
 
 ```text
-POST /api/alexa (backend/routers/alexa.py) is public and checks only the skill id,
-and an Alexa turn runs as the owner speaking: anyone who learns the skill id and
-the URL can run a turn as me. Read the ADAPT note there, then add Amazon's
-request verification before process_alexa_request runs:
+The household hub (/hub) is signed in with the owner's full session, so anyone who
+leaves the kiosk for the desktop and opens the browser is in the owner's Edward. Give
+the hub a session of its own.
 
-- The SignatureCertChainUrl header: https, host s3.amazonaws.com (case-insensitive),
-  path starting /echo.api/ (after normalising), port 443 if given.
-- Download the PEM chain from it (cache it by URL until it expires; bounded
-  timeout, httpx). Check the leaf is in date, that its SANs include
-  echo-api.amazon.com, and that the chain verifies to a trusted root.
-- Verify the Signature-256 header (base64 RSA-SHA256) over the raw request body
-  bytes, read before any JSON parsing.
-- Reject a request.timestamp more than 150 seconds from now.
-- Any failure answers 400 and runs nothing. Keep the 503 when ALEXA_SKILL_ID is unset.
-- Use the cryptography package (already installed through python-jose[cryptography]).
-- Tests first, in a new tests/test_alexa_signature.py: a locally generated CA and
-  leaf stand in for Amazon's (inject the trust root), plus cases for a bad URL, a
-  tampered body, an expired cert and a stale timestamp. No network in tests.
-- Then update docs/alexa-setup.md ("Known limitations"), the ADAPT note,
-  docs/architecture/integrations.md and docs/ADAPTING.md.
+- Model it on the photo door (backend/services/photo_door_auth.py): its own cookie,
+  its own secret in .env, off while unset, and a gate in the auth middleware that lets
+  that cookie reach only what /hub reads and writes (/api/hub/*, the hub's voice
+  turns as hub_voice, the display and presence reads the page makes). Everything else
+  answers 401 to it. Fail closed: a new route is not reachable until it is listed.
+- A short PIN needs the login limiter (routers/auth.py) and its own ceiling.
+- The owner's own session keeps working on /hub, so nothing changes for an
+  existing install.
+- Tests first: every route the hub uses answers with the hub's cookie, and a sample
+  of the owner's routes (chat, memories, settings, messages) refuses it.
+- Docs: docs/architecture/auth-and-pwa.md, hub.md, docs/pi-hub-setup.md, this row.
 ```
 
 ### F. Your own browser for the screen
@@ -414,30 +404,32 @@ Everything below ships switched off (or does nothing until you configure it), so
 | Holding outward calls from tainted turns for approval | `EDWARD_TAINT_APPROVALS=off` | `shadow` (log what would be held), then `on` |
 | Edward's shell, editor, your Chrome and the screens in a friend's ping | Off: a friend's ping gets an honest `Tool error:` for them, and `look` only at what was sent, a link or his own browser (your own pings keep everything) | `EDWARD_FRIENDS_FULL_TOOLSET=on`. A friend's message is untrusted text and the shell runs as you ([pings.md](architecture/pings.md#the-reply-turn)) |
 | The hub's pets and care | The board starts empty | `EDWARD_HUB_SEED` (copy `backend/hub_seed.example.json`) |
-| The hub's people | Just you | `EDWARD_HOUSEHOLD`, comma-separated, you first. The who-toggle shows from two people. |
+| The hub's people | Just you | `EDWARD_HOUSEHOLD`, comma-separated, you first. |
 | The household photo door (`/photos`, a photos-only second login) | Off: login 403, other door routes 404 | `PHOTO_DOOR_PASSWORD_HASH` (a bcrypt hash, single-quoted in `.env`) |
-| Counting down prepaid credits | Off | Set both `EDWARD_CREDITS_START_USD` and `EDWARD_CREDITS_START_DATE` |
-| The Codex fallback | Off: the Claude API is the provider | `EDWARD_LLM_PROVIDER=codex` (unofficial, at your own risk) |
-| The knowledge graph | Off | `GRAPHITI_ENABLED=true` and `GRAPHITI_INGEST_ENABLED=true` (both: the first queues memories, the second fills the graph from the queue), then `bash scripts/install-launchagents.sh --with-graph` |
+| Every rail at once | `EDWARD_GUARDRAILS=on` | `off` refuses and holds nothing: no sandbox, no secret scan, no recipient rule, no limits on friends' pings. Money in a browser stays refused. Read [trust-boundary.md](architecture/trust-boundary.md) first |
+| Phone calls | Off: the `call` tool says calls are not set up | An ElevenLabs agent on your Twilio number: `backend/scripts/provision_calls.py` prints what to add ([integrations.md](architecture/integrations.md)) |
+| A backup model while your Claude credit is out | Off | `OPENROUTER_API_KEY` (and `EDWARD_BACKUP_MODEL` for another model) |
+| Building changes to himself | Nothing to run it with | Claude Code on the host Mac, signed in ([evolution.md](architecture/evolution.md#what-it-needs)) |
+| A copy of his changes on GitHub | Nothing leaves this Mac | Point `origin` at a **private** repository of your own and sign in `gh`. He never pushes to a public one |
+| Joining a conversation nobody asked him into | `EDWARD_PROACTIVE_REPLIES=off` | `shadow`, then `on` (with `EDWARD_PROACTIVITY=notice`) |
 | apple-mcp (Notes, Maps, a fallback for Calendar, Contacts and Reminders) | Off | `MCP_APPLE_ENABLED=true` (see its row above) |
 | WhatsApp | Off | `MCP_WHATSAPP_ENABLED=true` and a running bridge |
 | Twilio SMS/WhatsApp (a number of Edward's own) | Unconfigured. The webhooks refuse every request until `TWILIO_AUTH_TOKEN` is set, and then accept only correctly signed ones. Even then only your own numbers (`EDWARD_OWNER_HANDLES`) get an answer; anyone else's text is held in the ledger (`twilio_inbound`), unanswered. | `TWILIO_*`; `EDWARD_TWILIO_ANSWER_ANYONE=on` answers everyone, at a risk ([.env.example](../.env.example)) |
-| The Alexa skill (inbound) | Off: the route answers 503 | `ALEXA_SKILL_ID` ([alexa-setup.md](alexa-setup.md); mind the security gap) |
+| The Alexa skill (inbound) | Off: the route answers 503 | `ALEXA_SKILL_ID` ([alexa-setup.md](alexa-setup.md)). Anyone who can talk to your Echo then asks as you |
 | Echo announcements through Home Assistant | Off | `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` |
 | Hosted pages | Off | `HTML_HOSTING_URL` and `HTML_HOSTING_API_KEY` |
 | Voice (listening and speaking) | Off | `ELEVENLABS_API_KEY` (and `ELEVENLABS_VOICE_ID`) |
 | Web Push to your phone | Off | `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (`npx web-push generate-vapid-keys`), then allow notifications in the app |
-| A daily cap on Edward's own pushes | None | `EDWARD_PUSH_BUDGET=<n>` |
 | Brave search | Not used while Anthropic's server web tools are on | `BRAVE_SEARCH_API_KEY` with `EDWARD_SERVER_WEB_TOOLS=off` |
 | A tunnel in the health check | Not checked | `EDWARD_TUNNEL_LABEL` (the tunnel's LaunchAgent label) and `EDWARD_PUBLIC_BASE_URL` |
 | Deep health checks for a hub kiosk and for mail | Off | `EDWARD_HEALTH_HUB_KIOSK=1`, `EDWARD_HEALTH_EMAIL=1` |
-| Coding sessions and workers (Codex) | Dormant: their tools are not in the toolset | None in this release (see `docs/architecture/codex-and-orchestrator.md`) |
 
 These are **on** by default. Know them before you leave Edward running:
 
 - **The daily spend cap**, $5 over your local day (`EDWARD_DAILY_SPEND_CAP_USD`). Background work stops at 60 % of it, Edward's own turns at the cap, and your own turns may run up to $3 past it.
 - **Quiet hours**, 22:00–07:00 (`EDWARD_QUIET_HOURS=22-7`; equal hours mean none). Pushes and spoken lines are held during them.
-- **Two scheduled wakes a day.** A silent nightly at 03:00, skipped when nothing happened, and one budgeted free-time run at 13:00 (about $0.50 at most) for his screen and his own projects. The free-time run reaches nobody.
+- **Wakes of his own.** A nightly at 03:00, skipped when nothing happened. In between he chooses when to look again, and if he has done no real work for `EDWARD_WAKE_FLOOR_HOURS` (3) he is given one wake of free time. All of it runs inside the daily cap. Raise the floor for a quieter, cheaper Edward.
+- **Improving himself** (`EDWARD_SELF_DEPLOY=on`). Once Claude Code is signed in, he builds changes to his own code, and one that passes the tests goes live here; you hear afterwards. It goes back by itself if it breaks, and `agents undo` takes it out. `off` leaves the last step to you. Commit your own edits to the checkout: he refuses to go live over uncommitted ones ([evolution.md](architecture/evolution.md)).
 - **The surfaces pulse.** A check every 15 minutes that runs a model turn only when the board, the calendar, a screen or the widget changed.
 - **The nightly backup** at 03:30 to `~/edward-backups`, on the same disk, unless you install with `--without-backup` or point `EDWARD_BACKUP_DIR` elsewhere ([BACKUP.md](../backend/scripts/BACKUP.md)). The folder is 700 and every dump 600: readable by your macOS user alone.
 - **The late-dose alert** (`EDWARD_CARE_WATCH=on`). It has nothing to watch until the hub has timed care items.

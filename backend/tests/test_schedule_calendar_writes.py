@@ -1,17 +1,4 @@
-"""``schedule`` changes Ellis's calendar and Reminders when they ask (2026-10-11).
-
-Few restrictions on Edward, by design: reads
-— the calendar and the open Reminders — are open in every turn on every
-surface. Writes — add, move or change, delete an event (inviting people
-included); add, check off, delete a reminder — happen when Ellis is the one
-asking: one predicate, ``TurnPolicy.may_change_owners_calendar()``, so letting
-Edward act on his own initiative later is one line. The household hub's
-voice is not Ellis, a friend's ping is not Ellis, and no wake, pulse or event
-Edward set for himself is Ellis.
-
-The EventKit helper is stubbed throughout (``eventkit_service``'s typed
-helpers); nothing here reaches EventKit, Calendar or Reminders.
-"""
+"""``schedule`` changes Ellis's calendar and Reminders when they ask."""
 
 from __future__ import annotations
 
@@ -106,44 +93,42 @@ class TestTheOnePredicate:
     def test_owners_own_turns_may(self, source):
         assert P.default_policy(source).may_change_owners_calendar() is True
 
-    @pytest.mark.parametrize("source", ["hub_voice", "mind", "pulse", "heartbeat", "worker", "background",
-                                        "twilio", "ping"])
+    @pytest.mark.parametrize("source", ["hub_voice", "mind", "pulse", "heartbeat", "worker"])
+    def test_his_own_turns_and_the_house_wait_for_an_ask_unless_free(self, source, monkeypatch):
+        assert P.default_policy(source).may_change_owners_calendar() is False
+        monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+        assert P.default_policy(source).may_change_owners_calendar() is True
+
+    @pytest.mark.parametrize("source", ["background", "twilio", "ping"])
     def test_nobody_else_may(self, source):
         assert P.default_policy(source).may_change_owners_calendar() is False
 
     def test_a_friends_ping_may_not(self):
         assert FRIEND.may_change_owners_calendar() is False
 
-    def test_a_task_owner_scheduled_may_and_edwards_own_may_not(self, monkeypatch):
+    def test_a_task_owner_scheduled_may_and_edwards_own_only_when_free(self, monkeypatch):
         from services import llm_spend
 
         monkeypatch.setattr(llm_spend, "in_own_work", lambda: False)
         assert P.default_policy("scheduled_event").may_change_owners_calendar() is True
         monkeypatch.setattr(llm_spend, "in_own_work", lambda: True)
         assert P.default_policy("scheduled_event").may_change_owners_calendar() is False
+        monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+        assert P.default_policy("scheduled_event").may_change_owners_calendar() is True
 
-    def test_it_is_owner_asked_today(self):
-        """One line to flip later: today it is exactly ``owner_asked``."""
+    def test_it_follows_acts_freely(self):
         assert P.TurnPolicy(source="x", owner_asked=True).may_change_owners_calendar() is True
         assert P.TurnPolicy(source="chat", owner_asked=False).may_change_owners_calendar() is False
 
 
 class TestRefusedOutsideOwnersTurn:
-    @pytest.mark.parametrize("policy", [HUB, FRIEND, MIND, PULSE], ids=["hub_voice", "friend_ping", "mind", "pulse"])
+    @pytest.mark.parametrize("policy", [FRIEND], ids=["friend_ping"])
     @pytest.mark.parametrize("action", WRITES)
     async def test_refused_and_the_helper_is_never_called(self, helper, no_hints, policy, action):
         with pytest.raises(ToolFailure) as exc:
             await run(policy, action=action, what="Dentist", start="2026-10-12T09:00:00", when="2026-10-12T09:00:00",
                       id="cal-U1-813456000" if action.startswith("event") else "rem-R1")
         assert str(exc.value) == S.CHANGE_REFUSAL
-        assert helper.calls == []
-
-    async def test_edwards_own_scheduled_event_is_refused(self, helper, no_hints, monkeypatch):
-        from services import llm_spend
-
-        monkeypatch.setattr(llm_spend, "in_own_work", lambda: True)
-        with pytest.raises(ToolFailure, match="isn't theirs"):
-            await run(P.default_policy("scheduled_event"), action="event_add", what="x", start="2026-10-12")
         assert helper.calls == []
 
     async def test_a_friends_ping_scope_leaves_it_to_the_policy(self):
@@ -203,7 +188,7 @@ class TestEventAdd:
         """``end`` for an all-day event is the inclusive last day (the
         docstring says so), and the reply's span comes from what was asked,
         not the helper's in-memory end — midnight of the last day, which
-        read as one day short (review 2026-10-11)."""
+        read as one day short."""
         assert "end = last day" in S.schedule.description
         helper.replies["event_add"] = event_reply(start="2026-10-12T05:00:00Z", end="2026-10-14T05:00:00Z",
                                                   all_day=True)
@@ -230,7 +215,7 @@ class TestEventAdd:
     async def test_invitees_are_said_as_far_as_the_helper_can_see(self, helper):
         """A saved invitee is on the event Calendar kept; whether its server
         then sent the invitation the helper can't see, so the reply never
-        says "Invited" (review 2026-10-11)."""
+        says "Invited"."""
         helper.replies["event_add"] = {
             **event_reply(), "attendees_saved": ["a@b.com", "g@h.com"], "attendees_unverified": ["e@f.com"],
             "attendees_failed": [{"email": "c@d.com", "reason": "Calendar didn't keep the invitee"}]}
@@ -275,7 +260,7 @@ class TestEventAdd:
 
     async def test_an_unknown_outcome_says_read_before_trying_again(self, helper):
         """A timeout or a crash after the save may have added it: saying it
-        didn't happen invites a retry and a duplicate (review 2026-10-11)."""
+        didn't happen invites a retry and a duplicate."""
         helper.replies["event_add"] = ek.EventKitOutcomeUnknown("the EventKit helper took longer than 20s")
         with pytest.raises(ToolFailure) as exc:
             await run(OWNER, action="event_add", what="Dentist", start="2026-10-12T09:00:00")
@@ -420,7 +405,7 @@ class TestEventUpdateAndDelete:
 class TestRepeatingEvents:
     """``span=future`` reaches that repeat and every one after it ("cancel my
     weekly gym class", "move standup to 10 from now on"); the default is that
-    one only, and the reply says it repeats (review 2026-10-11)."""
+    one only, and the reply says it repeats."""
 
     def test_the_docstring_teaches_it(self):
         assert "span=future" in S.schedule.description
@@ -575,7 +560,7 @@ class TestReads:
 
     async def test_a_list_that_doesnt_exist_is_said(self, monkeypatch):
         """Never "No open reminders in Groceries" for a list Ellis doesn't have
-        (a typo, or Groceries vs Shopping; review 2026-10-11)."""
+       ."""
         from services import reminders_service as rs
 
         async def empty(**kw):
@@ -646,11 +631,11 @@ def test_the_work_rail_summary_names_each_write():
     assert summary("schedule", {"action": "reminder_complete", "id": "rem-1"}) == "reminder_complete: rem-1"
 
 
-def test_the_manual_says_it_changes_them_when_owner_asks():
+def test_the_manual_says_when_he_changes_them():
     from services.toolset.manual import TOOL_MANUAL
 
-    assert ("- schedule — remind, run a task later, wake yourself (kind=wake); list, cancel; read Ellis's calendar and "
-            "Reminders, and change them when they ask.") in TOOL_MANUAL
+    assert ("- schedule — remind, run a task later, wake yourself (kind=wake); list, cancel; read Ellis's calendar "
+            "and Reminders, and change them when they ask.") in TOOL_MANUAL
 
 
 class TestTheJournal:

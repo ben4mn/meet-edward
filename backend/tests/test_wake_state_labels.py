@@ -1,7 +1,7 @@
-"""``/api/mind/now`` for the new reasons (proactivity spec §5.2, 2026-10-11).
+"""``/api/mind/now`` for the new reasons.
 
 A ``speak`` wake's closing line is what he told Ellis — the claim of a
-noticing, which never reaches a glanceable surface (spec §2.3(d), §6). The
+noticing, which never reaches a glanceable surface. The
 presence sheet, Today's hero and the Mac's stage read these rows, so a
 speak row's line is the fixed one the stage lane uses. The nightly is
 labelled as the nightly reflection.
@@ -28,8 +28,17 @@ def _now(recent):
 def test_a_speak_rows_claim_never_reaches_a_glanceable_surface():
     body = _now([{"at": "2026-10-11T13:59:00Z", "source": "speak", "outcome": "acted",
                   "note": "Told Ellis Rowan's text about the surprise party needs a call back."}])
-    assert body["last"]["line"] == wake_state.SPEAK_LINE == "Something came up — I left a note."
-    assert "Rowan" not in str(body) and "party" not in str(body)
+    assert body["last"]["line"] == wake_state.SPEAK_LINE == "Something came up — I looked into it"
+    assert "party" not in str(body)
+
+
+def test_a_speak_row_says_what_he_decided_never_why():
+    quiet = wake_state.SPEAK_QUIET_LINE
+    assert quiet == "Something came up — I looked, and it can wait"
+    for note in ("DROP: he already paid Parker.", "Checked the thread. LEFT: it's routine."):
+        assert _now([{"at": "2026-10-11T13:59:00Z", "source": "speak", "outcome": "left_alone",
+                      "note": note}])["last"]["line"] == quiet
+    assert wake_state.speak_line("I'd DROP it, but told Ellis.") == wake_state.SPEAK_LINE
 
 
 def test_a_speak_row_with_no_line_stays_empty_and_others_keep_theirs():

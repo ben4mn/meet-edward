@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests for setup.sh's .env writing: what it writes must read back
 # unchanged through bash `source` (an owner's own shell), python-dotenv (the
-# backend and the graph worker, which load .env themselves) and
+# backend, which loads .env itself) and
 # scripts/lib/edward-env.sh (backend/start.sh and the scripts launchd runs). And its
 # machine check: an Intel Mac, a Rosetta shell or an x86_64 python stops it
 # before anything is installed. Nothing here installs anything or touches
@@ -54,10 +54,10 @@ roundtrip "a time zone" "America/Argentina/Buenos_Aires"
 [ -n "$PYDOTENV" ] || echo "  skip - python-dotenv checks (no python with dotenv; set EDWARD_TEST_PYTHON)"
 
 echo "set_env edits in place:"
-printf 'ANTHROPIC_API_KEY=\nEDWARD_LLM_PROVIDER=codex\n' > "$EDWARD_SETUP_ENV_FILE"
-set_env EDWARD_LLM_PROVIDER anthropic
-check "replaces an existing value" "$(current EDWARD_LLM_PROVIDER)" "anthropic"
-check "one line, not two" "$(grep -c '^EDWARD_LLM_PROVIDER=' "$EDWARD_SETUP_ENV_FILE")" "1"
+printf 'ANTHROPIC_API_KEY=\nEDWARD_PROACTIVITY=shadow\n' > "$EDWARD_SETUP_ENV_FILE"
+set_env EDWARD_PROACTIVITY notice
+check "replaces an existing value" "$(current EDWARD_PROACTIVITY)" "notice"
+check "one line, not two" "$(grep -c '^EDWARD_PROACTIVITY=' "$EDWARD_SETUP_ENV_FILE")" "1"
 set_env TIMEZONE Europe/Paris
 check "appends a missing key" "$(tail -1 "$EDWARD_SETUP_ENV_FILE")" "TIMEZONE=Europe/Paris"
 check "the file stays private" "$(stat -f %Lp "$EDWARD_SETUP_ENV_FILE" 2>/dev/null || stat -c %a "$EDWARD_SETUP_ENV_FILE")" "600"
@@ -70,10 +70,9 @@ case "$OUT" in *"by hand"*) ok "says to set it by hand";; *) nope "says to set i
 
 echo "the template setup.sh copies:"
 EX="$REPO/.env.example"
-for key in EDWARD_OWNER_NAME ANTHROPIC_API_KEY EDWARD_LLM_PROVIDER TIMEZONE; do
+for key in EDWARD_OWNER_NAME ANTHROPIC_API_KEY TIMEZONE; do
     check "$key is a live line in .env.example" "$(grep -cE "^${key}=" "$EX")" "1"
 done
-check "the example's provider is anthropic" "$(edward_dotenv_get EDWARD_LLM_PROVIDER "$EX")" "anthropic"
 check "the example holds no key" "$(edward_dotenv_get ANTHROPIC_API_KEY "$EX")" ""
 check "bash can source the example" "$(bash -c 'set -a; . "$1" >/dev/null 2>&1 && echo yes' _ "$EX")" "yes"
 
@@ -176,6 +175,14 @@ contains "the backend not up yet (a first start): the line is there" "$(print_ne
 STATUS_BODY='<html>502 Bad Gateway</html>'
 check "an odd answer -> unknown" "$(edward_password_state)" "unknown"
 unset -f curl
+
+echo "improving himself:"
+contains "no Claude Code: the closing steps say how to get it" \
+    "$(HOME="$TMP/nohome"; PATH=/usr/bin:/bin; print_next_steps false p /x)" "install it (https://claude.com/claude-code)"
+mkdir -p "$TMP/cc"; printf '#!/bin/bash\n[ "$1 $2" = "auth status" ] && exit "${CC_RC:-0}"\n' > "$TMP/cc/claude"; chmod +x "$TMP/cc/claude"
+check "signed in -> says so" "$(PATH="$TMP/cc:$PATH" claude_step)" "installed and signed in."
+check "signed out -> says what to do" "$(CC_RC=1 PATH="$TMP/cc:$PATH"; export CC_RC; claude_step)" "installed; run claude once and sign in."
+check "the test cluster is made unless --no-test-db" "$(grep -c '^WITH_TEST_DB=true' "$REPO/setup.sh")/$(grep -c -- '--no-test-db) WITH_TEST_DB=false' "$REPO/setup.sh")" "1/1"
 check "restart.sh prints the shared line" "$(grep -c 'EDWARD_SETUP_CODE_NOTE' "$REPO/restart.sh")" "1"
 check "the installer prints the shared line" "$(grep -c 'edward_setup_code_note' "$REPO/scripts/install-launchagents.sh")" "1"
 check "setup.sh's next steps come from the function" "$(grep -c '^print_next_steps "\$WITH_AGENTS"' "$REPO/setup.sh")" "1"

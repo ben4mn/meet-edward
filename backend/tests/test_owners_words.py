@@ -1,8 +1,8 @@
-"""Ellis steers Edward from iMessage (proactivity spec §2.8 G5, §3.2.6; P1, 2026-10-11).
+"""Ellis steers Edward from iMessage.
 
 Ellis's own ``@Edward …`` text in any chat — "stop pushing me about soccer" —
 is Ellis speaking, and becomes a standing instruction the speaker and every
-wake obey. AREA 3's runner calls ``memory_service.remember_owners_words``
+wake obey. the runner calls ``memory_service.remember_owners_words``
 after a ping turn whose ping is Ellis's own; it extracts **only Ellis's text**
 (never the thread, never a friend's line) under the ``chat`` profile with
 ``turn_source="owner_ping"``, one of ``OWNER_SPEAKS_SOURCES``, so the row is
@@ -96,6 +96,29 @@ async def test_only_owners_own_text_is_read(monkeypatch):
     (messages, conv, kw) = calls[0]
     assert messages == [{"role": "user", "content": "@Edward only push me about travel"}]
     assert conv == "ping-9" and kw["extraction_profile"] == "chat"
+
+
+async def test_what_his_words_promise_is_on_the_task_his_ping_worked_on(clean_db, monkeypatch):
+    """Read alone after the ping's turn, they were on nothing, and a stop left them open."""
+    from types import SimpleNamespace
+
+    from services import errands, memory_service, turn_ledger
+
+    refs = []
+
+    async def spy(messages, conversation_id, **kw):
+        refs.append(json.loads(kw["source_ref"]))
+        return []
+
+    monkeypatch.setattr(memory_service, "extract_and_store_memories", spy)
+    rec = turn_ledger.begin_turn(conversation_id="ping-9", source="ping", model=None, message="x")
+    errands.touch(SimpleNamespace(id="p-gym", title="Cancel the gym membership", status="active"))
+    turn_ledger.end_turn(rec, "completed")
+    await memory_service.remember_owners_words("cancel my gym membership", conversation_id="ping-9", ping_id=9)
+    await memory_service.remember_owners_words("what's the weather", conversation_id="ping-10", ping_id=10)
+    assert refs[0]["pursuit_ids"] == ["p-gym"]
+    assert (refs[0]["turn_source"], refs[0]["ping_id"]) == ("owner_ping", 9)
+    assert "pursuit_ids" not in refs[1], "another ping's words are not on it"
 
 
 @pytest.mark.unit

@@ -1,10 +1,4 @@
-"""The settings page shows growth, not just the total.
-
-After the 2026-09-05 remediation the number that matters is how many rows
-are live, how many of those have never been used, and how many arrived
-today — the three figures that told us extraction was filling the store
-with chatter. ``get_memory_stats`` used to return only the grand total.
-"""
+"""The settings page shows growth, not just the total."""
 
 from __future__ import annotations
 
@@ -32,4 +26,4 @@ async def test_stats_include_live_unused_and_last_24h(clean_db):
     assert stats["total"] == 3
     assert stats["live"] == 2
     assert stats["unused_live"] == 1
-    assert stats["created_last_24h"] == 2  # a and the retired c were created just now
+    assert stats["created_last_24h"] == 1  # A; c is as new, but already retired

@@ -1,4 +1,4 @@
-"""A throwaway Messages ``chat.db`` for tests (AREA 3, 2026-10-11).
+"""A throwaway Messages ``chat.db`` for tests.
 
 Lifted from ``test_imessage_thread_context.py``'s inline schema and widened
 to the columns the ping and media work reads: ``message.guid``,
@@ -40,13 +40,16 @@ CREATE TABLE message (
     error INTEGER DEFAULT 0,
     date INTEGER DEFAULT 0,
     is_from_me INTEGER DEFAULT 0,
+    is_sent INTEGER DEFAULT 1,
     associated_message_type INTEGER DEFAULT 0,
     associated_message_guid TEXT,
     thread_originator_guid TEXT,
     balloon_bundle_id TEXT,
     payload_data BLOB,
     is_audio_message INTEGER DEFAULT 0,
-    cache_has_attachments INTEGER DEFAULT 0
+    cache_has_attachments INTEGER DEFAULT 0,
+    message_summary_info BLOB,
+    date_edited INTEGER DEFAULT 0
 );
 CREATE TABLE handle (
     ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,13 +86,22 @@ _TYPEDSTREAM_HEADER = (
     b"\x84\x84\x08NSObject\x00"
     b"\x85\x92\x84\x84\x84\x08NSString\x01\x94\x84\x01+"
 )
+# The other frame Messages writes: one class deeper, so NSString refers to its superclass as 0x95, not 0x94.
+_TYPEDSTREAM_HEADER_MUTABLE = (
+    b"\x04\x0bstreamtyped\x81\xe8\x03\x84\x01@"
+    b"\x84\x84\x84\x19NSMutableAttributedString\x00"
+    b"\x84\x84\x12NSAttributedString\x00"
+    b"\x84\x84\x08NSObject\x00"
+    b"\x85\x92\x84\x84\x84\x0fNSMutableString\x01"
+    b"\x84\x84\x08NSString\x01\x95\x84\x01+"
+)
 _TYPEDSTREAM_TRAILER = b"\x86\x84\x02iI\x01\x01\x86"
 
 
 def typedstream_length(n: int) -> bytes:
     """A typedstream length prefix as Messages writes it: one byte below
     0x80, else 0x81 + uint16 or 0x82 + uint32, both **little-endian**
-    (1,859 of 1,859 real 0x81 blobs read that way, 2026-10-11)."""
+."""
     if n < 0x80:
         return bytes([n])
     if n < 0x10000:
@@ -97,10 +109,12 @@ def typedstream_length(n: int) -> bytes:
     return b"\x82" + n.to_bytes(4, "little")
 
 
-def attributed_body(text: str) -> bytes:
-    """An NSArchiver ``streamtyped`` attributedBody carrying ``text``."""
+def attributed_body(text: str, *, mutable: bool = False) -> bytes:
+    """An NSArchiver ``streamtyped`` attributedBody carrying ``text``; ``mutable`` in the
+    NSMutableAttributedString frame."""
     utf = text.encode("utf-8")
-    return _TYPEDSTREAM_HEADER + typedstream_length(len(utf)) + utf + _TYPEDSTREAM_TRAILER
+    header = _TYPEDSTREAM_HEADER_MUTABLE if mutable else _TYPEDSTREAM_HEADER
+    return header + typedstream_length(len(utf)) + utf + _TYPEDSTREAM_TRAILER
 
 
 def apple_ts(dt: datetime) -> int:
@@ -211,6 +225,15 @@ class FakeChatDB:
                          (int(message_rowid), att_rowid))
             conn.execute("UPDATE message SET cache_has_attachments = 1 WHERE ROWID = ?", (int(message_rowid),))
         return att_rowid
+
+    def edit_message(self, rowid: int, text: str, *, at: Optional[datetime] = None) -> int:
+        """Edit a message the way Messages leaves it: the same ROWID, ``text`` NULL, the new words
+        only in attributedBody, ``date_edited`` set."""
+        when = apple_ts(at or datetime.now(timezone.utc))
+        with self._connect() as conn:
+            conn.execute("UPDATE message SET text = NULL, attributedBody = ?, date_edited = ? WHERE ROWID = ?",
+                         (attributed_body(text), when, int(rowid)))
+        return when
 
     def message(self, rowid: int) -> Optional[dict]:
         """One message row as a dict (for assertions)."""

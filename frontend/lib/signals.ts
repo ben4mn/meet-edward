@@ -1,5 +1,5 @@
 /**
- * The owner's implicit verdicts from the UI → `POST /api/signals`.
+ * What the owner did in the UI → `POST /api/signals`.
  *
  * Nothing here asks the owner to rate anything; the pages just note what they
  * did (a Today need acted on, an action that failed) so a health check
@@ -7,7 +7,7 @@
  */
 import type { TodayAction, TodayNeed } from "@/components/today/todayModel";
 
-export type SignalKind = "today_action" | "today_action_failed" | "chat_stopped" | "response_retry" | "feedback";
+export type SignalKind = "today_action" | "today_action_failed";
 
 export interface Signal {
   kind: SignalKind;

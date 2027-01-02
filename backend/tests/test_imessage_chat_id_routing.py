@@ -1,5 +1,4 @@
-"""The iMessage transport: routing by chat.db, read-back, honest failures
-(AREA 3, pings-media-spec §2.5, 2026-10-11).
+"""The iMessage transport: routing by chat.db, read-back, honest failures.
 
 History: the old ``send_imessage_to_chat`` routed on spelling — anything
 starting with ``chat`` was a group (``any;+;``), anything else a 1:1
@@ -34,7 +33,7 @@ import pytest
 
 from services import imessage_sent, imessage_service
 from services.pings import hooks as pings_hooks
-from tests.fixtures.fake_chatdb import FakeChatDB
+from tests.fixtures.fake_chatdb import FakeChatDB, attributed_body
 
 HEX = "7f3c0a1b2c3d4e5f60718293a4b5ce21"
 
@@ -247,6 +246,20 @@ def test_the_read_back_ignores_another_text_and_owner_rows(db, monkeypatch):
     assert result["confirmed"] is False
 
 
+def test_the_read_back_finds_a_row_in_the_mutable_frame(db, monkeypatch):
+    """A send is confirmed in the nested frame too."""
+    text = "Booked: the vet, Thursday 9:15. I told them you'd bring his papers.\n\n- Edward 🤖"
+
+    def sent_in_the_mutable_frame(script, timeout=30):
+        db.add_message("chat123", None, is_from_me=True, attributed=attributed_body(text, mutable=True))
+        return subprocess.CompletedProcess(["osascript"], 0, "", "")
+
+    db.add_chat("chat123", is_group=True, participants=["+12015550101"])
+    monkeypatch.setattr(imessage_service, "_run_osascript", sent_in_the_mutable_frame)
+    result = imessage_service.send_to_chat("chat123", text)
+    assert result["confirmed"] is True and result["message_rowid"] == db.max_rowid()
+
+
 def test_the_read_back_takes_the_row_the_listener_claimed(db, monkeypatch):
     db.add_chat("chat123", is_group=True, participants=["+12015550101"])
 
@@ -408,6 +421,44 @@ async def test_the_ledger_row_is_aware_and_carries_the_read_back(clean_db, db, m
     assert row.text_len == len("Saturday - Edward 🤖")
     assert row.ping_id == 12 and row.purpose == "reply" and row.turn_source == "ping"
     assert row.chat_identifier == HEX
+
+
+async def test_a_text_is_timed_when_it_left_not_when_chat_db_showed_it(clean_db, db, monkeypatch):
+    import time
+
+    from sqlalchemy import select
+
+    from services.database import ImessageOutgoingSendModel, async_session
+
+    def slow_read_back(*a, **k):
+        time.sleep(0.4)
+        return {"rowid": 77, "guid": "G"}
+
+    db.add_chat(HEX, is_group=True, guid=f"iMessage;+;{HEX}", participants=["+12015550101"])
+    monkeypatch.setattr(imessage_service, "_run_osascript", FakeMessages(db))
+    monkeypatch.setattr(imessage_service, "_read_back", slow_read_back)
+    imessage_service.note_main_loop(asyncio.get_running_loop())
+    ctx = pings_hooks.new_context(ping_id=12, chat_identifier=HEX, chat_guid=None, is_group=True,
+                                  conversation_id="ping-12", must_answer=True, third_party=False)
+    token = pings_hooks.CURRENT_PING.set(ctx)
+    try:
+        await asyncio.to_thread(imessage_service.send_to_chat, HEX, "Saturday - Edward 🤖")
+    finally:
+        pings_hooks.CURRENT_PING.reset(token)
+
+    [send] = ctx["sends"]
+    assert (send["at"] - send["left_at"]).total_seconds() >= 0.35
+    rows = []
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        async with async_session() as session:
+            rows = (await session.execute(select(ImessageOutgoingSendModel))).scalars().all()
+        if rows:
+            break
+    [row] = rows
+    assert (row.confirmed_at - row.sent_at).total_seconds() >= 0.35
+    assert row.sent_at.replace(tzinfo=None) == send["left_at"] or row.sent_at == send["left_at"].replace(
+        tzinfo=timezone.utc)
 
 
 def test_the_seam_refuses_real_osascript_in_tests():

@@ -1,8 +1,8 @@
-// R/G red (2026-09-26 review): the design contract (§2) promises ≥ 4.5:1
-// for text on its surfaces. Two token pairs missed it: light "OK" pills
-// (#2e7d32 on its own soft fill, 4.37) and dark muted text on surface-3
-// (#7d8a9c on #1f2835, 4.24 — the selected option's helper line). This reads
-// the tokens straight from globals.css so a later retune cannot regress them.
+// The design contract (§2) promises ≥ 4.5:1 for text on its surfaces. Two token
+// pairs missed it: light "OK" pills (#2e7d32 on its own soft fill, 4.37) and
+// dark muted text on surface-3 (#7d8a9c on #1f2835, 4.24 — the selected option's
+// helper line). This reads the tokens straight from globals.css so a later
+// retune cannot regress them.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

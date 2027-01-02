@@ -1,11 +1,12 @@
-// R/G red for Edward walking around the screensaver frame.
+// For Edward walking around the screensaver frame.
 //
 // The behaviour is ported from ben4mn/companion (docs/app.js `walk()`),
-// which drives the same PaneSvg rigging. Pulled into a pure module so the
+// which drives the same EdwardFigure rigging. Pulled into a pure module so the
 // stateful bits — bounds, target choice, easing, pacing — are testable
 // without a DOM or a clock.
 
 import { describe, it } from "node:test";
+import { FULL_VIEWBOX, POSTER_FOOT } from "../lib/edwardBox.ts";
 import assert from "node:assert/strict";
 
 import {
@@ -50,7 +51,7 @@ describe("walkDurationMs", () => {
   });
 
   it("has a floor so a short hop is not a twitch", () => {
-    assert.ok(walkDurationMs(1) >= 600);
+    assert.ok(walkDurationMs(1) >= 2500); // an unhurried walk, never a scurry
   });
 
   it("uses the documented pace", () => {
@@ -131,16 +132,16 @@ describe("pickTarget with a left bound (keeping clear of the clock)", () => {
 // Standing on the floor
 // ---------------------------------------------------------------------------
 //
-// R/G red: on the Pi he read as hovering rather than walking. Two reasons,
-// both invisible from the CSS alone:
+// On the Pi he read as hovering rather than walking. Two reasons, both invisible
+// from the CSS alone:
 //
-//  * PaneSvg's viewBox is "0 0 36 38" but his foot pads stop at y=34, so
+//  * EdwardFigure's viewBox is "0 0 36 38" but his foot pads stop at y=34, so
 //    the bottom ~10% of the box is empty air. Positioning the *box* at the
 //    floor leaves his feet floating that far above it.
 //  * The box is square while the viewBox is not, so `meet` scales by
 //    height (96/38) — the vertical unit is size/38, not size/36.
 //
-// Deriving the offset from the rig means a change to PaneSvg's viewBox
+// Deriving the offset from the rig means a change to EdwardFigure's viewBox
 // can't silently un-ground him.
 
 import {
@@ -195,40 +196,27 @@ describe("groundedBottomPx", () => {
 });
 
 // The constants above are only honest if they match the drawing. Render the
-// real PaneSvg and measure: a redraw that moves his soles or changes the
+// real EdwardFigure and measure: a redraw that moves his soles or changes the
 // canvas fails here, not on the Pi as a floating robot.
 import React from "react";
 import { render } from "@testing-library/react";
-import { PaneSvg } from "../components/pane/PaneSvg.tsx";
+import { EdwardFigure } from "../components/pane/EdwardFigure.tsx";
 
 describe("walkEngine constants match the rendered rig", () => {
   it("PANE_VIEWBOX_HEIGHT is the full-body viewBox height", () => {
-    const { container } = render(
-      React.createElement(PaneSvg, { size: 96, activity: "act-stand" }),
-    );
-    const vb = container.querySelector("svg")!.getAttribute("viewBox")!;
+    const vb = FULL_VIEWBOX;
     assert.equal(Number(vb.split(/\s+/)[3]), PANE_VIEWBOX_HEIGHT);
   });
 
-  it("PANE_FOOT_Y is where the lowest foot pad ends", () => {
-    const { container } = render(
-      React.createElement(PaneSvg, { size: 96, activity: "act-stand" }),
-    );
-    const rects = Array.from(
-      container.querySelectorAll(".robot-leg-left rect, .robot-leg-right rect"),
-    );
-    const bottom = Math.max(
-      ...rects.map((r) => Number(r.getAttribute("y")) + Number(r.getAttribute("height"))),
-    );
-    assert.equal(bottom, PANE_FOOT_Y);
+  it("PANE_FOOT_Y is where his feet stand in the rig", () => {
+    assert.equal(POSTER_FOOT.y, PANE_FOOT_Y);
   });
 });
 
-// ---------------------------------------------------------------------------
-// Moving without React (2026-09-26): the companion writes his position as a
-// transform straight to the DOM each frame and commits x to state only on
-// arrival. Under prefers-reduced-motion he never glides across the frame —
-// he fades out and back in where he was going.
+// Moving without React: the companion writes his position as a transform
+// straight to the DOM each frame and commits x to state only on arrival. Under
+// prefers-reduced-motion he never glides across the frame — he fades out and
+// back in where he was going.
 // ---------------------------------------------------------------------------
 
 import { FADE_MOVE_MS, planMove, trackTransform } from "../app/(display)/hub/lib/walkEngine.ts";

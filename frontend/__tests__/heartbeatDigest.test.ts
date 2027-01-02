@@ -1,4 +1,4 @@
-// R/G red for the heartbeat digest.
+// For the heartbeat digest.
 //
 // The heartbeat panel scrolled every text of the day with snake_case
 // labels. What Ellis wants to see is what Edward *decided*: the handful of
@@ -103,7 +103,7 @@ describe("buildDigest", () => {
 // /api/heartbeat/status), "escalated" no longer means "I pushed you" — it
 // means the message was handed to Edward's mind for its next wake. The
 // digest must say so, in Edward's colour, and never "Told you" in red.
-import { feedbackOptions, heartbeatStatusLine, heartbeatView, startOfDayIn, todaysEvents, whoOf } from "../components/settings/heartbeatDigestModel.ts";
+import { heartbeatStatusLine, heartbeatView, startOfDayIn, todaysEvents, whoOf } from "../components/settings/heartbeatDigestModel.ts";
 
 describe("escalated with the mind on", () => {
   const mind = { mindEnabled: true };
@@ -120,12 +120,6 @@ describe("escalated with the mind on", () => {
     assert.equal(humanStatus("escalated", { mindEnabled: false }), "Told you");
     assert.equal(toneFor("escalated", { mindEnabled: false }), "bad");
     assert.equal(reasonFor(ev("a", { triage_status: "escalated" }), { mindEnabled: false }), "Looked urgent, so I told you.");
-  });
-  it("offers a right-call pair that fits a hand-off", () => {
-    assert.deepEqual(
-      feedbackOptions("escalated", mind).map((o) => o.verdict),
-      ["right_call", "not_worth_noting"],
-    );
   });
 });
 
@@ -198,7 +192,7 @@ describe("heartbeatView", () => {
   });
 });
 
-// A stored interval the presets do not list (the mini runs triage every
+// A stored interval the presets do not list (the Mac runs triage every
 // 120 s and email every 600 s) still shows as the selected option.
 import { secondsLabel, withCurrentOption } from "../components/settings/heartbeatDigestModel.ts";
 

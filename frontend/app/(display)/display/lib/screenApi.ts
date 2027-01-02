@@ -1,6 +1,7 @@
 import type { ScreenSnapshot } from "./screenModel";
 import { EMPTY_LIVE, type ScreenLive } from "./thinkingModel";
 import { redirectToLogin } from "@/lib/authSession";
+import { setMoving } from "@/lib/clay/moves";
 
 export async function fetchScreen(): Promise<ScreenSnapshot> {
   const res = await fetch("/api/screen", { credentials: "include" });
@@ -23,7 +24,8 @@ export async function fetchLive(): Promise<ScreenLive> {
   const res = await fetch(LIVE_URL, { credentials: "include" });
   if (res.status === 404) return EMPTY_LIVE;
   if (!res.ok) throw new Error(`${LIVE_URL} failed: ${res.status}`);
-  const body = (await res.json()) as Partial<ScreenLive> | null;
+  const body = (await res.json()) as (Partial<ScreenLive> & { moving?: unknown }) | null;
+  if (body && "moving" in body) setMoving(body.moving);
   return {
     thinking: body?.thinking ?? null,
     folded: Array.isArray(body?.folded) ? body!.folded : [],

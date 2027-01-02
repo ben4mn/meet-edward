@@ -1,6 +1,5 @@
-// Edward's presence, the pure half (2026-09-25). lib/presence.tsx owns the
-// timers, fetch and the DOM; every decision it makes is here, tested under
-// node --test:
+// Edward's presence, the pure half. lib/presence.tsx owns the timers, fetch and
+// the DOM; every decision it makes is here, tested under node --test:
 //
 //   * presenceSignals — the real signals behind his mood (docs/design-
 //     system-2026-09-25.md §4, "the animation is a claim, so it must be
@@ -13,7 +12,7 @@
 //   * turnBeat / mindBeat — the one-shot beats a change earns: nod (a tool
 //     or a turn went well), wince (a failure), acted (he reached outward —
 //     in this turn, or a wake that acted), never a replay on mount.
-//   * admitBeat / releaseHeld — beats stay ≥ 1.2 s apart; of two held the
+//   * admitBeat / releaseHeld — beats stay ≥ 2 s apart; of two held the
 //     more important one plays (edwardMood's pickPendingBeat).
 //   * encodeMindNowCache / hydrateMindNowCache — the last mind/now answer,
 //     kept for a cold open (≤ 10 min old) so the first paint is not a
@@ -85,14 +84,16 @@ export function presenceSignals(inp: PresenceInputs): EdwardSignals {
           phase: live.phase as "recalling" | "thinking" | "working" | "writing",
           runningTools: live.tools.running,
           toolsUsed: live.tools.ok + live.tools.failed + live.tools.running,
+          runningTool:
+            live.tools.running > 0 && live.lastToolEvent?.status === "running" ? live.lastToolEvent.tool : null,
         }
       : null,
     mindWaking: mind?.waking ? { reason: mind.waking.reason } : null,
     approvalsWaiting: mind?.approvals_waiting ?? 0,
+    needsWaiting: mind?.needs_waiting ?? 0,
     unreadThoughts: mind?.unread_thoughts ?? 0,
     quotaExhausted: mind?.quota.exhausted ?? false,
     quotaResetsAt: mind?.quota.resets_at ?? null,
-    quotaPeriod: mind?.quota.period ?? null,
     handsDown: mind?.hands.connected === false,
     hour: inp.hour,
   };
@@ -180,7 +181,7 @@ export interface GateStep {
   waitMs: number;
 }
 
-/** A beat arrives: play it now, or hold it behind the ≥ 1.2 s gap (keeping the more important one). */
+/** A beat arrives: play it now, or hold it behind the ≥ 2 s gap (keeping the more important one). */
 export function admitBeat(gate: BeatGate, beat: Beat, now: number): GateStep {
   const t = throttleBeat(gate.lastAt, now);
   if (t.ok) {

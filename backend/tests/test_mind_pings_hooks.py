@@ -1,8 +1,7 @@
-"""The mind's side of AREA 3's pings and media (pings-spec §4.1; proactivity
-spec §3.2.3; 2026-10-11).
+"""The mind's side of the pings and media.
 
 Pings — an ``@Edward``, a reply to his bubble, the owner's self-chat — are
-answered by AREA 3's reply path, never by a wake. The mind still has to
+answered by the reply path, never by a wake. The mind still has to
 *see* them, and must never mistake its own words for the owner's:
 
 * the pack lists recent pings and how each ended (``pings.hooks.pack_lines``),
@@ -10,13 +9,12 @@ answered by AREA 3's reply path, never by a wake. The mind still has to
 * a message line that is a ping says so: `` (ping — answered)``;
 * ``speaker()`` trusts the reader's structural ``by_edward`` before the
   signature guess;
-* an escalation carries the message's full text (``media.present.event_text``
-  when AREA 3's media module is there, else ``raw_data.full_text``), not the
+* an escalation carries the message's full text, not the
   200-character summary;
 * rule 6 of the mind prompt says pings are not its to answer, and that the
   owner reads their own texts within minutes.
 
-Every hook is a lazy import: without AREA 3 the pack is what it was.
+Every hook is a lazy import: without the pings module the pack is what it was.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from tests.area1_fakes import fake_module, hide_pings, install_pings_hooks
+from tests.policy_fakes import fake_module, hide_pings, install_pings_hooks
 from tests.test_mind_service import _pack
 
 pytestmark = pytest.mark.unit
@@ -133,11 +131,11 @@ def test_rule_six_is_the_pings_rule():
     six = next(line for line in MIND_SYSTEM_PROMPT.splitlines() if line.startswith("6. "))
     assert "Pings are not yours here." in six
     assert "answered by your reply path, never in a wake" in six
-    assert "Since Ellis reads their own texts within minutes, never tell them what a message they have read says." in six
+    assert "Ellis reads their own texts within minutes: never tell them what a message they have read says." in six
 
 
 def test_rule_six_never_contradicts_rule_three_in_a_mention_wake():
-    """Review 2026-10-11: with pings off (``EDWARD_PINGS=off``, the
+    """With pings off (``EDWARD_PINGS=off``, the
     rollback) the mention wake is the only path that answers an @Edward;
     rule 3 says it must reply, so rule 6 exempts the mention it was woken
     for — the conflict the judgement check's ``mention_answerable`` guards."""
@@ -153,10 +151,9 @@ def test_rule_six_never_contradicts_rule_three_in_a_mention_wake():
 def test_the_act_line_names_tell_owner_and_keeps_the_never_text_owner_rule():
     from services.mind_service import MIND_SYSTEM_PROMPT
 
-    act = next(line for line in MIND_SYSTEM_PROMPT.splitlines() if line.startswith("- **Act**"))
+    # The act line became "Reaching Ellis" in the job prompt.
+    act = next(line for line in MIND_SYSTEM_PROMPT.splitlines() if line.startswith("**Reaching Ellis.**"))
     assert "`tell_owner`" in act
-    never = act.split("never by", 1)[1]
-    for tool in ("send_message", "send_imessage", "send_sms", "send_whatsapp"):
-        assert f"`{tool}`" in never, tool
+    never = act.split("never by a text", 1)[1]
     assert "except to answer them in their own chat when they have just messaged you there" in never
-    assert "This Mac's screen (if one is set up) is yours" in MIND_SYSTEM_PROMPT
+    assert "the widget are yours" in MIND_SYSTEM_PROMPT

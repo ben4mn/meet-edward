@@ -4,7 +4,7 @@ iMessage service using AppleScript.
 A simple, direct approach to send iMessages without MCP dependencies.
 Requires macOS with Messages.app configured.
 
-The transport (2026-10-11; docs/architecture/pings.md). Every send goes
+The transport (docs/architecture/pings.md). Every send goes
 through ``send_to_chat``:
 
 1. **Routing comes from chat.db**, not from spelling: ``chat_info`` reads the
@@ -69,6 +69,7 @@ STYLE_GROUP = 43
 _HEX32 = re.compile(r"^[0-9a-fA-F]{32}$")
 # Turns nobody asked for: they may not talk over a ping turn in its chat.
 AUTONOMOUS_SOURCES = frozenset({"mind", "pulse", "scheduled_event", "heartbeat"})
+NOT_ON_IMESSAGE = 22       # Messages' own error for a number iMessage doesn't know
 INFLIGHT_REFUSAL = "Edward is answering a ping in this chat right now; leave it to that reply."
 # osascript errors that mean "that spelling of the chat doesn't exist": try the next target.
 _NEXT_TARGET_MARKERS = ("-1728", "can't get chat", "can’t get chat")
@@ -78,17 +79,16 @@ DEFAULT_OUTBOX = "~/Library/Messages/Attachments/Edward"
 OUTBOX_KEEP_S = 24 * 3600
 ATTACHMENT_OSASCRIPT_TIMEOUT_S = 60
 ATTACHMENT_READBACK_TIMEOUT_S = 15.0
+# A row is not a send (a picture sat in chat.db, unsent, for ten
+# minutes and held the replies behind it): how long to watch for ``is_sent``.
+TEXT_SENT_WAIT_S = 4.0
+FILE_SENT_WAIT_S = 15.0
 _OUTBOX_DIR = re.compile(r"^[0-9a-f]{32}$")
 
 
 def _note_outgoing_send_count() -> None:
     global _outgoing_send_count
     _outgoing_send_count += 1
-
-
-def outgoing_send_count() -> int:
-    """How many iMessages this process has sent since start."""
-    return _outgoing_send_count
 
 
 # Sends now run in worker threads (asyncio.to_thread — osascript blocks up
@@ -133,7 +133,8 @@ def _record_outgoing_send(chat_identifier: str | None, message: str, **fields: A
     the ping runner reads ``ping_id``/``purpose`` after a restart.
     ``fields`` are the read-back columns (``route``, ``message_rowid``,
     ``message_guid``, ``chat_guid``, ``purpose``, ``ping_id``,
-    ``turn_source``, ``confirmed_at``). ``sent_at`` is bound **aware UTC**:
+    ``turn_source``, ``confirmed_at``) and ``sent_at``, when Messages took it
+    (now when the caller can't say). ``sent_at`` is bound **aware UTC**:
     the column is timestamptz, and a naive value read as local time put
     rows hours off on a Mac whose local zone is not UTC.
     """
@@ -147,7 +148,7 @@ def _record_outgoing_send(chat_identifier: str | None, message: str, **fields: A
     allowed = ("route", "message_rowid", "message_guid", "chat_guid", "purpose", "ping_id", "turn_source",
                "confirmed_at")
     extra = {k: v for k, v in fields.items() if k in allowed and v is not None}
-    sent_at = datetime.now(timezone.utc)
+    sent_at = fields.get("sent_at") or datetime.now(timezone.utc)
 
     async def _insert():
         try:
@@ -187,8 +188,8 @@ def looks_like_imessage_handle(recipient: str) -> bool:
 
     AppleScript's ``participant "<text>"`` does NOT resolve contact names —
     Messages happily creates an undeliverable chat addressed to the literal
-    text and reports success (2026-07-07: two replies to "Nate Brooks" went
-    into a chat whose identifier was literally "nate brooks").
+    text and reports success (a reply to "Nate Brooks" goes
+    into a chat whose identifier is literally "nate brooks").
     """
     r = (recipient or "").strip()
     if not r:
@@ -305,6 +306,13 @@ def _escape(value: str) -> str:
 
 
 def _script_for(route: str, target: str, message: str) -> str:
+    if route == "sms":
+        return f'''
+    tell application "Messages"
+        set targetService to 1st account whose service type = SMS
+        send "{_escape(message)}" to participant "{_escape(target)}" of targetService
+    end tell
+    '''
     if route == "chat_id":
         return f'''
     tell application "Messages"
@@ -324,24 +332,6 @@ def _script_for(route: str, target: str, message: str) -> str:
 def _run_osascript(script: str, timeout: float = OSASCRIPT_TIMEOUT_S) -> subprocess.CompletedProcess:
     """The one way to osascript. Raises ``subprocess.TimeoutExpired``."""
     return subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
-
-
-def _decoded_text(text: Optional[str], body: Optional[bytes]) -> str:
-    if text:
-        return text
-    if not body:
-        return ""
-    try:
-        from services.heartbeat.imessage_decoder import decode_attributed_body
-
-        decoded = decode_attributed_body(body)
-        if decoded:
-            return decoded
-        from services.heartbeat.listener_imessage import _extract_text_from_attributed_body_legacy
-
-        return _extract_text_from_attributed_body_legacy(body) or ""
-    except Exception:  # noqa: BLE001
-        return ""
 
 
 def _max_message_rowid() -> Optional[int]:
@@ -405,11 +395,41 @@ def _guid_for_rowid(rowid: int) -> Optional[str]:
         conn.close()
 
 
+def _wait_sent(rowid: Optional[int], timeout: float) -> Tuple[Optional[bool], int]:
+    """Whether Messages has sent the row: ``(sent, error)``. True once
+    ``is_sent`` is set, False when it still waits after ``timeout`` or failed
+    (``error`` is Messages' own code), None when chat.db can't say."""
+    if rowid is None:
+        return None, 0
+    deadline = time.monotonic() + timeout
+    while True:
+        conn = _connect_chat_db()
+        if conn is None:
+            return None, 0
+        try:
+            row = conn.execute("SELECT is_sent, COALESCE(error, 0) FROM message WHERE ROWID = ?",
+                               (int(rowid),)).fetchone()
+        except sqlite3.Error:
+            return None, 0
+        finally:
+            conn.close()
+        if row is None:
+            return None, 0
+        if row[1]:
+            return False, int(row[1])
+        if row[0]:
+            return True, 0
+        if time.monotonic() >= deadline:
+            return False, 0
+        time.sleep(READBACK_INTERVAL_S)
+
+
 def _find_sent_row(chat_identifier: str, before_rowid: Optional[int], message: str,
                    token: int) -> Optional[Dict[str, Any]]:
     """One look for the send's row: the row the listener claimed, else the
     first from-me row after ``before_rowid`` with the same normalised text."""
     from services import imessage_sent
+    from services.heartbeat.listener_imessage import row_text
 
     claimed = imessage_sent.claimed_rowid(token)
     if claimed is not None:
@@ -418,7 +438,7 @@ def _find_sent_row(chat_identifier: str, before_rowid: Optional[int], message: s
         return None
     norm = imessage_sent.normalize(message)
     for rowid, guid, text, body, _error in _from_me_rows_after(chat_identifier, before_rowid):
-        if imessage_sent.normalize(_decoded_text(text, body)) == norm:
+        if imessage_sent.normalize(row_text(text, body)) == norm:
             return {"rowid": int(rowid), "guid": guid}
     return None
 
@@ -437,13 +457,15 @@ def _read_back(chat_identifier: str, before_rowid: Optional[int], message: str, 
     return None
 
 
-def recent_from_me_since(chat_identifier: str, since: datetime, text: Optional[str] = None) -> Optional[dict]:
+def recent_from_me_since(chat_identifier: str, since: datetime, text: Optional[str] = None, *,
+                         but_not: Optional[str] = None) -> Optional[dict]:
     """The newest from-me row in this chat after ``since`` (aware; naive is
     taken as UTC) that is Edward-signed, or whose normalised text equals
     ``text``: ``{"rowid", "guid", "error"}``, or None. chat.db, read-only.
-    A SIGKILL can lose the ledger write; chat.db keeps the row."""
+    A SIGKILL can lose the ledger write; chat.db keeps the row. A row saying
+    ``but_not`` is passed over (a ping's first words are not its answer)."""
     from services import imessage_sent
-    from services.heartbeat.listener_imessage import APPLE_EPOCH_OFFSET
+    from services.heartbeat.listener_imessage import APPLE_EPOCH_OFFSET, row_text
     from services.mind_service import has_edward_signature
 
     conn = _connect_chat_db()
@@ -464,9 +486,12 @@ def recent_from_me_since(chat_identifier: str, since: datetime, text: Optional[s
     finally:
         conn.close()
     want = imessage_sent.normalize(text) if text else None
+    passed_over = imessage_sent.normalize(but_not) if but_not else None
     for rowid, guid, body_text, body, error in rows:
-        decoded = _decoded_text(body_text, body)
+        decoded = row_text(body_text, body)
         if has_edward_signature(decoded) or (want and imessage_sent.normalize(decoded) == want):
+            if passed_over and imessage_sent.normalize(decoded) == passed_over:
+                continue
             return {"rowid": int(rowid), "guid": guid, "error": int(error or 0)}
     return None
 
@@ -538,6 +563,7 @@ def send_to_chat(chat_identifier: str, message: str, *, purpose: str = "tool") -
     token = imessage_sent.begin(target, message)
     osascript_ok = False
     timed_out = False
+    left_at: Optional[datetime] = None
     error: Optional[str] = None
     route: Optional[str] = None
     found: Optional[Dict[str, Any]] = None
@@ -558,7 +584,7 @@ def send_to_chat(chat_identifier: str, message: str, *, purpose: str = "tool") -
                 error = f"{type(exc).__name__}: {str(exc)[:200]}"
                 break
             if proc.returncode == 0:
-                osascript_ok, error = True, None
+                osascript_ok, error, left_at = True, None, pings_hooks.utcnow()
                 break
             error = (proc.stderr or "").strip() or f"osascript exited {proc.returncode}"
             if not _is_next_target_error(error):
@@ -566,8 +592,35 @@ def send_to_chat(chat_identifier: str, message: str, *, purpose: str = "tool") -
 
         found = _read_back(target, before_rowid, message, token, poll=osascript_ok or timed_out)
         success = osascript_ok or found is not None
+        sent, send_error = _wait_sent((found or {}).get("rowid"), TEXT_SENT_WAIT_S)
+        phone = _tail(target)
+        if (send_error == NOT_ON_IMESSAGE and not (info or {}).get("is_group")
+                and "@" not in phone and looks_like_imessage_handle(phone)):
+            # Refused, so never delivered: the same words as an ordinary text
+            # (a phone with no iMessage). Its own token:
+            # the first one's row is the refused bubble.
+            imessage_sent.abandon(token)
+            token = imessage_sent.begin(target, message)
+            before_rowid, route = _max_message_rowid(), "sms"
+            try:
+                proc = _run_osascript(_script_for("sms", phone, message), timeout=OSASCRIPT_TIMEOUT_S)
+                again, slow = proc.returncode == 0, False
+            except subprocess.TimeoutExpired:
+                again, slow = False, True
+            except Exception:  # noqa: BLE001 — the refusal below is the error he reads
+                again, slow = False, False
+            texted = _read_back(target, before_rowid, message, token, poll=again or slow)
+            if again or texted is not None:
+                found, success, error = texted, True, None
+                left_at = pings_hooks.utcnow()
+                sent, send_error = _wait_sent((texted or {}).get("rowid"), TEXT_SENT_WAIT_S)
+            elif slow:      # it may have gone: never the refusal, which reads as "try again"
+                found, success, send_error = None, False, 0
+                error = f"Messages timed out after {OSASCRIPT_TIMEOUT_S} s sending it as a text; it may have gone"
+        if send_error:
+            success, error = False, f"Messages could not send it (its error {send_error})"
         result.update(success=success, route=route if success else None, error=None if success else error,
-                      confirmed=found is not None,
+                      confirmed=found is not None and not send_error, sent=sent,
                       message_rowid=(found or {}).get("rowid"), message_guid=(found or {}).get("guid"))
         if success:
             imessage_sent.resolve(token, rowid=result["message_rowid"], guid=result["message_guid"])
@@ -578,12 +631,13 @@ def send_to_chat(chat_identifier: str, message: str, *, purpose: str = "tool") -
         if not resolved:
             imessage_sent.abandon(token)
         pings_hooks.note_send_end(ctx, ok=bool(result["success"]), purpose=purpose, rowid=result["message_rowid"],
-                                  route=result["route"], error=result["error"])
+                                  route=result["route"], error=result["error"], left_at=left_at)
 
     if result["success"]:
         _note_outgoing_send_count()
         _record_outgoing_send(
-            target, message, route=result["route"], message_rowid=result["message_rowid"],
+            target, message, sent_at=left_at and left_at.replace(tzinfo=timezone.utc),
+            route=result["route"], message_rowid=result["message_rowid"],
             message_guid=result["message_guid"], chat_guid=(info or {}).get("guid"), purpose=purpose,
             ping_id=(ctx or {}).get("ping_id"), turn_source=turn_source,
             confirmed_at=datetime.now(timezone.utc) if result["confirmed"] else None)
@@ -756,8 +810,10 @@ def send_attachment(chat_identifier: str, path: str, *, purpose: str = "tool") -
     A copy is staged under the outbox and sent as ``POSIX file``; success
     only when chat.db shows a from-me message after the send, in that chat,
     with an attachment of that name and no error — "osascript ok" alone is
-    a failure. Returns ``{"success", "error", "route", "chat_identifier",
-    "message_rowid", "message_guid", "confirmed", "staged"}``."""
+    a failure. ``sent`` is whether it has left this Mac: False on a success
+    means it still waits in Messages (a big file uploading, or a stuck one).
+    Returns ``{"success", "error", "route", "chat_identifier",
+    "message_rowid", "message_guid", "confirmed", "sent", "staged"}``."""
     from services import imessage_sent
     from services.pings import hooks as pings_hooks
 
@@ -831,9 +887,12 @@ def send_attachment(chat_identifier: str, path: str, *, purpose: str = "tool") -
         if found is None and (osascript_ok or timed_out):
             error = ("Messages took the file but no message appeared in the chat" if osascript_ok
                      else f"{error}, and no message appeared in the chat")
-        success = found is not None
+        sent, send_error = _wait_sent((found or {}).get("rowid"), FILE_SENT_WAIT_S)
+        if send_error:
+            error = f"Messages could not send it (its error {send_error})"
+        success = found is not None and not send_error
         result.update(success=success, route=route if success else None, error=None if success else error,
-                      confirmed=success, message_rowid=(found or {}).get("rowid"),
+                      confirmed=success, sent=sent, message_rowid=(found or {}).get("rowid"),
                       message_guid=(found or {}).get("guid"))
         if success or osascript_ok or timed_out:
             # No row after osascript ok (or a timeout) may still land later:

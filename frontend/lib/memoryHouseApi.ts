@@ -1,6 +1,6 @@
 // Fetches for the Memory and House panels that lib/api.ts does not have
-// (one memory by id, recent notes for a flag's question, one stored file,
-// Alexa). Kept out of lib/api.ts so concurrent edits there do not collide.
+// (one memory by id, one stored file, Alexa). Kept out of lib/api.ts so
+// concurrent edits there do not collide.
 // Same behaviour as the rest of the app: relative URLs in the browser
 // (API_URL is "" there — never localhost:8000, which on the phone is the
 // phone), credentials included, and a 401 goes to /login once.
@@ -43,20 +43,6 @@ export interface MemoryRecord extends MemoryItem {
 
 export function getMemoryById(id: string): Promise<MemoryRecord> {
   return call<MemoryRecord>(`/api/memories/${encodeURIComponent(id)}`);
-}
-
-// Notes (the question behind a flag) -----------------------------------------
-
-export interface NoteLike {
-  id: string;
-  title?: string;
-  body?: string | null;
-  href?: string | null;
-}
-
-export async function listRecentNotes(hours = 72): Promise<NoteLike[]> {
-  const res = await call<{ notes?: NoteLike[] }>(`/api/notes?hours=${hours}&limit=60`);
-  return Array.isArray(res.notes) ? res.notes : [];
 }
 
 // Files ------------------------------------------------------------------

@@ -22,6 +22,13 @@ const runtimeCaching = [
     },
   },
   {
+    // Edward's stills carry their content hash (lib/clay/poses.ts): a new
+    // picture is a new URL, so a cached one is never stale.
+    urlPattern: /\/edward\/pose\/[\w-]+-[0-9a-f]{8}\.webp$/,
+    handler: 'CacheFirst',
+    options: { cacheName: 'edward-pose', expiration: { maxEntries: 60 } },
+  },
+  {
     // The answer to "am I logged in?" is never served from a cache.
     urlPattern: /\/api\/auth\/.*/,
     handler: 'NetworkOnly',

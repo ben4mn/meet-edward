@@ -99,39 +99,39 @@ Inputs are never under 16px (iOS zoom). Mono (JetBrains) is for data and code on
 ## 3. Recipes (components/ui)
 - `Button` variants: `primary` (neutral high contrast: `bg-text-primary text-primary-bg`), `edward` (emerald fill + `terminal-ink` — Edward-initiated actions such as "Try it", "Wake now"), `secondary` (surface-3), `ghost`, `danger`. Heights: `md` 44 on touch / 36 on md+; `sm` 36 drawn with a 44 hit area (`::after`), 32 on md+; `icon` 44 / 36. Every pressable: `active:scale-[.97]` over `press` duration.
 - `focus-visible`: 2px emerald ring at 60% + 2px canvas offset, keyboard only.
-- `Card` (surface, hairline, lg radius, e1), `Row` (whole row tappable, 44+ tall, wraps to two lines, chevron only for links, rotating chevron for expanders), `Pill`, `Segment` (44 on touch — callers never squeeze it back to 36), `SectionLabel` (overline + padded action hit area), `EmptyState`, `Sheet` (framer spring, drag to dismiss on touch, Esc, focus trap/return, body scroll lock; a bottom sheet on the phone, a dialog on md+), `Switch` (spring knob), `Field` (label + hint + tokenised `Input` / `Textarea` / `Select`, `CONTROL`), `Notice` (ok/bad/info/warn inline), `ConfirmSheet`, `Meter`, `Skeleton`, `Toast` with Undo (4.5 s, 7 s with Undo, at most 3, above the dock), `PanelShell` (a settings panel: breadcrumb to its room, `title1`, one line).
+- `Card` (surface, hairline, lg radius, e1), `Row` (whole row tappable, 44+ tall, wraps to two lines, chevron only for links, rotating chevron for expanders), `Pill`, `Segment` (44 on touch — callers never squeeze it back to 36), `SectionLabel` (overline + padded action hit area), `EmptyState`, `Sheet` (framer spring, drag to dismiss on touch, Esc, focus trap/return, body scroll lock; a bottom sheet on the phone, a dialog on md+), `Switch` (spring knob), `Field` (label + hint + tokenised `Input` / `Textarea` / `Select`, `CONTROL`), `Notice` (ok/bad/info/warn inline), `ConfirmSheet`, `Meter`, `Skeleton`, `Toast` with Undo (4.5 s, 7 s with Undo, at most 3; on the phone shell one touch-transparent 44 px row in the presence bar's band, clear of its buttons, never over a card (`__tests__/toastPlacement.test.ts`), else above the dock), `PanelShell` (a settings panel: breadcrumb to its room, `title1`, one line).
 - Loading is Edward, not a spinner: `Pulse` (exported as `EdwardPulse` too — a breathing emerald pip) replaces `Loader2 animate-spin` in panels; `AuthGuard`'s wait is a still Edward with it.
 - Class merging is `cn` from `components/ui/cn.ts` (`lib/utils` re-exports it): `tailwind-merge` taught the type scale, `shadow-e1…e3/glow` and the duration tokens. Stock twMerge reads `text-body` as a colour, so `cn("text-body", "text-text-primary")` silently dropped the size.
 - Pages that must stay light (`/login`, `AuthGuard`, `/hub`, `/screen`) import primitives by leaf path, never the `components/ui` barrel: it re-exports `Sheet` and `Switch`, which pull in framer-motion.
 
 ## 4. Edward (the character)
 
-Same robot, the icon's palette: cream shell `#e9e4d8` with a `#c9c3b4` underside,
-visor `#20262f`, pill eyes in his accent with a glint, a chest light. Geometry pins
-stay (viewBox `0 0 36 38`, foot pads bottom at y=34, antenna path `M18 6.5 Q18 3 17 1.5`,
-every class hub.css drives). Light mode adds a faint outline so he never vanishes.
+Pebble, a round robot in clay (`lib/clay`): a cream shell, a dark visor, emerald only in
+his eyes, mouth and antenna tip, dark ball joints, his portrait on sky blue. Smooth and
+calm, never aggressive, with joy in every part of a move. He can mold himself into
+another shape, pick his own moves and wear his own face; the character's long form is
+`docs/architecture/design-and-presence.md`. The still of each mood keeps the viewBox
+`0 0 36 38` with his feet on y = 34.
 
 **Moods** (a state, `data-mood`): `idle` · `think` · `work` (tools) · `listen` · `speak` ·
-`attention` (wants the owner: unread thought / held approval) · `sleepy`
-(23:00–06:00 idle) · `resting` (the day's budget or the quota is spent: amber tip, honest not alarming) · `offline`.
+`attention` (wants the owner: a held approval or a need on Today, never an unread thought) · `sleepy`
+(23:00–06:00 idle) · `resting` (the day's budget is spent: amber tip, honest not alarming) · `offline`.
 Priority: offline > speak > listen > think/work > attention > resting > sleepy > idle
 (`deriveMood`). Before the first answer about his mind (no `/api/mind/now` yet and no
 cached one under ten minutes old) he is plain idle with an empty line — no claim, never
 a "Resting" guess while an approval may be waiting. "He acted" is a beat, not a mood.
 
-**Beats** (one-shot, `data-beat`, ≤1s, throttled ≥1.2s apart): `nod` (happy arcs — a tool
+**Beats** (one-shot, `data-beat`, throttled): `nod` (happy arcs — a tool
 succeeded, a turn finished), `wince` (> < eyes, antenna droop — an error), `wave` (first
-open of the day, greeting), `acted` (antenna sonar + chest light — he reached outward:
+open of the day, greeting), `acted` (antenna sonar — he reached outward:
 a send, a push, a note; or a wake that acted), `perk` (the app returned to foreground
 after ≥15s away). Of two held behind the throttle the one that matters more plays:
 acted > wince > wave > nod > perk. A beat is never replayed on mount or when a hidden
 avatar comes back.
 
-**Life** (no React re-renders; DOM attributes from `useEdwardLife`): blink at random
-2.2–6s, 15% double blinks, 12% long stares; occasional idle glance (left/right/down)
-every 8–20s; glance down toward new content; pause everything while the tab is hidden.
-**Breath**: only the one live Edward per screen breathes (5.2s, rise faster than fall,
-≤0.4 viewBox units). All others are still until a beat.
+**Life**: left alone he rests (a small breath, a blink every few seconds, an occasional
+glance, one quiet story every few minutes); under the pointer he looks up and plays.
+Only the one live Edward per screen moves, and everything pauses while the tab is hidden.
 
 **The antenna tip is his trust light**: steady accent at rest, slow pulse thinking,
 shimmer working, amber waiting on the owner / resting, one distinct sonar ping when he acts
@@ -154,8 +154,8 @@ breathes while it is open.
 
 Every mood has a one-line honest status for the presence line (`statusLine`) and a
 longer `aria-label` (`statusLabel`, "Edward · …"): "Resting", "Thinking · free time",
-"Working · 3 tools" (tools used this turn, not just the one running), "Wants you · 1 new
-thought", "Waiting on your approval", "Resting until Tue 3:00 pm" (label: "… (today's
+"Working · 3 tools" (tools used this turn, not just the one running), "Wants you · 2
+things", "Waiting on your approval", "Resting until Tue 3:00 pm" (label: "… (today's
 budget spent)"), "Offline". Raw wake reasons never show (`REASON_PHRASES`).
 When his hands in Chrome are down, a resting or waiting line says so ("Waiting on your
 approval · Chrome link down"); a busy line keeps what he is doing and the amber tip
@@ -172,10 +172,9 @@ approval · Chrome link down"); a busy line keeps what he is doing and the amber
   `--shell-inset-bottom` (0 while the dock shows, the home indicator while it folds away
   for typing) for the composer, and the dock publishes `--dock-h` for toasts and the
   notification prompt.
-- **Desktop (md+)**: full-bleed header: presence (avatar + status) left, `Today · Chat ·
-  Edward` segmented tabs from `NAV_ITEMS` centre, avatar menu (theme, screen, sign out)
-  right. Reading columns: chat transcript and composer share `max-w-3xl`; Today goes
-  two-pane at lg (needs left, context right); settings is a persistent two-pane (rooms rail
+- **Desktop (md+)**: one side column: Edward and his line, Home, Settings, then the flow
+  (`DesktopSide`). Reading columns: chat transcript and composer share `max-w-3xl`; Today is
+  Edward and one card; settings is a persistent two-pane (rooms rail
   + content) on every settings route. `⌘K` palette, `/` focuses the composer, `Esc` stops
   or closes, `⌘⇧O` new chat, `⌘\` sidebar, `g t` / `g c` / `g e` to a tab (`lib/hotkeys.ts`;
   while typing only Esc, ⌘K and the modifier combos count, while a dialog is open only Esc
@@ -199,9 +198,8 @@ voice ("I can't reach the Mac right now — trying again").
 - No `[class*=` selectors in global CSS (`colorTokens.test.ts`, `paneCss.test.ts`).
 - Text ≥ 4.5:1 on every surface and its own soft pill (`tokenContrast.test.ts`); 44pt
   targets on touch (`touchTargets.test.ts`).
-- One `.is-live` Edward per route; nothing loops inside a scrolling list; only
-  transform, opacity and fill animate in the pane rig and every beat ends within
-  `BEAT_MS` (`paneCss.test.ts`).
+- One `.is-live` Edward per route; nothing loops inside a scrolling list; every beat ends
+  within `BEAT_MS`.
 - `next build` lints and a lint error sends production back to `next dev`:
   `buildLint.test.ts` lints what the build lints.
 - The Edward tab's first load never statically imports the chat's markdown renderer
@@ -214,12 +212,12 @@ voice ("I can't reach the Mac right now — trying again").
 |---|---|---|
 | Tokens | `app/globals.css` (top), `tailwind.config.ts` | `colorTokens`, `tailwindTokens`, `tokenContrast` |
 | Primitives | `components/ui/*` (`cn.ts`, `motion.ts`, `motionFeatures.ts`) | `ui`, `utilsCn`, `motionFeatures`, `touchTargets` |
-| Edward | `components/pane/PaneSvg.tsx`, `components/EdwardAvatar.tsx`, `lib/edwardMood.ts`, `lib/useEdwardLife.ts`, the "Pane buddy" section of `app/globals.css` | `paneSvg`, `paneCss`, `paneTransformOrigin`, `edwardMood`, `useEdwardLife`, `edwardAvatar` |
+| Edward | `lib/clay/*`, `components/pane/EdwardFigure.tsx`, `components/pane/ClayEdward.tsx`, `components/EdwardAvatar.tsx`, `lib/edwardMood.ts`, `lib/useEdwardLife.ts`, the "Pane buddy" section of `app/globals.css` | `edwardFigure`, `edwardBody`, `faces`, `moves`, `paneCss`, `edwardMood`, `useEdwardLife`, `edwardAvatar` |
 | Presence | `lib/presence.tsx`, `lib/presenceModel.ts`, `lib/mindNowApi.ts` (backend `GET /api/mind/now`, `services/wake_state.py`), `lib/presenceHero.tsx` | `presence`, `presenceModel`, `mindNowApi`, `presenceHeroScroll` |
-| Shell | `components/layout/*` (`ClientLayout`, `PresenceBar`, `DesktopHeader`, `PresenceSheet`, `CommandPalette`, `KeyboardLayer`, `AvatarMenu`), `components/chat/ThumbDock.tsx`, `lib/chrome.ts`, `lib/hotkeys.ts` | `shell`, `shellBeats`, `shellPages`, `clientLayout`, `presenceSheetModel`, `commandPaletteModel`, `hotkeys`, `chrome` |
+| Shell | `components/layout/*` (`ClientLayout`, `PresenceBar`, `DesktopSide`, `PresenceSheet`, `CommandPalette`, `KeyboardLayer`, `AvatarMenu`), `components/chat/ThumbDock.tsx`, `lib/chrome.ts`, `lib/hotkeys.ts` | `shell`, `shellBeats`, `shellPages`, `clientLayout`, `presenceSheetModel`, `commandPaletteModel`, `hotkeys`, `chrome` |
 | Login | `app/(auth)/login/page.tsx`, `lib/loginFlow.ts` | `loginFlow`, `authResilience` |
 | Today | `components/today/*` (hero `heroModel.ts`, keys `todayKeys.ts`, cache `todayFeedState.ts`) | `todayModel`, `todayHero`, `todayKeys`, `todayFeedState`, `todayView` |
 | Chat | `lib/turnModel.ts`, `lib/workRail.ts`, `lib/toolLabels.ts`, `lib/scrollStick.ts`, `components/chat/*` | `turnModel`, `workRail`, `workRailView`, `toolLabels`, `scrollStick`, `messageBubble`, `chatEmptyState` |
 | Voice | `components/chat/ContinuousVoiceView.tsx`, `lib/voice/voicePresence.ts` | `voicePresence`, `voiceRoute` |
-| Edward tab | `components/settings/*` (`settingsRooms.ts`, `settingsIndex.ts`, `SettingsDashboard`, `EdwardHero`, `SettingsSidebar`), `components/ui/PanelShell.tsx` | `settingsRooms`, `settingsIndex`, `settingsLanding`, `settingsLayout`, `settingsDeepLinks` |
-| /screen (the stage, 2026-09-28), hub | `app/(display)/display/components/Stage.tsx` (`StagePiece.tsx`, `StageEdward.tsx`, `SpeechLane.tsx`, `ThoughtLane.tsx` — his live thinking and, since round 2, `MindLane`), `display/components/ComposeReply.tsx` (the reply card), `display/lib/stageModel.ts`, `stageLife.ts`, `thinkingModel.ts`, `display/hooks/useSpeakAloud.ts`, `display/hooks/useMindDrift.ts`, `display.css` (the stage section), `display/lib/screenPresence.ts`, `sharedPoll.ts`, `hub/components/GreetingEdward.tsx`, `hub/lib/walkEngine.ts` | `stageModel`, `stageLife`, `thinkingModel`, `stageEdward`, `stage`, `screenLayout`, `stageCss`, `useSpeakAloud`, `stageSettings`, `composeReply`, `composeReplyCard`, `screenPresence`, `sharedPoll`, `hubGreetingEdward`, `walkGrounded` |
+| Edward tab | `components/settings/*` (`settingsRooms.ts`, `settingsIndex.ts`, `SettingsDashboard`, `SettingRow`, `SettingsSidebar`), `components/ui/PanelShell.tsx` | `settingsRooms`, `settingsIndex`, `settingsBoard`, `settingsLayout`, `settingsDeepLinks` |
+| /screen (the stage), hub | `app/(display)/display/components/Stage.tsx` (`StagePiece.tsx`, `StageEdward.tsx`, `SpeechLane.tsx`, `ThoughtLane.tsx` — his live thinking and `MindLane`), `display/components/ComposeReply.tsx` (the reply card), `display/lib/stageModel.ts`, `stageLife.ts`, `thinkingModel.ts`, `display/hooks/useSpeakAloud.ts`, `display/hooks/useMindDrift.ts`, `display.css` (the stage section), `display/lib/screenPresence.ts`, `sharedPoll.ts`, `hub/components/GreetingEdward.tsx`, `hub/lib/walkEngine.ts` | `stageModel`, `stageLife`, `thinkingModel`, `stageEdward`, `stage`, `screenLayout`, `stageCss`, `useSpeakAloud`, `stageSettings`, `screenPresence`, `sharedPoll`, `hubGreetingEdward`, `walkGrounded` |

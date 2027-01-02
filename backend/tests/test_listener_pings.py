@@ -1,4 +1,4 @@
-"""The iMessage listener records pings (pings-media-spec §2.2).
+"""The iMessage listener records pings.
 
 For each new chat.db row the listener stores the heartbeat event as before
 and, for a ping, writes a ``pings`` row in the same transaction under a

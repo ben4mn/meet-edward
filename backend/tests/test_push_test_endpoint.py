@@ -1,9 +1,4 @@
-"""POST /api/push/test with an empty body must work — the PWA button sends none.
-
-Regression (2026-09-03): the Settings 'Send test push' button POSTs with no
-body; FastAPI answered 422 and the panel rendered the detail object as
-'[object Object]' in red.
-"""
+"""POST /api/push/test with an empty body must work — the PWA button sends none."""
 
 import pytest
 

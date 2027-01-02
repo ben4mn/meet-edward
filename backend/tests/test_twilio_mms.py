@@ -56,7 +56,7 @@ async def test_process_inbound_passes_attachments_to_chat(monkeypatch):
 
 
 async def test_a_tool_call_written_as_text_is_never_texted_back(monkeypatch):
-    """The Twilio reply is the turn's final text (bench §6.1): markup is
+    """The Twilio reply is the turn's final text: markup is
     stripped, and a reply that was only a call gets the honest line."""
     sent = []
 

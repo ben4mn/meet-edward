@@ -1,4 +1,4 @@
-// What a screen reader hears about a chat turn (review 2026-09-26,
+// What a screen reader hears about a chat turn (
 // aria-live-turn-chatter) — pure, pinned in __tests__/turnAnnouncer.test.tsx.
 // One polite region in the chat view says each coarse phase once
 // ("Thinking", "Working", "Writing" — never a tool, a query or a count),
@@ -40,11 +40,12 @@ export function firstSentence(text: string, max = MAX): string {
 }
 
 /** How the turn ended, once; null while it is still running. */
-export function endAnnouncement(turn: Turn | null | undefined, finalText: string): string | null {
+export function endAnnouncement(turn: Turn | null | undefined, finalText: string, reacted?: string): string | null {
   if (!turn || !isTerminalPhase(turn.phase)) return null;
   switch (turn.phase) {
     case "done": {
       const first = firstSentence(finalText);
+      if (!first && reacted) return `Edward reacted ${reacted}`;
       return first ? `Edward replied: ${first}` : "Edward replied.";
     }
     case "stopped":

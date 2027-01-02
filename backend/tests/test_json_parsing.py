@@ -17,7 +17,7 @@ all of these robustly.
 import pytest
 
 from services import json_parsing
-from tests.fixtures import codex_responses as fx
+from tests.fixtures import llm_json_shapes as fx
 
 
 # ---------------------------------------------------------------------------
@@ -235,3 +235,18 @@ def test_dict_with_list_value_under_recognized_key_unwraps_even_after_preamble()
     payload = 'Sure! Here:\n\n{"memories": [{"content": "x", "memory_type": "fact"}]}'
     result = json_parsing.extract_json_payload(payload, expected="array")
     assert result == [{"content": "x", "memory_type": "fact"}]
+
+
+# ---------------------------------------------------------------------------
+# a caller can tell "the model said []" from "unparseable"
+# ---------------------------------------------------------------------------
+
+
+def test_parse_json_payload_says_none_when_nothing_parses():
+    assert json_parsing.parse_json_payload("I could not find anything worth keeping", expected="array") is None
+    assert json_parsing.parse_json_payload('[{"content": "x", ', expected="array") is None
+
+
+def test_parse_json_payload_keeps_a_real_empty_array():
+    assert json_parsing.parse_json_payload("[]", expected="array") == []
+    assert json_parsing.parse_json_payload('{"memories": [{"content": "x"}]}', expected="array") == [{"content": "x"}]

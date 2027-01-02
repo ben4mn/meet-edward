@@ -1,12 +1,4 @@
-"""``scripts/run_memory_decay.py --apply`` says what it wrote (2026-09-27).
-
-Batch A2 made the pass return the one ``valid_until`` it stamps on every row
-it retires, and which rule retired how many (``by_rule``). The script
-printed neither, and told Ellis to find the stamp with psql to undo a pass —
-and its ``--revert-since`` clears every ``valid_until`` at or after a time,
-which includes every intention's and instruction's horizon still in the
-future. ``--revert-stamp`` clears exactly the rows one pass retired.
-"""
+"""``scripts/run_memory_decay.py --apply`` says what it wrote."""
 
 from __future__ import annotations
 
@@ -88,7 +80,7 @@ async def test_revert_stamp_clears_only_the_rows_that_pass_retired(clean_db):
 
 @pytest.mark.integration
 async def test_revert_since_binds_a_time_not_a_string(clean_db):
-    """It raised asyncpg's DataError on every call before (2026-09-27)."""
+    """It raised asyncpg's DataError on every call before."""
     from datetime import datetime, timedelta
 
     from scripts.run_memory_decay import _revert_since

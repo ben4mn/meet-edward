@@ -1,3 +1,5 @@
+"""``GET /api/usage``: tokens used, summed."""
+
 from fastapi import APIRouter
 from services.usage_service import get_usage_summary
 

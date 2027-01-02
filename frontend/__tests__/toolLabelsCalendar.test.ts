@@ -1,4 +1,4 @@
-// Ellis's calendar and Reminders on the work rail (2026-10-11).
+// Ellis's calendar and Reminders on the work rail.
 //
 // `schedule` reads Ellis's Reminders and, when he asks, adds, moves and deletes
 // events and adds, checks off and deletes reminders. Each action reads as

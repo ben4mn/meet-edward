@@ -1,23 +1,4 @@
-"""The chat SSE stream is closed when Ellis leaves (review of batch B,
-2026-09-27).
-
-Stop in the PWA, iOS killing a hidden tab or a dropped network only aborts
-the fetch. Starlette cancels the response, but ``_yield_with_heartbeats``
-ran each step of the turn in a task behind ``asyncio.shield`` (so the 10 s
-heartbeat timeout would not cancel it) and never cancelled it: the step —
-an LLM call of up to 300 s, a tool of up to 120 s — ran on, holding the
-thread's slot (``services/thread_turns.py``), and Ellis's next message in the
-thread waited for it showing "thinking". A turn stopped mid-call writes no
-checkpoint, so the wait protected nothing there. Now the in-flight step is
-cancelled when the consumer goes away, and the stream's own ``finally``
-frees the thread at once — except the turn's last step, the save of an
-answer Ellis has already read, which runs to completion (below).
-
-``_wrap_chat_stream`` catches everything to turn a crash into an explained
-answer; a close (``GeneratorExit``) and a cancellation because Ellis left are
-not crashes: no explainer call (a Codex request nobody reads), no
-"async generator ignored GeneratorExit".
-"""
+"""The chat SSE stream is closed when Ellis leaves."""
 
 from __future__ import annotations
 
@@ -117,7 +98,7 @@ async def test_a_consumer_that_leaves_cancels_the_step():
 
 
 # ------------------------------------------- the answer Ellis already has -------
-# Review of this change (2026-09-27): the cancel reached the turn's last step
+# The cancel reached the turn's last step
 # too — the trace, the checkpoint write, the trim and the post-turn learners
 # run after the final content and before ``done``. Ellis has read the whole
 # answer while Stop is still on screen; tapping it, switching apps or losing
@@ -181,7 +162,7 @@ def _app_for(graph, conversation_id):
         async def generate():
             inner = chat_router._wrap_chat_stream(
                 message="what's up", conversation_id=conversation_id, system_prompt="be edward",
-                model="gpt-6-astra", temperature=0.4, graph=graph, attachments=None, provider="openai",
+                model="gpt-6-astra", temperature=0.4, graph=graph, attachments=None,
             )
             async for chunk in chat_router._yield_with_heartbeats(inner, heartbeat_interval=10.0):
                 yield chunk

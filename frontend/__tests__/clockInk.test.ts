@@ -1,4 +1,4 @@
-// R/G red for the screensaver's adaptive clock colour.
+// For the screensaver's adaptive clock colour.
 //
 // The clock sits over arbitrary family photos. White-on-snow and
 // black-on-night are both unreadable, so the overlay samples the region of

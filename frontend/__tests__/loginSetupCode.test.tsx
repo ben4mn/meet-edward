@@ -1,5 +1,4 @@
-// R/G red (2026-10-12 review): the first password needs the one-time setup
-// code from the Mac.
+// The first password needs the one-time setup code from the Mac.
 //
 //  - Before any password exists the server says setup_code_required, and
 //    the setup form asks for the code under its own label, saying where it

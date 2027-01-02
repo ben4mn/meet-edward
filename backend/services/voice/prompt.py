@@ -1,13 +1,6 @@
-"""Spoken-turn prompt and model selection."""
+"""The spoken-turn prompt."""
 
 from __future__ import annotations
-
-import os
-
-# Luna measured fastest to first token of the Codex tiers on 2026-09-05
-# (~1.0 s vs ~1.7 s terra, ~1.8 s astra on a tiny prompt): spoken turns
-# favour speed.
-VOICE_MODEL = os.getenv("EDWARD_VOICE_MODEL", "gpt-5.6-luna")
 
 VOICE_STYLE_PROMPT = (
     "VOICE MODE: This turn is being read aloud by a text-to-speech voice, "

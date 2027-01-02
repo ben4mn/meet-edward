@@ -1,10 +1,9 @@
-"""How a ping turn ended, and what the runner does next (AREA 3, 2026-10-11).
+"""How a ping turn ended, and what the runner does next.
 
 ``services/pings/outcomes.decide`` is pure: it reads the ping's shared
-context (the sends the transport noted, the tools AREA 2's loop noted, the
-loop's stop record), the turn's final text and its exception, and says
+context, the turn's final text and its exception, and says
 answered / declined / retry / deliver this text or that template. First
-match wins (pings-media-spec §2.8). The rules that close every
+match wins. The rules that close every
 double-reply and wrong-reply path are pinned here:
 
 - a delivered send answers the ping whatever failed afterwards;
@@ -66,7 +65,7 @@ def _sent(ctx, rowid=41):
 
 
 def test_a_send_then_an_error_was_progress_the_unfinished_note_goes_out_and_it_is_never_rerun():
-    """Review 2026-10-11: "On it" then a crash used to close the ping as
+    """"On it" then a crash used to close the ping as
     answered, and the chat saw only "On it". A send the turn did not finish
     after is progress: the honest note follows it, and the turn never
     runs again (a second answer would be a double reply)."""
@@ -107,7 +106,7 @@ def test_a_send_then_the_cap_says_the_cap():
 
 
 def test_a_send_then_the_cap_in_a_group_never_posts_the_dollars():
-    """Review 2026-10-11: the cap's sentence carries Ellis's spend and an env
+    """The cap's sentence carries Ellis's spend and an env
     var; in a group the plain line goes, and Ellis gets the sentence."""
     sentence = "I've spent $8.12 on Claude today — raising EDWARD_DAILY_SPEND_CAP_USD lets me back in sooner."
     out = decide(_sent(_ctx()), "", LLMSpendCapReached(sentence))
@@ -183,7 +182,7 @@ def _told_owner(ctx):
 
 
 def test_tell_owner_then_a_reply_delivers_the_reply():
-    """Review 2026-10-11 (verified e2e): the prompt says "say you're checking
+    """The prompt says "say you're checking
     with Ellis, and tell_owner" and promises the final message is posted; a
     successful tell_owner used to decline the ping and leave Parker on read."""
     out = decide(_told_owner(_ctx(third_party=True)), "I'm checking with Ellis and will let you know.")
@@ -250,7 +249,7 @@ def test_the_cap_on_owners_ping_in_his_own_chat_delivers_area4s_sentence():
 
 @pytest.mark.parametrize("ctx_kw", [{}, {"is_group": False, "kind": "mention"}, {"is_group": False}])
 def test_the_cap_on_owners_ping_anywhere_else_posts_the_plain_line(ctx_kw):
-    """Review 2026-10-11: friends read a group (or a 1:1 with Ellis's friend):
+    """Friends read a group (or a 1:1 with Ellis's friend):
     they get the plain line; the sentence — Ellis's dollars, an env var — goes
     to Ellis (the runner's ``spend_cap_group`` note)."""
     sentence = "I've spent $8.12 on Claude today — past my $5.00 daily cap and the $3.00 I keep for you."
@@ -326,19 +325,19 @@ def test_an_honest_ending_over_a_model_failure_is_never_posted():
     assert out.text is None
 
 
-LEGACY_HONEST_ENDING = "I stopped before finishing: the model did not answer within 300s. No tools ran."
+HONEST_ENDING = "I stopped before finishing: the model did not answer within 300s. No tools ran."
 
 
 def test_the_legacy_loops_honest_ending_is_never_posted_it_retries():
-    """Review 2026-10-11: on this branch the legacy loop returns its honest
+    """On this branch the legacy loop returns its honest
     ending as ordinary text on a model-call deadline, and rule 9 posted it
     into the group, signed."""
-    out = decide(_ctx(), LEGACY_HONEST_ENDING, None, attempts=1)
+    out = decide(_ctx(), HONEST_ENDING, None, attempts=1)
     assert out.status == "retry"
 
 
 def test_the_legacy_honest_ending_on_the_last_attempt_gets_the_provider_template():
-    out = decide(_ctx(third_party=True), LEGACY_HONEST_ENDING, None, attempts=2)
+    out = decide(_ctx(third_party=True), HONEST_ENDING, None, attempts=2)
     assert out.status == "deliver" and out.purpose == "fallback" and out.text is None
     assert out.template == "provider" and out.detail == "LLMCallTimeout"
 
@@ -350,7 +349,7 @@ def test_a_summary_call_failure_names_its_class():
     assert out.template == "provider" and out.detail == "ReadTimeout"
 
 
-def test_area2s_honest_ending_outcome_is_never_posted():
+def test_an_honest_ending_outcome_is_never_posted():
     ctx = _ctx()
     ctx["stop"].update(outcome="honest_ending", stop_reason="the model gave no answer after its tools")
     out = decide(ctx, "I stopped before finishing: the model gave no answer after its tools.", None, attempts=2)
@@ -358,7 +357,7 @@ def test_area2s_honest_ending_outcome_is_never_posted():
 
 
 def test_an_honest_ending_on_a_may_answer_ping_declines():
-    out = decide(_ctx(must_answer=False), LEGACY_HONEST_ENDING, None, attempts=2)
+    out = decide(_ctx(must_answer=False), HONEST_ENDING, None, attempts=2)
     assert out.status == "declined"
 
 
@@ -418,7 +417,7 @@ def test_a_graceful_stop_with_text_delivers_the_text(stop_outcome):
 
 
 # ------------------------------------------- a tool call written as text ----
-# benchmark-results §6.1: with no tools bound, 44 of 47 ping replies wrote
+# With no tools bound, 44 of 47 ping replies wrote
 # send_message as XML in their text. The runner posts final text, so the
 # markup must never reach the chat.
 
@@ -440,7 +439,7 @@ def test_the_answer_around_a_written_call_is_posted_without_it():
 
 
 def test_the_turns_own_budget_is_not_the_daily_cap():
-    """Review 2026-10-11 (verified e2e): the loop's per-turn dollar cap ($1
+    """The loop's per-turn dollar cap ($1
     for a friend) recorded ``cap``, which read as the daily spend cap: the
     closing call's real answer was dropped for "I've hit my limit for today"
     and Ellis was told something went wrong."""

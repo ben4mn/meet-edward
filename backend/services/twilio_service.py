@@ -39,16 +39,6 @@ def _get_client() -> Client:
     return _client
 
 
-def _get_validator() -> RequestValidator:
-    """Get or create the Twilio request validator."""
-    global _validator
-    if _validator is None:
-        if not TWILIO_AUTH_TOKEN:
-            raise ValueError("TWILIO_AUTH_TOKEN required for webhook validation.")
-        _validator = RequestValidator(TWILIO_AUTH_TOKEN)
-    return _validator
-
-
 def is_configured() -> bool:
     """Check if Twilio is properly configured."""
     return all([TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER])
@@ -93,32 +83,6 @@ async def send_sms(to_number: str, message: str) -> dict:
         "to": twilio_message.to,
         "from": twilio_message.from_
     }
-
-
-def validate_webhook_signature(
-    url: str,
-    params: dict,
-    signature: str
-) -> bool:
-    """
-    Validate an incoming Twilio webhook request.
-
-    Args:
-        url: The full webhook URL
-        params: The request body parameters
-        signature: The X-Twilio-Signature header value
-
-    Returns:
-        True if the signature is valid
-    """
-    if not signature:
-        return False
-
-    try:
-        validator = _get_validator()
-        return validator.validate(url, params, signature)
-    except ValueError:
-        return False
 
 
 def _first_header(value: Optional[str]) -> str:
@@ -246,7 +210,7 @@ async def send_whatsapp(to_number: str, message: str) -> dict:
 # ----------------------------------------------------- the account check --
 #
 # Three env vars said "connected" while the account behind them was
-# inactive (2026-10-11, the integrations audit): the Settings rows now ask
+# inactive: the Settings rows now ask
 # Twilio. One small GET, 3 s, the answer kept 10 minutes, one request in
 # flight; the SID never goes in a message or a log line (an httpx error's
 # text carries the URL, so only its type is logged).
@@ -376,7 +340,7 @@ def get_status() -> dict:
 
     # Try to verify the client works
     try:
-        client = _get_client()
+        _get_client()
         # Format phone number for display
         phone = TWILIO_PHONE_NUMBER
         if phone and len(phone) == 12 and phone.startswith("+1"):
