@@ -51,10 +51,10 @@ export default function BlogPostPage({
   if (!post) notFound();
 
   return (
-    <div className="min-h-screen bg-[#0f172a] text-[#f1f5f9]">
+    <div className="home reading">
       <BlogPostJsonLd post={post} />
       <LandingNav />
-      <main className="pt-24 pb-16">
+      <main className="blog">
         <BlogArticle post={post} />
       </main>
       <LandingFooter />

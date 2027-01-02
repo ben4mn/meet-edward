@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function ConfigurationPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="configuration">
       <h1>Configuration</h1>
       <p className="subtitle">
         Who you are, where he runs, what he may spend, and what ships switched
@@ -36,7 +36,9 @@ export default function ConfigurationPage() {
         the file itself (a variable already set in its environment wins), and
         the start scripts never export it. Most values are read on every call;
         to be sure a change applies, run <code>./restart.sh backend</code>.
-        Never commit <code>.env</code>.
+        Many of them are also switches
+        in the app’s Settings, which writes them here for you. Never commit{" "}
+        <code>.env</code>.
       </p>
 
       <h2>The essentials</h2>
@@ -67,7 +69,7 @@ export default function ConfigurationPage() {
             <td><code>TIMEZONE</code></td>
             <td>
               Your IANA zone (<code>America/New_York</code>), until the app’s
-              own setting (Edward tab → House → Locale) is loaded.
+              own setting (Settings → Locale) is loaded.
             </td>
           </tr>
         </tbody>
@@ -171,8 +173,7 @@ export default function ConfigurationPage() {
 
       <h2>The model and the money</h2>
       <p>
-        <code>EDWARD_LLM_PROVIDER=anthropic</code> is the default: every call
-        goes to the Claude API, with one route per purpose.
+        Every call goes to the Claude API, with one route per purpose.
       </p>
       <table>
         <thead>
@@ -186,17 +187,17 @@ export default function ConfigurationPage() {
           <tr>
             <td><code>chat</code></td>
             <td>your conversations, ping replies, scheduled events</td>
-            <td>Sonnet 5.5, medium</td>
+            <td>Sonnet 5.6, medium</td>
           </tr>
           <tr>
             <td><code>mind</code></td>
-            <td>every wake: follow-through, the nightly, free time, speaking up</td>
-            <td>Sonnet 5.5, medium</td>
+            <td>every wake: follow-through, pursuits, the nightly, free time, speaking up</td>
+            <td>Sonnet 5.6, high</td>
           </tr>
           <tr>
             <td><code>pulse</code></td>
             <td>deciding what the widget and screens show</td>
-            <td>Sonnet 5.5, medium</td>
+            <td>Haiku 5.5, high</td>
           </tr>
           <tr>
             <td><code>background</code></td>
@@ -206,12 +207,12 @@ export default function ConfigurationPage() {
           <tr>
             <td><code>voice</code></td>
             <td>spoken turns</td>
-            <td>Sonnet 5.5, low</td>
+            <td>Sonnet 5.6, low</td>
           </tr>
           <tr>
             <td><code>judge</code></td>
-            <td>evaluations</td>
-            <td>Opus 5.5, high</td>
+            <td>reviews of his own changes, evaluations</td>
+            <td>Opus 5.6, high</td>
           </tr>
         </tbody>
       </table>
@@ -235,7 +236,7 @@ export default function ConfigurationPage() {
             <td><code>EDWARD_DAILY_SPEND_CAP_USD</code></td>
             <td><code>5</code></td>
             <td>
-              Dollars over your local day. Background work stops at 60 % of it
+              Dollars over your local day; empty or 0 is no cap. Background work stops at 60 % of it
               (<code>EDWARD_BACKGROUND_SPEND_SHARE</code>), Edward’s own turns
               at the cap, and your own turns may run{" "}
               <code>EDWARD_INTERACTIVE_RESERVE_USD</code> (3) past it.
@@ -262,16 +263,13 @@ export default function ConfigurationPage() {
         </tbody>
       </table>
       <p>
-        Every call is priced and shown in the app (Edward tab → Work → Usage)
+        Every call is priced and shown in the app (Settings → Money)
         and at <code>GET /api/health/spend</code>.
       </p>
       <p>
-        <strong>The Codex fallback</strong>:{" "}
-        <code>EDWARD_LLM_PROVIDER=codex</code> runs GPT through the Codex
-        CLI’s ChatGPT login. That is not an official API for third-party apps,
-        may break at any time and may conflict with OpenAI’s terms; use it at
-        your own risk. <code>OPENAI_API_KEY</code> switches it to the public
-        API.
+        <strong>A backup model.</strong> With <code>OPENROUTER_API_KEY</code>{" "}
+        set, another model answers people while your Claude credit is out (
+        <code>EDWARD_BACKUP_MODEL</code> picks which). His own work waits.
       </p>
 
       <h2 id="off-by-default">Off by default, and the switch for each</h2>
@@ -289,12 +287,12 @@ export default function ConfigurationPage() {
         <tbody>
           <tr>
             <td>Every skill</td>
-            <td>Edward tab → Mind → Skills (Shell/Bash, Web Search, iMessage, Push Notifications, iOS Widget, Voice…)</td>
+            <td>Settings → Skills (Shell/Bash, Web Search, iMessage, Push Notifications, iOS Widget, Voice…)</td>
           </tr>
           <tr>
             <td>Reading your iMessages, and <code>@Edward</code> pings</td>
             <td>
-              Edward tab → Attention → Listening → Configuration → Messages;
+              Settings → Listening → Configuration → Messages;
               Full Disk Access;
               Messages on this Mac signed into your Apple ID;{" "}
               <code>EDWARD_OWNER_HANDLES</code>. Pings then follow{" "}
@@ -312,7 +310,7 @@ export default function ConfigurationPage() {
               An OAuth client (<code>GMAIL_CLIENT_ID</code>,{" "}
               <code>GMAIL_CLIENT_SECRET</code>;{" "}
               <a href={`${GITHUB_BLOB}/docs/gmail-setup.md`}>gmail-setup.md</a>),
-              then Attention → Gmail → Watch my inbox
+              then Settings → Gmail → Watch my inbox. Several accounts can be connected
             </td>
           </tr>
           <tr>
@@ -347,6 +345,34 @@ export default function ConfigurationPage() {
             <td>Voice</td>
             <td>
               <code>ELEVENLABS_API_KEY</code>, <code>ELEVENLABS_VOICE_ID</code>
+            </td>
+          </tr>
+          <tr>
+            <td>Phone calls</td>
+            <td>
+              Voice, a Twilio number and <code>EDWARD_PUBLIC_BASE_URL</code>{" "}
+              on HTTPS, then <code>backend/scripts/provision_calls.py</code>{" "}
+              (<a href={`${GITHUB_BLOB}/docs/architecture/voice.md#phone-calls`}>the steps</a>)
+            </td>
+          </tr>
+          <tr>
+            <td>Building changes to himself</td>
+            <td>
+              Install Claude Code on the host Mac, run <code>claude</code> once
+              and sign in. Nothing else: <code>EDWARD_SELF_DEPLOY</code> is
+              already <code>on</code>, and <code>off</code> leaves going live
+              to you
+            </td>
+          </tr>
+          <tr>
+            <td>A backup model</td>
+            <td><code>OPENROUTER_API_KEY</code></td>
+          </tr>
+          <tr>
+            <td>Joining a conversation nobody asked him into</td>
+            <td>
+              <code>EDWARD_PROACTIVE_REPLIES=shadow</code>, then{" "}
+              <code>on</code> (with noticing)
             </td>
           </tr>
           <tr>
@@ -403,9 +429,8 @@ export default function ConfigurationPage() {
             <td>Alexa and Home Assistant</td>
             <td>
               <code>ALEXA_SKILL_ID</code>, <code>HOME_ASSISTANT_URL</code>,{" "}
-              <code>HOME_ASSISTANT_TOKEN</code>. Inbound Alexa requests are not
-              signature-checked yet: leave <code>ALEXA_SKILL_ID</code> unset
-              unless you use the skill
+              <code>HOME_ASSISTANT_TOKEN</code>. Anyone who can talk to your
+              Echo then asks as you
             </td>
           </tr>
           <tr>
@@ -413,17 +438,7 @@ export default function ConfigurationPage() {
             <td>
               <code>BRAVE_SEARCH_API_KEY</code>, only needed with the Claude
               server-side web tools off (<code>EDWARD_SERVER_WEB_TOOLS=off</code>)
-              or on the Codex fallback
-            </td>
-          </tr>
-          <tr>
-            <td>The knowledge graph</td>
-            <td>
-              <code>GRAPHITI_ENABLED=true</code> (queues every new memory){" "}
-              <strong>and</strong> <code>GRAPHITI_INGEST_ENABLED=true</code>{" "}
-              (fills the graph from the queue), then{" "}
-              <code>bash scripts/install-launchagents.sh --with-graph</code>.
-              Each memory costs a few background model calls
+              or on a backup model
             </td>
           </tr>
           <tr>
@@ -434,21 +449,10 @@ export default function ConfigurationPage() {
             </td>
           </tr>
           <tr>
-            <td>A daily cap on his own pushes</td>
-            <td><code>EDWARD_PUSH_BUDGET=&lt;n&gt;</code> (none by default)</td>
-          </tr>
-          <tr>
             <td>Deep health checks for a hub kiosk and for mail</td>
             <td>
               <code>EDWARD_HEALTH_HUB_KIOSK=1</code>,{" "}
               <code>EDWARD_HEALTH_EMAIL=1</code>
-            </td>
-          </tr>
-          <tr>
-            <td>The Codex fallback</td>
-            <td>
-              <code>EDWARD_LLM_PROVIDER=codex</code> (unofficial, at your own
-              risk)
             </td>
           </tr>
         </tbody>
@@ -458,6 +462,11 @@ export default function ConfigurationPage() {
       <p>Know these before you leave Edward running:</p>
       <ul>
         <li>
+          <strong>The guard rails</strong> (<code>EDWARD_GUARDRAILS=on</code>):
+          see <Link href="/docs/guard-rails">Guard rails</Link> for what they
+          hold, and what <code>off</code> means.
+        </li>
+        <li>
           <strong>The daily spend cap</strong>, $5 over your local day.
         </li>
         <li>
@@ -466,14 +475,21 @@ export default function ConfigurationPage() {
           Pushes and spoken lines wait for morning.
         </li>
         <li>
-          <strong>Two scheduled wakes a day</strong>: a silent nightly at
-          03:00, skipped when nothing happened, and one free-time run at 13:00
-          (about $0.50 at most) that reaches nobody.
+          <strong>Wakes of his own</strong>: a nightly at 03:00, skipped when
+          nothing happened, and in between whenever he chooses. After{" "}
+          <code>EDWARD_WAKE_FLOOR_HOURS</code> (3) without real work he is
+          given one. All of it stays inside the daily cap; raise the number
+          for a quieter, cheaper Edward.
+        </li>
+        <li>
+          <strong>Improving himself</strong> (
+          <code>EDWARD_SELF_DEPLOY=on</code>), which does nothing until Claude
+          Code is signed in on this Mac.
         </li>
         <li>
           <strong>The surfaces pulse</strong>: a check every 15 minutes that
-          runs a model turn only when the board, the calendar, a screen or the
-          widget changed.
+          runs a model turn only when the board, the calendar, a screen or the widget changed, or a scene has stood for
+          three hours.
         </li>
         <li>
           <strong>The nightly backup</strong> at 03:30 to{" "}
@@ -488,8 +504,7 @@ export default function ConfigurationPage() {
         </li>
         <li>
           <strong>The egress secret scan</strong> and{" "}
-          <strong>the shell sandbox</strong>. Their <code>off</code> values are
-          emergency switches only.
+          <strong>the shell sandbox</strong>. Their own <code>off</code> values are emergency switches only.
         </li>
       </ul>
 
@@ -501,9 +516,9 @@ export default function ConfigurationPage() {
         </a>
         ; the environment section of{" "}
         <a href={`${GITHUB_BLOB}/CLAUDE.md`}>CLAUDE.md</a> has the main ones
-        with their defaults on one screen. Nothing reads{" "}
-        <code>GITHUB_TOKEN</code>, <code>USPS_API_USER_ID</code> or the
-        LangSmith variables any more.
+        with their defaults on one screen. Nothing reads the Codex or Graphiti
+        settings any more (<Link href="/docs/upgrading">Upgrading</Link> lists
+        what to delete).
       </p>
       <p>
         The iPhone widget has its own token, set up in{" "}

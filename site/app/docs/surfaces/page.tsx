@@ -19,7 +19,7 @@ export const metadata: Metadata = {
 
 export default function SurfacesPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="surfaces">
       <h1>Widget, screen &amp; hub</h1>
       <p className="subtitle">
         Where Edward shows himself, and decides for himself what to show.
@@ -30,27 +30,36 @@ export default function SurfacesPage() {
         Edward decides what his surfaces show, the way you would decide what
         to pin to a fridge: there is no fixed layout. Every 15 minutes a
         check in code looks at what feeds them (the pet board, your calendar,
-        the widget, the screens, who is at the hub). Only when something
-        changed does he take a turn to decide what to show; most ticks cost
-        nothing. The pulse reaches nobody and never pushes. If it fails or
+        the widget, the screens, who is at the hub). Only when something changed, or a scene has stood for three hours, does
+        he take a turn to decide what to show; most ticks cost nothing. The
+        pulse never pushes: at most it leaves a note. If it fails or
         the day’s budget is spent, a plain fallback card stands in.
+      </p>
+
+      <h2>His body</h2>
+      <p>
+        Edward is a small clay robot, and the clay is his. He molds shapes,
+        faces and moves and wears them on every screen: an umbrella when it is
+        about to rain, a teapot when you want a quiet night. Nothing in the
+        code says which. What the animation shows is always true: he looks
+        busy only when something is running, and he rests when he is alone.
       </p>
 
       <h2>The iPhone widget</h2>
       <p>
         A home-screen widget through the{" "}
         <a href="https://scriptable.app">Scriptable</a> app. Edward fills it
-        with sections (a title, lines, stats, a countdown) or, when he wants
-        full control, a small Scriptable script of his own. A section can
-        carry an end time and disappears by itself when it passes. Until he
-        writes anything, the widget shows your upcoming events in your time
-        zone.
+        with sections (a title, lines, stats, a countdown) or draws a whole
+        picture for it. A section can carry an end time and disappears by
+        itself when it passes, and he remembers what he has already shown.
+        Until he writes anything, the widget shows your upcoming events in
+        your time zone.
       </p>
+
       <h3>Setting it up</h3>
       <ol>
         <li>
-          Turn on the <strong>iOS Widget</strong> skill (Edward tab → Mind →
-          Skills).
+          Turn on the <strong>iOS Widget</strong> skill (Settings → Skills).
         </li>
         <li>
           Install Scriptable and copy{" "}
@@ -88,15 +97,15 @@ export default function SurfacesPage() {
       </p>
       <Screenshot
         src="/screenshots/screen-desktop.png"
-        alt="Edward's screen: a headline, a countdown to a landing, the weather for Saturday, a thought he wrote, tonight's pet care, and Edward standing on the stage"
+        alt="Edward stands on a note he wrote, beside a headline, a picture and a list for tomorrow"
         width={1600}
         height={1000}
         caption="A scene he arranged on a quiet evening."
       />
       <ul>
         <li>
-          <strong>It is his.</strong> He is encouraged to change it, and his
-          free time each afternoon is partly for it.
+          <strong>It is his.</strong> He is encouraged to change it, and his free time is partly for
+          it.
         </li>
         <li>
           <strong>Your ask holds it.</strong> Ask him to put something up and
@@ -108,6 +117,10 @@ export default function SurfacesPage() {
           hours.
         </li>
         <li>
+          <strong>Click him to talk.</strong> A click on Edward starts live
+          voice right there, once voice is set up.
+        </li>
+        <li>
           <strong>Opening it</strong>: open <code>/screen</code> yourself in
           any browser. With the Chrome hands on, Edward finds or opens it as
           a tab in your Chrome, sized to the desktop (never a full-screen
@@ -117,50 +130,63 @@ export default function SurfacesPage() {
 
       <h2>The household hub (optional)</h2>
       <p>
-        <code>/hub</code> is a touchscreen page for a kitchen or a pet
-        station: a thin client, with all the logic on the host Mac. The
-        reference install ran it on a Raspberry Pi with a 7″ touchscreen in
+        <code>/hub</code> is a touchscreen page for a kitchen: a thin client,
+        with all the logic on the host Mac. Photos rest on the frame. A touch
+        brings home: the time, today’s plans, a month calendar and the apps.
+        An app grows out of its icon, and one button in one place always goes
+        back. The reference build is a Raspberry Pi with a 7″ touchscreen in
         Chromium’s kiosk mode (
         <a href={`${GITHUB_BLOB}/docs/pi-hub-setup.md`}>pi-hub-setup.md</a>
         ); any kiosk-mode browser on <code>/hub</code> works.
       </p>
       <Screenshot
         src="/screenshots/hub-kiosk.png"
-        alt="The household hub: the time, two late doses, a who-toggle, Edward's greeting, tiles for pets, calendar, lists, voice, timers, health, photos and settings, and each pet's feeding status"
+        alt="The household hub: the time, today's plans, a month calendar, a note from Edward and a row of ten apps"
         width={1600}
-        height={960}
-        caption="The hub on a 7″ kiosk: two doses late, everything else calm."
+        height={900}
+        caption="The hub on a 7″ touchscreen. The dog food is on the porch."
       />
       <table>
         <thead>
           <tr>
-            <th>Page</th>
+            <th>App</th>
             <th>What it does</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><code>/hub</code></td>
-            <td>Home: the day at a glance, and what Edward put up for the house</td>
+            <td>Calendar, Clock, Timers</td>
+            <td>The shared calendar, kitchen timers</td>
           </tr>
           <tr>
-            <td><code>/hub/pets</code></td>
-            <td>Feeding and medication: tap to log a dose</td>
+            <td>Groceries</td>
+            <td>A shared list</td>
           </tr>
           <tr>
-            <td><code>/hub/today</code>, <code>/hub/lists</code>, <code>/hub/timers</code></td>
-            <td>The family calendar, shared lists, kitchen timers</td>
+            <td>Weather, YouTube</td>
+            <td>The forecast, and videos</td>
           </tr>
           <tr>
-            <td><code>/hub/ask</code></td>
-            <td>Full-screen voice. It runs as someone in your home, not as you</td>
+            <td>Photos, Draw</td>
+            <td>The household’s album, and a drawing pad</td>
           </tr>
           <tr>
-            <td><code>/hub/health</code>, <code>/hub/settings</code>, <code>/hub/idle</code></td>
-            <td>Vitals, the panel’s own controls, the photo screensaver</td>
+            <td>Edward</td>
+            <td>Voice. It runs as someone in your home, not as you</td>
+          </tr>
+          <tr>
+            <td>Settings</td>
+            <td>The panel’s own controls</td>
           </tr>
         </tbody>
       </table>
+      <p>
+        Edward and the people at home leave each other notes on the counter. A
+        note never takes the screen over, and stays until someone taps “Got
+        it”. Pets have a page of their own, <code>/hub/pets</code>: tap to log
+        a meal or a dose.
+      </p>
+
       <h3>Built so alerts stay rare</h3>
       <ul>
         <li>
@@ -199,8 +225,7 @@ export default function SurfacesPage() {
         </li>
         <li>
           <strong>Photos</strong> for the screensaver live in{" "}
-          <code>~/edward-photos</code> on the host Mac; upload them from the
-          Edward tab (House → Hub Photos). A photos-only second login for
+          <code>~/edward-photos</code> on the host Mac; upload them in Settings → Hub Photos. A photos-only second login for
           someone else in the house (<code>/photos</code>) is off unless{" "}
           <code>PHOTO_DOOR_PASSWORD_HASH</code> is set.
         </li>

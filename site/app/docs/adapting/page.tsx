@@ -20,10 +20,10 @@ const ADAPTING = `${GITHUB_BLOB}/docs/ADAPTING.md`;
 
 export default function AdaptingPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="adapting">
       <h1>Adapting to your Mac</h1>
       <p className="subtitle">
-        Edward ran for months for one person in one home. Here is how to fit
+        Edward grew up in one home, with one person. Here is how to fit
         him to yours.
       </p>
 
@@ -79,7 +79,7 @@ export default function AdaptingPage() {
       <pre>
         <code>{`grep -rn "ADAPT:" --include='*.py' --include='*.ts' --include='*.tsx' --include='*.sh' \\
   --include='*.swift' --include='*.js' \\
-  backend frontend scripts companion chrome-extension scriptable | grep -v node_modules`}</code>
+  backend frontend scripts desktop chrome-extension scriptable | grep -v node_modules`}</code>
       </pre>
       <p>Each note has the same three parts:</p>
       <pre>
@@ -118,9 +118,7 @@ export default function AdaptingPage() {
           <strong>The hub</strong> is laid out for one 7″ kiosk, and its pets
           come from a seed file with no editor in the app.
         </li>
-        <li>
-          <strong>Alexa</strong> inbound is not signature-verified.
-        </li>
+        
         <li>
           <strong>Ports</strong>: :8000 and :3000 are also written into the
           Chrome extension and the shell’s denied ports, so moving one means
@@ -208,7 +206,7 @@ export default function AdaptingPage() {
         <tbody>
           <tr>
             <td>A</td>
-            <td>A pets-and-care editor in the Edward tab, so the hub needs no seed file</td>
+            <td>A pets-and-care editor in the app, so the hub needs no seed file</td>
           </tr>
           <tr>
             <td>B</td>
@@ -224,7 +222,7 @@ export default function AdaptingPage() {
           </tr>
           <tr>
             <td>E</td>
-            <td>Amazon’s signature verification for inbound Alexa requests</td>
+            <td>A PIN for the household hub</td>
           </tr>
           <tr>
             <td>F</td>

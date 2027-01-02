@@ -6,23 +6,23 @@ import { GITHUB_BLOB, GITHUB_TREE } from "../../../lib/docsNav";
 export const metadata: Metadata = {
   title: "Architecture — Edward Docs",
   description:
-    "How Edward is built: a Next.js PWA, a FastAPI backend that runs natively on macOS, PostgreSQL with pgvector, a LangGraph turn with one tool loop and 14 tools, the Claude API through one adapter, background loops, the startup order, the chat stream's events, and how it is run and tested.",
+    "How Edward is built: a Next.js PWA, a FastAPI backend that runs natively on macOS, PostgreSQL with pgvector, a LangGraph turn with one tool loop and 18 tools, the Claude API through one adapter, background loops, the startup order, the chat stream's events, and how it is run and tested.",
   alternates: { canonical: "/docs/architecture" },
   openGraph: {
     title: "Architecture — Edward Docs",
     description:
-      "Next.js PWA, FastAPI on macOS, PostgreSQL + pgvector, a LangGraph turn with 14 tools, and the Claude API.",
+      "Next.js PWA, FastAPI on macOS, PostgreSQL + pgvector, a LangGraph turn with 18 tools, and the Claude API.",
     url: "/docs/architecture",
   },
 };
 
 const DIAGRAM = `Next.js PWA (:3000)  ──/api──▶  FastAPI (:8000)  ──▶  PostgreSQL 16 + pgvector (:5432)
 Today · Chat · Voice                  │
-Edward tab · /screen · /hub           │
+Settings · /screen · /hub             │
                                       ├─ a turn (LangGraph): preprocess → retrieve_memory → respond (tool loop) → extract_memory
-                                      ├─ one toolset of 14 tools; bash runs in a Seatbelt sandbox in ~/edward-home
-                                      ├─ listeners: iMessage (chat.db), Mail, Gmail → the mind (wakes, noticing, pings)
-                                      ├─ scheduler (every 30 s), consolidation (hourly), the screens' pulse
+                                      ├─ one toolset of 18 tools; bash runs in a Seatbelt sandbox in ~/edward-home
+                                      ├─ listeners: iMessage (chat.db), Mail, Gmail → the mind (wakes, noticing, pursuits) and pings
+                                      ├─ one scheduler (every 30 s); every run sees the others
                                       └─ the Claude API: ChatClaude, one route per purpose, a daily dollar cap`;
 
 const EVENTS: [string, string][] = [
@@ -35,14 +35,15 @@ const EVENTS: [string, string][] = [
   ["tool_start / tool_end", "A tool call begins / finishes (result ≤ 500 chars)"],
   ["code, execution_output, execution_result", "A command, its output, its result"],
   ["plan_created, plan_updated, plan_step_update, plan_completed", "His visible plan"],
-  ["cc_session_start, cc_text, cc_tool_use, cc_tool_result, cc_session_end", "A Codex session (dormant)"],
+  ["message_ids", "First: what the turn is saved under"],
+  ["reaction", "His emoji on one of your messages"],
   ["content", "Text of the answer"],
   ["done", "Stream complete: the checkpoint is written, the thread is free"],
 ];
 
 export default function ArchitecturePage() {
   return (
-    <DocsContent>
+    <DocsContent slug="architecture">
       <h1>Architecture</h1>
       <p className="subtitle">How Edward is built, run and tested.</p>
 
@@ -67,7 +68,7 @@ export default function ArchitecturePage() {
         <li>
           <strong>One tool loop</strong> for every surface (chat, voice, pings,
           wakes, the pulse, scheduled events), with the same{" "}
-          <Link href="/docs/computer">fourteen tools</Link>. What a turn may
+          <Link href="/docs/computer">eighteen tools</Link>. What a turn may
           do is its <code>TurnPolicy</code>: whether you asked, whether it may
           reach people or push, where it may reply, its dollar cap and
           deadline. A turn you are not part of, with no policy, is fail-closed.
@@ -100,8 +101,8 @@ export default function ArchitecturePage() {
         cap, and after it prices the call into a ledger. Every call is
         labelled with what it was for (<code>mind:nightly</code>,{" "}
         <code>ping:friend</code>, <code>turn:chat</code>…), which is how the
-        app shows where the money went. An unofficial Codex fallback exists
-        behind <code>EDWARD_LLM_PROVIDER=codex</code>. Details in{" "}
+        app shows where the money went. With an OpenRouter key, a backup model answers people while the
+        Claude credit is out. Details in{" "}
         <Link href="/docs/configuration">Configuration</Link>.
       </p>
 
@@ -118,13 +119,13 @@ export default function ArchitecturePage() {
             <td>Scheduler</td>
             <td>
               Polls every 30 s; each due event runs as its own task, in your
-              time zone, never the host’s. Reminders, follow-up wakes, the
-              nightly and free-time ticks, a five-minute sweep, the pulse.
+              time zone, never the host’s. Reminders, wakes he booked, the nightly, a five-minute sweep, the
+              pulse.
             </td>
           </tr>
           <tr>
             <td>Listeners</td>
-            <td>iMessage every 10 s, Mail and Gmail on their own intervals; they store events and nothing else</td>
+            <td>iMessage about every 10 s, Mail and Gmail on their own intervals; they store events and nothing else</td>
           </tr>
           <tr>
             <td>Ping runner</td>
@@ -132,26 +133,31 @@ export default function ArchitecturePage() {
           </tr>
           <tr>
             <td>The mind</td>
-            <td>Wakes, the noticer and the speak gate (<Link href="/docs/mind">The mind</Link>)</td>
+            <td>Wakes, pursuits, the noticer and the speak gate (<Link href="/docs/mind">The mind</Link>)</td>
           </tr>
           <tr>
             <td>The pulse</td>
             <td>Every 15 minutes, a model turn only when a surface’s inputs changed</td>
           </tr>
           <tr>
-            <td>Consolidation</td>
-            <td>Hourly memory upkeep (<Link href="/docs/memory">Memory</Link>)</td>
-          </tr>
-          <tr>
             <td>The sweep</td>
-            <td>Every five minutes, with no model: the late-dose alert, noticing upkeep, snoozes</td>
-          </tr>
-          <tr>
-            <td>Graph worker</td>
-            <td>Optional, its own LaunchAgent: fills the knowledge graph</td>
+            <td>Every five minutes, with no model: the late-dose alert, pursuits that are due, coding sessions, snoozes</td>
           </tr>
         </tbody>
       </table>
+
+      <h2>Changes of his own</h2>
+      <p>
+        A change Edward makes to his own code is built by Claude Code in a
+        clone, tested by a gate that runs from the code already live, merged
+        locally, built, and swapped in at a quiet moment behind a restore
+        point. A watchdog takes it back if the backend or the frontend won’t
+        stay up. See{" "}
+        <a href={`${GITHUB_BLOB}/docs/architecture/evolution.md`}>
+          evolution.md
+        </a>
+        .
+      </p>
 
       <h2>Startup order</h2>
       <p>
@@ -161,19 +167,17 @@ export default function ArchitecturePage() {
       </p>
       <ol>
         <li>Logging, the database and the LangGraph checkpointer (tables, migrations, drops)</li>
-        <li>The time zone cache, the embedding model, the Codex rate gate (Codex only)</li>
-        <li>The storage directory and skills</li>
+        <li>The time zone cache, the embedding model, the rate gate’s meter</li>
+        <li>Skills</li>
         <li>Built-in MCP clients (after an orphan sweep), custom MCP servers, a second skills sweep</li>
         <li>The tool registry</li>
-        <li>Edward’s computer: his home, the Seatbelt profile, a sweep of leftover shells</li>
-        <li>The scheduler</li>
+        <li>Edward’s computer and his own rules, then the scheduler</li>
         <li>The listeners and the mind path, the presence probe</li>
         <li>The ping runner</li>
         <li>Browser hands (a no-op unless they are on)</li>
-        <li>Consolidation (after 60 s)</li>
-        <li>The orchestrator (recovers crashed worker tasks; dormant)</li>
         <li>Greeting pre-warm</li>
       </ol>
+
       <p>Shutdown runs the matching hooks in reverse, his computer first.</p>
 
       <h2>The chat stream</h2>
@@ -209,19 +213,20 @@ export default function ArchitecturePage() {
 ├── backend/            FastAPI: main.py, routers/, services/, tests/, scripts/
 │   └── services/
 │       ├── graph/      the turn: the tool loop, streaming, the prompt
-│       ├── toolset/    the 14 tools and TurnPolicy
+│       ├── toolset/    the 18 tools and TurnPolicy
 │       ├── computer/   his home, shell, editor and the Seatbelt rails
 │       ├── heartbeat/  the listeners and the mind path
 │       ├── pings/      the @Edward runner
 │       ├── media/      photos, PDFs, voice messages, video
 │       ├── voice/      live voice
+│       ├── agents/     coding sessions, and changes to himself
 │       └── …           memory, mind, noticing, reach, scheduler, hub, screen
 ├── frontend/           the Next.js PWA (app/, components/, lib/, __tests__/)
 ├── chrome-extension/   his hands in your Chrome (optional)
-├── companion/          the menu-bar companion
+├── desktop/            Edward for Mac, in Swift
 ├── scriptable/         the iPhone widget
 ├── scripts/            LaunchAgents, the watchdog, the test cluster
-├── docs/               ADAPTING, UPGRADING, architecture/
+├── docs/               ADAPTING, UPGRADING, pi-hub-setup, architecture/
 ├── site/               meet-edward.com
 ├── setup.sh
 └── restart.sh`}</code>
@@ -232,7 +237,7 @@ export default function ArchitecturePage() {
         <li>
           <strong>LaunchAgents</strong> keep the backend and frontend alive,
           and run a health check every five minutes (Postgres, backend,
-          frontend, the tunnel, the graph worker and the scheduler, bottom
+          frontend, the tunnel and the scheduler, bottom
           up, never restarting the app onto a dead dependency), a deeper one
           at 08:00, a verified nightly backup and a daily memory report.
         </li>

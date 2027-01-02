@@ -195,7 +195,7 @@ function page(slug) {
   const start = html.indexOf('<article');
   const end = html.indexOf('</article>');
   if (start < 0 || end < 0) throw new Error(`no <article> in docs/${slug}.html`);
-  const article = parse(html.slice(start, end + '</article>'.length));
+  const article = parse(html.slice(start, end + '</article>'.length).replace(/<figure aria-hidden[\s\S]*?<\/figure>/, '')) // his picture and what he says beside it aren't the docs';
   return blocks(article.children[0]) + `\n\nSource: ${SITE_URL}/docs/${slug}`;
 }
 

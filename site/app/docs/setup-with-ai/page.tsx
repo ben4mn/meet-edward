@@ -29,7 +29,7 @@ into this chat: I will type them into ./setup.sh or .env myself.`;
 
 export default function SetupWithAIPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="setup-with-ai">
       <h1>Set up with AI</h1>
       <p className="subtitle">
         Let an AI coding assistant walk you through the install, one step at a
@@ -120,9 +120,9 @@ export default function SetupWithAIPage() {
 
       <h2>After setup</h2>
       <p>
-        In the Edward tab, turn on the skills you want under{" "}
-        <strong>Mind → Skills</strong> (every skill starts off), and check{" "}
-        <strong>House → Locale</strong>. To reach Edward from your phone, see{" "}
+        In Settings, turn on the skills you want under{" "}
+        <strong>Skills</strong> (every skill starts off), and check{" "}
+        <strong>Locale</strong>. To reach Edward from your phone, see{" "}
         <Link href="/docs/beginner-guide#using-edward-from-your-phone">
           Using Edward from your phone
         </Link>

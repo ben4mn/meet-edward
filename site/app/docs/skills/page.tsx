@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function SkillsPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="skills">
       <h1>Skills &amp; integrations</h1>
       <p className="subtitle">
         The switches, and everything Edward can connect to.
@@ -26,9 +26,8 @@ export default function SkillsPage() {
 
       <h2>Skills</h2>
       <p>
-        Skills are switches in the Edward tab, under{" "}
-        <strong>Mind → Skills</strong>. Every one starts off on a fresh
-        install. Edward’s tools are the same fourteen on every surface, and a
+        Skills are switches in <strong>Settings → Skills</strong>. Every one starts off on a fresh
+        install. Edward’s tools are the same eighteen on every surface, and a
         skill can only take some away; each row shows a live status that says
         what is actually true (“not paired”, “credentials rejected”).
       </p>
@@ -77,7 +76,7 @@ export default function SkillsPage() {
           <tr>
             <td>
               Twilio SMS and WhatsApp, WhatsApp (MCP), Contacts, Apple
-              Services, HTML Hosting, Alexa, Orchestrator, Claude Code Session
+              Services, HTML Hosting, Alexa, Claude Code Session
             </td>
             <td>
               Status rows. Each reports whether its integration works; the
@@ -88,10 +87,11 @@ export default function SkillsPage() {
       </table>
       <p>
         <code>memory</code>, <code>schedule</code>, <code>screen</code>,{" "}
-        <code>look</code>, <code>plan</code>, <code>tell_owner</code>,{" "}
-        <code>browser</code> and <code>chrome</code> are always present (
-        <code>chrome</code> answers that the hands are off until you turn
-        them on).
+        <code>look</code>, <code>plan</code>, <code>pursue</code>,{" "}
+        <code>devices</code>, <code>react</code>, <code>tell_owner</code>,{" "}
+        <code>browser</code>, <code>chrome</code> and <code>call</code> are
+        always present (<code>chrome</code> and <code>call</code> answer that
+        they are not set up until you do).
       </p>
 
       <h2>Messages and mail</h2>
@@ -106,8 +106,8 @@ export default function SkillsPage() {
           Mail’s index on the Mac.
         </li>
         <li>
-          <strong>Gmail</strong>: through Google’s API with an OAuth client of
-          your own (
+          <strong>Gmail</strong>, one account or several: through Google’s API
+          with an OAuth client of your own (
           <a href={`${GITHUB_BLOB}/docs/gmail-setup.md`}>gmail-setup.md</a>).
           Email he sends goes out from your Gmail through the same guarded{" "}
           <code>send_message</code>, and never to you.
@@ -153,7 +153,7 @@ export default function SkillsPage() {
         On Claude, search and fetch are Anthropic’s server tools and need no
         other key. <strong>Brave Search</strong> (
         <code>BRAVE_SEARCH_API_KEY</code>) is used only when they are off (
-        <code>EDWARD_SERVER_WEB_TOOLS=off</code>) or on the Codex fallback.
+        <code>EDWARD_SERVER_WEB_TOOLS=off</code>) or on a backup model.
       </p>
 
       <h2>Your home</h2>
@@ -161,25 +161,26 @@ export default function SkillsPage() {
         <li>
           <strong>Alexa</strong>: a custom skill can ask Edward things (
           <a href={`${GITHUB_BLOB}/docs/alexa-setup.md`}>alexa-setup.md</a>).
-          Inbound requests are not signature-verified yet, so leave{" "}
-          <code>ALEXA_SKILL_ID</code> unset unless you use it.
+          Each request’s Amazon signature is checked. Alexa doesn’t say who
+          spoke, though, so anyone who can talk to your Echo asks as you.
         </li>
         <li>
           <strong>Home Assistant</strong>: announcements on Echo devices (
           <code>HOME_ASSISTANT_URL</code>, <code>HOME_ASSISTANT_TOKEN</code>).
         </li>
         <li>
-          <strong>Presence</strong>: the menu-bar companion, or any script
-          with your widget token, tells Edward which Mac you are at.
+          <strong>Devices</strong>: Edward knows which of your screens is in
+          use, and where it is if you share that. Location is off until you
+          turn it on for a device, and only the latest position is kept.
         </li>
       </ul>
 
       <h2>Custom MCP servers</h2>
       <p>
-        MCP servers already installed (by a March install, for example) run
+        MCP servers already installed (by an older install, for example) run
         with <code>npx</code> or <code>uvx</code>, and their tools are bound
-        beside the fourteen, prefixed with the server’s name. You can switch,
-        restart or remove them in <strong>Mind → Servers</strong>; this
+        beside the eighteen, prefixed with the server’s name. You can switch,
+        restart or remove them in <strong>Settings → Servers</strong>; this
         release has no way to add a new one from the app, and Edward can’t
         install servers himself any more (he runs <code>npx</code> in his own
         shell when he wants one for himself). Because nothing can tell what a
@@ -195,26 +196,38 @@ export default function SkillsPage() {
         token there without meaning to.
       </p>
 
-      <h2>Also available</h2>
-      <ul>
-        <li>
-          <strong>Hosted pages</strong>: <code>HTML_HOSTING_URL</code> and{" "}
-          <code>HTML_HOSTING_API_KEY</code> point at a small upload service
-          that speaks its API. There is no default host, and Edward’s tools
-          for it were retired.
-        </li>
-        <li>
-          <strong>The knowledge graph</strong> (Graphiti and Kuzu), off by
-          default: see <Link href="/docs/memory">Memory</Link>.
-        </li>
-      </ul>
+      <h2>Phone calls</h2>
+      <p>
+        Edward can ring people and answer when they ring him, on a Twilio
+        number of his own, with ElevenLabs running the call. It needs both
+        accounts and a public HTTPS address;{" "}
+        <code>backend/scripts/provision_calls.py</code> sets it up and prints
+        what to put in <code>.env</code> (
+        <a href={`${GITHUB_BLOB}/docs/architecture/voice.md#phone-calls`}>
+          the steps
+        </a>
+        ).
+      </p>
+
+      <h2>A backup model</h2>
+      <p>
+        With <code>OPENROUTER_API_KEY</code> set, another model answers people
+        while your Claude credit is out. His own work waits, and he tells you
+        once.
+      </p>
+
+      <h2>Hosted pages</h2>
+      <p>
+        <code>HTML_HOSTING_URL</code> and <code>HTML_HOSTING_API_KEY</code>{" "}
+        point at a small upload service that speaks its API. There is no
+        default host, and Edward’s tools for it were retired.
+      </p>
 
       <h2>Removed</h2>
       <p>
-        The Python, JavaScript and SQL sandboxes, Lightpanda, LangSmith, Find
-        My and USPS tracking are gone. See{" "}
-        <Link href="/docs/upgrading">Upgrading from March</Link> for the full
-        list.
+        The Codex provider, the knowledge graph, the background workers, hourly
+        consolidation and the menu-bar companion left with 2.0. See{" "}
+        <Link href="/docs/upgrading">Upgrading</Link>.
       </p>
 
       <hr />

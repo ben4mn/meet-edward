@@ -6,6 +6,13 @@ export const SITE_URL = 'https://meet-edward.com';
 
 export const BLOG_POSTS = [
   {
+    slug: 'edward-2',
+    title: 'Edward 2.0',
+    description: 'He decides how he looks, how he behaves and how he changes. What is new in the January 2027 release, what left, and how to get it.',
+    publishDate: '2027-01-02',
+    tags: ['Edward 2.0', 'release', 'open source AI', 'personal AI assistant'],
+  },
+  {
     slug: 'why-your-ai-forgets-you',
     title: 'Why Your AI Forgets You',
     description: "Every conversation with ChatGPT starts from zero. Here's why — and how Edward remembers everything.",

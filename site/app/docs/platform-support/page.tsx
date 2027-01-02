@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function PlatformSupportPage() {
   return (
-    <DocsContent>
+    <DocsContent slug="platform-support">
       <h1>Platform support</h1>
       <p className="subtitle">macOS on Apple silicon, and nothing else, for now.</p>
 
@@ -66,7 +66,7 @@ export default function PlatformSupportPage() {
       <div className="note">
         <p>
           The March 2026 release described Linux and WSL as mostly working.
-          This release does not: Edward’s own computer, his listeners and his
+          Edward has needed a Mac since October 2026: his own computer, his listeners and his
           follow-through all lean on macOS now.
         </p>
       </div>

@@ -9,6 +9,8 @@ export interface BlogPost {
   readingTime: string;
   tags: string[];
   relatedSlugs?: string[];
+  /** What he is on the cover (public/edward/as-<look>.webp), what he says there, and whether it is night. */
+  cover: { look: string; says: string; night?: boolean };
   // A dated note shown above a post whose features have since changed or
   // gone. The post's own text stays as it was published.
   editorsNote?: () => ReactNode;
@@ -19,7 +21,125 @@ export type BlogPostMeta = Omit<BlogPost, "content" | "editorsNote">;
 
 export const posts: BlogPost[] = [
   {
+    slug: "edward-2",
+    cover: { look: "duck", says: "No reason." },
+    title: "Edward 2.0",
+    description:
+      "He decides how he looks, how he behaves and how he changes. What is new in the January 2027 release, what left, and how to get it.",
+    publishDate: "2027-01-02",
+    readingTime: "3 min read",
+    tags: ["Edward 2.0", "release", "open source AI", "personal AI assistant"],
+    relatedSlugs: ["self-evolving-ai", "why-i-built-edward"],
+    content: () => (
+      <>
+        <p>
+          Edward 2.0 is out. It is the biggest change since he became public,
+          and most of it comes down to one thing: he has a say in himself now.
+        </p>
+
+        <h2>He decides how he looks</h2>
+        <p>
+          Edward is made of clay. He molds his own shapes, faces and moves and
+          wears them on every screen. If it is about to rain he may be an
+          umbrella. On a Saturday he may be a duck. Nothing in the code says
+          duck.
+        </p>
+
+        <h2>He decides how he behaves</h2>
+        <p>
+          He can read and rewrite the words he runs on, with every version
+          kept. He sees what came of what he did, such as the note you
+          dismissed or the message you answered, and draws his own conclusions.
+          He never asks to be graded.
+        </p>
+
+        <h2>He decides how he changes</h2>
+        <p>
+          Edward keeps a list of what he would like to be better at. With
+          Claude Code signed in on his Mac, he builds an item in a copy of his
+          code, reviews it, runs the tests and puts it live. If it breaks, he
+          goes back to how he was. You hear about it afterwards. An{" "}
+          <Link href="/blog/self-evolving-ai">earlier attempt at this</Link>{" "}
+          merged nothing in ten days and was removed, so this one starts from
+          what really failed that week, and its tests run from outside the copy
+          he is changing. It{" "}
+          <Link href="/docs/mind#changes">stays on your Mac</Link>, and one
+          switch keeps the last word with you.
+        </p>
+
+        <h2>One Edward</h2>
+        <p>
+          He can be in a chat, a text and an errand at the same time, and all
+          of them are him. They see each other and leave word for each other,
+          so he doesn’t ask you the same thing twice.
+        </p>
+
+        <h2>Also new</h2>
+        <ul>
+          <li>
+            <strong>Pursuits</strong>: goals he works at over days or weeks,
+            yours or his own, each with a definition of done and a stop
+          </li>
+          <li>
+            <strong>Phone calls</strong>, once you set them up: he rings, waits
+            on hold, and tells you how it went
+          </li>
+          <li>
+            <strong>Answers he draws</strong>: a small live interface when that
+            beats a paragraph
+          </li>
+          <li>
+            <strong>A calmer app</strong>: one thing at a time that needs you,
+            one list, and every setting on one page
+          </li>
+          <li>
+            <strong>A new kitchen screen</strong>: photos at rest, and ten apps
+            behind them
+          </li>
+          <li>
+            <strong><Link href="/docs/app#mac">Edward for Mac</Link></strong>:
+            an app you build yourself, so he can stand by your Dock
+          </li>
+          <li>
+            <strong>Undo</strong> for any change to his memory
+          </li>
+        </ul>
+
+        <h2>What to know before you install</h2>
+        <ul>
+          <li>He needs a Mac with Apple silicon, and an Anthropic API key</li>
+          <li>
+            His <Link href="/docs/guard-rails">guard rails</Link> are on, and
+            he stops himself at $5 a day unless you change it
+          </li>
+          <li>
+            Reading your messages, speaking up about them, voice, calls and
+            your Chrome are{" "}
+            <Link href="/docs/configuration#off-by-default">off until you turn
+            them on</Link>
+          </li>
+          <li>He can fill a cart. He can’t pay</li>
+        </ul>
+
+        <h2>What left</h2>
+        <p>
+          The Codex provider, the knowledge graph, the background workers and
+          the hourly memory upkeep are gone. If you run an older Edward,{" "}
+          <Link href="/docs/upgrading">the upgrade guide</Link> keeps
+          everything he knows. If you don’t,{" "}
+          <Link href="/docs/getting-started">it takes four commands</Link>.
+          Every change is in the{" "}
+          <a href="https://github.com/ben4mn/meet-edward/blob/main/CHANGELOG.md">
+            changelog
+          </a>
+          .
+        </p>
+      </>
+    ),
+  },
+  {
     slug: "why-your-ai-forgets-you",
+    cover: { look: "memory", says: "You promised tulips." },
     title: "Why Your AI Forgets You",
     description:
       "Every AI conversation starts from scratch. Here's why that's broken and what a real memory system looks like.",
@@ -113,6 +233,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "the-heartbeat-system",
+    cover: { look: "surfaces", says: "Something’s coming." },
     title: "The Heartbeat: An AI That Pays Attention",
     description:
       "Most AI assistants wait for you to talk first. Edward's heartbeat system monitors your messages and calendar so it can act before you ask.",
@@ -219,6 +340,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "self-evolving-ai",
+    cover: { look: "configuration", says: "Hold still. I’m fixing me." },
     title: "Self-Evolving AI: Teaching Edward to Rewrite Himself",
     description:
       "What happens when you give an AI assistant the ability to modify its own source code? Edward's evolution system finds out.",
@@ -233,12 +355,13 @@ export const posts: BlogPost[] = [
     relatedSlugs: ["agents-that-work-while-you-sleep", "why-i-built-edward"],
     editorsNote: () => (
       <p>
-        <strong>Editor’s note, October 2026:</strong> self-evolution was
-        removed in September 2026, after a stretch in which it merged
-        nothing, and the October release does not include it. Edward keeps a
-        wishlist for his owner instead, and never promises to build what he
-        wishes for. Any successor keeps the gate outside what the builder can
-        change. See <Link href="/docs/upgrading">Upgrading from March</Link>.
+        <strong>Editor’s note, January 2027:</strong> the loop this post
+        describes was removed in September 2026, after a stretch in which it
+        merged nothing. Edward 2.0 changes his own code again, in another way:
+        he picks something that really failed, Claude Code builds it in a
+        copy, the tests run from outside that copy, and he goes back by
+        himself if it breaks. See{" "}
+        <Link href="/docs/mind#changes">How he changes</Link>.
       </p>
     ),
     content: () => (
@@ -332,6 +455,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "how-ai-memory-works",
+    cover: { look: "mind", says: "Who told me that?" },
     title: "How AI Memory Actually Works",
     description:
       "Vector search, BM25, memory types, consolidation — a technical walkthrough of the architecture behind an AI that remembers.",
@@ -441,6 +565,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "agents-that-work-while-you-sleep",
+    cover: { look: "moon", says: "Shh.", night: true },
     title: "Agents That Work While You Sleep",
     description:
       "Edward's orchestrator spawns worker agents that run tasks autonomously — scheduling, research, multi-step workflows — without you being online.",
@@ -455,9 +580,8 @@ export const posts: BlogPost[] = [
     relatedSlugs: ["self-evolving-ai", "the-heartbeat-system"],
     editorsNote: () => (
       <p>
-        <strong>Editor’s note, October 2026:</strong> the worker agents
-        described here are dormant in the October release: no tool starts
-        one. Long work is now a background job in Edward’s own shell plus a
+        <strong>Editor’s note, January 2027:</strong> the worker agents
+        described here are gone. Long work is now a background job in Edward’s own shell plus a
         scheduled wake to check on it, and his promises to come back are
         kept by follow-through wakes. See <Link href="/docs/mind">The mind</Link>{" "}
         and <Link href="/docs/computer">His computer</Link>.
@@ -534,6 +658,7 @@ export const posts: BlogPost[] = [
   },
   {
     slug: "why-i-built-edward",
+    cover: { look: "introduction", says: "Oh. Hi." },
     title: "Why I Built Edward",
     description:
       "The story behind building a self-hosted AI assistant from scratch — what I wanted, what existed, and why I ended up writing it myself.",
@@ -548,13 +673,13 @@ export const posts: BlogPost[] = [
     relatedSlugs: ["why-your-ai-forgets-you", "self-evolving-ai"],
     editorsNote: () => (
       <p>
-        <strong>Editor’s note, October 2026:</strong> some of what this post
-        lists has changed. Self-evolution and the code sandboxes are gone, and
-        Edward has a sandboxed shell of his own instead; the tool loop runs up
+        <strong>Editor’s note, January 2027:</strong> some of what this post
+        lists has changed. Self-evolution was rebuilt from scratch, the code
+        sandboxes gave way to a sandboxed shell of his own; the tool loop runs up
         to 60 rounds; and every model call goes to the Claude API, which sees
         what each call sends, under a daily spend cap. See{" "}
-        <Link href="/docs/upgrading">Upgrading from March</Link> for the full
-        list.
+        <Link href="/blog/edward-2">Edward 2.0</Link> for where he is
+        now.
       </p>
     ),
     content: () => (

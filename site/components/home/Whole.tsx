@@ -1,0 +1,77 @@
+import { CAPABILITIES, WHERE, type Where } from "@/lib/capabilities";
+
+const WAYS = ["His app", "iMessage", "Voice", "iPhone widget", "Your Mac’s screen", "Kitchen screen"];
+const RUNS = ["answering you", "texting Parker", "looking for a vet", "tidying up"];
+const HAS = [
+  ["Memory", "Who said it, when, and whether it still holds"],
+  ["A computer", "Shell, files and a browser"],
+  ["Your day", "Calendar, reminders, messages, mail"],
+  ["A journal", "What he did by himself, and why"],
+];
+
+/** How the parts fit: you, one Edward, what he has, and the one thing outside your Mac. */
+export function Whole() {
+  return (
+    <section className="whole" id="whole">
+      <h2>One Edward, however many things he’s doing.</h2>
+      <p className="lead">
+        He can be in a chat, a text and an errand at once. Each part of him sees
+        what the others are doing, so you hear one voice and never the same
+        question twice.
+      </p>
+      <div className="map">
+        <ul className="ways" aria-label="Where you reach him">
+          {WAYS.map((w) => <li key={w}>{w}</li>)}
+        </ul>
+        <div className="mac">
+          <p className="mac-name">Your Mac</p>
+          <div className="one">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/edward/face.webp" alt="" width={96} height={96} />
+            <b>Edward</b>
+            <ul aria-label="What he is doing right now">
+              {RUNS.map((r) => <li key={r}>{r}</li>)}
+            </ul>
+          </div>
+          <dl>
+            {HAS.map(([t, d]) => (
+              <div key={t}>
+                <dt>{t}</dt>
+                <dd>{d}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <div className="cloud">
+          <b>Claude</b>
+          <p>The model he thinks with. It sees what each request needs, and it’s the only outside service he can’t do without.</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/** What is in the download, said plainly. */
+export function Included() {
+  const all = Object.values(CAPABILITIES);
+  return (
+    <section className="included" id="included">
+      <h2>What you get.</h2>
+      <p className="lead">
+        What works the day you install him, what waits for you to switch it
+        on, and what he doesn’t come with.
+      </p>
+      <div className="lists">
+        {(Object.keys(WHERE) as Where[]).map((where) => (
+          <div key={where} data-where={where}>
+            <h3><i aria-hidden="true" />{WHERE[where].title}</h3>
+            <p>{WHERE[where].note}</p>
+            <ul>
+              {all.filter((c) => c.where === where).map((c) => <li key={c.name}>{c.name}</li>)}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
