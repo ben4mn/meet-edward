@@ -182,18 +182,18 @@ cd meet-edward`}</code>
       <h2>Step 9: Turn on what he may use</h2>
       <p>
         On a fresh install Edward can use none of his skills until you turn
-        them on. Open the <strong>Edward</strong> tab, then:
+        them on. Open <strong>Settings</strong> (the Edward tab on a phone), then:
       </p>
       <ol>
         <li>
-          <strong>Mind → Skills</strong>: turn on what you want him to have.
+          <strong>Skills</strong>: turn on what you want him to have.
           Shell/Bash is his own computer (a shell and a file editor), Web
           Search lets him search and read pages, iMessage lets him read and
           send messages, Push Notifications lets him reach your phone, and
           iOS Widget lets him fill the iPhone widget.
         </li>
         <li>
-          <strong>House → Locale</strong>: check the time zone.
+          <strong>Locale</strong>: check the time zone.
         </li>
       </ol>
       <p>
@@ -227,16 +227,32 @@ cd meet-edward`}</code>
       </ul>
       <p>
         Reading your messages is still off until you turn on{" "}
-        <strong>Attention → Listening → Configuration → Messages</strong> in the
-        Edward tab.
+        <strong>Settings → Listening → Configuration → Messages</strong>.
         Read <Link href="/docs/listening">Listening &amp; pings</Link> first:
         with it on, anyone can write <code>@Edward</code> in a chat with you
         and he answers from your own iMessage account.
       </p>
 
+      <h2>Step 11 (optional): Let him improve himself</h2>
+      <p>
+        Edward can build changes to his own code. He uses Claude Code for it, signed in
+        with your own Claude account. In Terminal:
+      </p>
+      <pre>
+        <code>curl -fsSL https://claude.ai/install.sh | bash</code>
+      </pre>
+      <p>
+        Close Terminal, open it again, type <code>claude</code> and sign in
+        once. That is all he needs. He tests every change before it goes live,
+        goes back by himself if one breaks, and tells you what he changed.
+        To keep the last word, turn off{" "}
+        <strong>Settings → Improving myself</strong>.
+      </p>
+
       <hr />
 
       <h2>Keeping the Mac awake</h2>
+
       <p>
         Edward runs as your user, so the Mac must be on and you must be logged
         in. In System Settings → Energy, turn on “Prevent automatic sleeping

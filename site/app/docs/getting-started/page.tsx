@@ -49,21 +49,23 @@ export default function GettingStartedPage() {
         pgvector from source for Postgres 16, creates the{" "}
         <code>edward</code> database, makes <code>backend/.venv</code> with
         pinned dependencies, installs Playwright’s headless shell, runs{" "}
-        <code>npm ci</code>, builds two small Swift helpers (media and
-        EventKit), and writes <code>.env</code> from{" "}
+        <code>npm ci</code>, builds two small Swift helpers (media and EventKit), makes the test database, and writes <code>.env</code> from{" "}
         <code>.env.example</code>.
       </p>
       <table>
         <thead>
           <tr>
             <th>Flag</th>
-            <th>What it adds</th>
+            <th>What it does</th>
           </tr>
         </thead>
         <tbody>
           <tr>
-            <td><code>--with-test-db</code></td>
-            <td>the backend tests’ own Postgres cluster on :5433</td>
+            <td><code>--no-test-db</code></td>
+            <td>
+              leaves out the tests’ own Postgres cluster on :5433, which Edward
+              needs to check his own changes
+            </td>
           </tr>
           <tr>
             <td><code>--launchagents</code></td>
@@ -99,7 +101,7 @@ export default function GettingStartedPage() {
         03:30 (to <code>~/edward-backups</code> unless{" "}
         <code>EDWARD_BACKUP_DIR</code> says otherwise) and a daily memory
         report, labelled <code>com.meet-edward.*</code>. It takes{" "}
-        <code>--with-graph</code>, <code>--without-backup</code>,{" "}
+        <code>--without-backup</code>,{" "}
         <code>--dry-run</code> and <code>--uninstall</code>. If you started
         Edward by hand from this checkout, it stops that copy first.
       </p>
@@ -149,13 +151,13 @@ ssh you@my-mac.local cat <your checkout>/backend/.setup_code`}</code>
       <h2>4. After you sign in</h2>
       <ol>
         <li>
-          <strong>Edward tab → Mind → Skills.</strong> Every skill starts off
+          <strong>Settings → Skills.</strong> Every skill starts off
           on a fresh install. Turn on what Edward may use: Shell/Bash (his
           computer: <code>bash</code> and the editor), Web Search, iMessage,
           Push Notifications, iOS Widget.
         </li>
         <li>
-          <strong>House → Locale.</strong> Check your time zone: reminders,
+          <strong>Settings → Locale.</strong> Check your time zone: reminders,
           quiet hours and “today” follow it.
         </li>
         <li>
@@ -182,7 +184,22 @@ ssh you@my-mac.local cat <your checkout>/backend/.setup_code`}</code>
         </li>
       </ol>
 
+      <h2>5. Let him improve himself</h2>
+      <p>
+        Install Claude Code on this Mac, run <code>claude</code> once and sign
+        in. From then on Edward can build changes to his own code, test them
+        and put them live here, and go back by himself if one breaks. Without
+        it he only keeps the list. <code>EDWARD_SELF_DEPLOY=off</code> leaves
+        the last step to you. More in{" "}
+        <Link href="/docs/mind#changes">The mind</Link>.
+      </p>
+      <pre>
+        <code>{`curl -fsSL https://claude.ai/install.sh | bash
+claude              # sign in once, then close it`}</code>
+      </pre>
+
       <h2>Reaching him from your phone</h2>
+
       <p>
         Installing the PWA, push notifications and the microphone all need
         HTTPS. Put a tunnel (Cloudflare Tunnel, Tailscale, ngrok) or a
@@ -237,8 +254,8 @@ ssh you@my-mac.local cat <your checkout>/backend/.setup_code`}</code>
       <p>
         Next: <Link href="/docs/configuration">Configuration</Link> (every
         setting, and what ships off), or{" "}
-        <Link href="/docs/upgrading">Upgrading from March</Link> if you ran the
-        March 2026 release. The{" "}
+        <Link href="/docs/upgrading">Upgrading</Link> if you already run an
+        older Edward. The{" "}
         <a href={`${GITHUB_BLOB}/README.md`}>README</a> is the canonical
         version of this page.
       </p>

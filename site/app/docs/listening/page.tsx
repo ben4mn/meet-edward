@@ -38,9 +38,9 @@ export default function ListeningPage() {
       <h2>Listening</h2>
       <p>
         Three listeners store what arrives, and do nothing else. Each is off
-        until you turn it on in the Edward tab: Messages and Email under{" "}
-        <strong>Attention → Listening → Configuration</strong>, Gmail under{" "}
-        <strong>Attention → Gmail → Watch my inbox</strong>.
+        until you turn it on: Messages and Email under{" "}
+        <strong>Settings → Listening → Configuration</strong>, Gmail under{" "}
+        <strong>Settings → Gmail → Watch my inbox</strong>.
       </p>
       <table>
         <thead>
@@ -54,7 +54,7 @@ export default function ListeningPage() {
           <tr>
             <td>iMessage</td>
             <td>
-              Reads <code>~/Library/Messages/chat.db</code> every 10 seconds
+              Reads <code>~/Library/Messages/chat.db</code> about every 10 seconds
             </td>
             <td>
               Full Disk Access; Messages signed into your Apple ID;{" "}
@@ -80,8 +80,9 @@ export default function ListeningPage() {
         What is stored feeds the mind: Edward can read it when you ask (“what
         did Rowan say about Saturday?”), and, if you turn noticing on, he
         reads each batch for what matters (see{" "}
-        <Link href="/docs/mind">The mind</Link>). A message thread waiting on
-        you shows on Today as one card per thread, and “Done” clears it.
+        <Link href="/docs/mind">The mind</Link>). With
+        noticing on, a text you really did miss shows on Today as one card per thread, and
+        “Done” clears it.
       </p>
       <p>
         Mail can never trigger him: anyone can type <code>@edward</code> in a
@@ -130,8 +131,8 @@ export default function ListeningPage() {
         <li>
           <strong>No new conversations</strong>: anything he sends goes into
           that chat, or one that addressed him in the last 24 hours. He never
-          writes to someone who asked him nothing, and leaves no task or
-          reminder behind.
+          writes to someone who asked him nothing. A reminder a friend asks
+          for fires under the same limits.
         </li>
         <li>
           <strong>Limits</strong>: six turns an hour per chat, more than three
@@ -141,8 +142,8 @@ export default function ListeningPage() {
         </li>
         <li>
           <strong>Unknown numbers are held</strong> for you, with a note at
-          most once a day per sender, unless the chat is a group with someone
-          from your contacts in it.
+          most once a day per sender, unless you wrote to that number first, or the chat is a group with
+          someone from your contacts in it.
         </li>
         <li>
           <strong>Your standing instructions come along</strong>: if you told
@@ -214,9 +215,12 @@ export default function ListeningPage() {
           WhatsApp as you, once you run and pair it.
         </li>
         <li>
-          <strong>Alexa</strong> can ask Edward through a custom skill, but
-          inbound requests are not signature-verified yet: see{" "}
-          <Link href="/docs/guard-rails">Guard rails</Link>.
+          <strong>The phone</strong>: once calls are set up, people can ring
+          Edward on that number, and you get a readout of each call.
+        </li>
+        <li>
+          <strong>Alexa</strong> can ask Edward through a custom skill. Anyone
+          who can talk to your Echo then asks as you.
         </li>
       </ul>
       <p>

@@ -25,7 +25,29 @@ export default function GuardRailsPage() {
         stands in between, and where it stops.
       </p>
 
+      <h2>One switch</h2>
+      <p>
+        The rails on this page are one setting, <code>EDWARD_GUARDRAILS</code>,
+        and it is <strong>on by default</strong>. You can turn it off: then
+        nothing he does is refused or held, his shell runs as you without a
+        sandbox, and a friend’s message can ask for all of it. What a refusal
+        would have told him comes with the result instead. That is for a Mac,
+        and for people, you would trust with everything on it. Read{" "}
+        <a href={`${GITHUB_BLOB}/docs/architecture/trust-boundary.md`}>
+          trust-boundary.md
+        </a>{" "}
+        before you do. Passwords, the spend cap and money hold either way.
+      </p>
+      <p>
+        With the rails on, a smaller choice is how much he does unasked.{" "}
+        <code>EDWARD_OWN_INITIATIVE=ask</code> (the default) lets him look,
+        think, write and build on his own, and leaves starting a conversation,
+        acting in your Chrome and changing your calendar for when you ask.{" "}
+        <code>free</code> lets his own turns do those too.
+      </p>
+
       <h2>Before a password exists</h2>
+
       <ul>
         <li>
           Until you choose a password, the API answers nothing but the sign-in
@@ -63,12 +85,18 @@ export default function GuardRailsPage() {
           for anything else, and 60 tool rounds at most.
         </li>
         <li>Every model call is priced and logged, and shown in the app.</li>
+        <li>
+          <strong>He never spends your money.</strong> In his own browser and
+          in yours, in every turn and whatever the switches say, he does not
+          type a card number, press a payment or move money. He stops at the
+          last step and tells you it is ready.
+        </li>
       </ul>
 
       <h2>What leaves</h2>
       <ul>
         <li>
-          <strong>The egress secret scan</strong> is always on. Every message
+          <strong>The egress secret scan</strong> is on with the rails. Every message
           and file he sends, every shell command, every push, every URL he
           fetches or looks at, every search, everything typed in a browser
           and every argument to a custom MCP tool is scanned for keys, tokens,
@@ -87,15 +115,12 @@ export default function GuardRailsPage() {
           <strong>One send.</strong> <code>send_message</code> is the only way
           he messages anyone: one recipient, a 10-minute dedupe, and a{" "}
           <strong>recipient rule</strong>. He may write to someone only if you
-          asked, it is the chat the turn was asked in, they addressed him in
-          the last 24 hours, or it is a live conversation; anyone else is your
-          call. The app says “Sent” only when the message was delivered.
+          asked, it is the chat the turn was asked in, they addressed him in the last 24 hours, it is a live conversation,
+          or a pursuit you asked for involves them; anyone else is your call. The app says “Sent” only when the message was delivered.
         </li>
         <li>
-          <strong>Your Chrome</strong> (if you turned the hands on): typing
-          outside a search box or clicking send, post, delete and the like
-          needs you to have asked in that turn; payments are refused in every
-          turn.
+          <strong>Your Chrome</strong> (if you turned the hands on): typing outside a search box or clicking send, post, delete and the
+          like needs you to have asked in that turn.
         </li>
       </ul>
 
@@ -134,7 +159,22 @@ export default function GuardRailsPage() {
         </p>
       </div>
 
+      <h2>Changing his own code</h2>
+      <p>
+        His shell can’t write the code he runs from. A change of his takes one
+        path instead: built by Claude Code in a copy, reviewed, tested by a
+        gate the copy can’t edit, and read by a second model when it touches
+        sign-in, the rails, money or the tests themselves. It goes live at a
+        quiet moment, and comes back out by itself if the new version doesn’t
+        stay healthy. Never from a friend’s message, and never pushed to a
+        public repository. The coding session and the tests run outside the
+        sandbox, as your macOS user.{" "}
+        <code>EDWARD_SELF_DEPLOY=off</code> leaves going live to you (
+        <Link href="/docs/mind#changes">The mind</Link>).
+      </p>
+
       <h2>Other people</h2>
+
       <ul>
         <li>
           <strong>Friends’ pings stay off your machine</strong>: no shell,
@@ -155,21 +195,24 @@ export default function GuardRailsPage() {
         </li>
         <li>
           <strong>A wake never messages you with <code>send_message</code></strong>;
-          it reaches you only through <code>tell_owner</code>. And a wake can’t
-          change or delete what you said.
+          it reaches you only through <code>tell_owner</code>. Apart from the
+          nightly tidy, which can be undone, it can’t change or delete what
+          you said.
+        </li>
+        <li>
+          <strong>A caller gets nothing of yours.</strong> A phone number can
+          be faked, so whoever rings Edward is told nothing about your life,
+          your own number included.
         </li>
       </ul>
 
       <h2>Known gaps</h2>
       <ul>
         <li>
-          <strong>Alexa</strong>: inbound requests are not signature-verified.
-          Only the skill id is checked, and an Alexa turn runs as you, so
-          anyone who learns the id and your URL can run a turn as you. Leave{" "}
-          <code>ALEXA_SKILL_ID</code> unset unless you use the skill (the
-          route then answers 503).{" "}
-          <Link href="/docs/adapting">Adapting to your Mac</Link> has a prompt
-          (E) that adds Amazon’s verification.
+          <strong>Alexa</strong> doesn’t say who is speaking. Requests are
+          verified as Amazon’s, but an Alexa turn runs as you, so anyone who
+          can talk to your Echo can ask as you. Leave{" "}
+          <code>ALEXA_SKILL_ID</code> unset unless you use the skill.
         </li>
         <li>
           <strong>The widget token is owner-equivalent</strong>: it can chat

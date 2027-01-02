@@ -9,7 +9,7 @@ const FAQ_ITEMS = [
   },
   {
     question: 'What AI models does Edward use?',
-    answer: 'The Claude API, with a model per purpose: Sonnet 5.5 for conversations, his wakes and his screens, Haiku 5.5 for memory work and noticing, and Opus 5.5 for evaluations. You bring your own Anthropic API key, and each purpose can be changed in .env.',
+    answer: 'The Claude API, with a model per purpose: Sonnet 5.6 for conversations and his own thinking, Haiku 5.5 for memory work, noticing and his screens, and Opus 5.6 for reviewing his changes to himself. You bring your own Anthropic API key, and each purpose can be changed in .env.',
   },
   {
     question: 'What does it cost?',
@@ -40,8 +40,8 @@ const FAQ_ITEMS = [
     answer: 'It runs under a macOS Seatbelt sandbox that keeps him from his own keys, his running code, his databases and your other apps. It is not a containment boundary: the shell runs as your macOS user. For strong isolation, run Edward as a separate macOS user; the docs walk through it.',
   },
   {
-    question: 'I run the March 2026 release. Can I upgrade?',
-    answer: 'Yes, from March or from October. Your memories, conversations, documents, files and scheduled events are kept and moved over on the first start. Back up first, then follow the upgrade guide in the docs.',
+    question: 'I already run an older Edward. Can I upgrade?',
+    answer: 'Yes. Your memories, conversations, documents, files and scheduled events are kept, and move over on the first start. From October 2026 it takes about twenty minutes. From March, go by way of October. Back up first, then follow the upgrade guide in the docs.',
   },
 ];
 

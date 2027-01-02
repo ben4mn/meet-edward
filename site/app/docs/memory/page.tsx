@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { DocsContent } from "../../../components/docs/DocsContent";
 import { GITHUB_BLOB } from "../../../lib/docsNav";
 
@@ -61,7 +60,7 @@ export default function MemoryPage() {
           </tr>
           <tr>
             <td><code>intention</code></td>
-            <td>Something Edward decided to do or watch, with a horizon</td>
+            <td>Something Edward decided to do or watch, until it is closed</td>
           </tr>
         </tbody>
       </table>
@@ -83,9 +82,7 @@ export default function MemoryPage() {
           world.
         </li>
         <li>
-          <strong>Tier</strong>: observation → belief → knowledge, climbing as
-          it is confirmed. A dated episode (“the flight on 3 June 2026 was
-          late”) stops at belief.
+          <strong>How long it holds</strong>: timeless, evolving or temporary.
         </li>
         <li>
           <strong>Source</strong>: the conversation, turn, message or page it
@@ -94,7 +91,9 @@ export default function MemoryPage() {
       </ul>
       <p>
         Ask “how do you know that?” and he answers from that record, and only
-        from it. The Memory room shows the same record for every row.
+        from it. Settings → Memories shows the same record for every row. When two
+        memories compete, the newer one wins, and what you said outranks what
+        he concluded.
       </p>
 
       <h2>Only your words are yours</h2>
@@ -114,18 +113,27 @@ export default function MemoryPage() {
         else.
       </p>
 
+      <h2>Every change can be undone</h2>
+      <p>
+        When a memory’s words change, or a page he keeps, the old version is
+        kept too, whoever made the change. Say “undo that” and he puts it
+        back. Correct him (“that number is Parker’s, not Rowan’s”) and the
+        rows that had it wrong retire.
+      </p>
+
       <h2>After each turn</h2>
       <ul>
         <li>
           <strong>Extraction.</strong> A small model (the{" "}
           <code>background</code> route, Haiku 5.5) reads the turn and files
-          what is worth keeping with its type, importance, tier and source. A
-          near-duplicate reinforces the existing row instead of adding one.
+          what is worth keeping, with its type and source. It won’t fold a
+          one-off (“oat milk this week”) into a lasting statement (“likes oat
+          milk”).
         </li>
         <li>
-          <strong>Use is citation.</strong> A memory counts as used only when
-          the answer actually drew on it, not whenever it was retrieved, so
-          popular rows can’t entrench themselves.
+          <strong>Promises.</strong> What somebody owes (you, Edward or
+          someone else) is kept in a ledger of its own, with a date and where
+          it was said.
         </li>
         <li>
           <strong>Reflection</strong> looks for related memories in the
@@ -136,47 +144,50 @@ export default function MemoryPage() {
         </li>
       </ul>
       <p>
-        Before a turn, <strong>deep retrieval</strong> runs a few rewritten
-        queries alongside yours when the message is short or the conversation
-        has run on, and memories linked to the people and places you mention
+        Before a turn, <strong>deep retrieval</strong> turns a hard question
+        into several searches, and memories linked to the people you mention
         come along too.
       </p>
 
       <h2>Horizons</h2>
       <p>
         Some things are meant to lapse. A one-off preference (“no onions in
-        tonight’s order”) or a temporary instruction gets a 30-day horizon; an
-        intention from a wake gets 72 hours unless a scheduled follow-up holds
-        it. Telling him a taste is lasting takes the horizon off.
+        tonight’s order”) or a temporary instruction gets a 30-day horizon.
+        Telling him a taste is lasting takes the horizon off.
       </p>
 
-      <h2>Upkeep that never deletes</h2>
+      <h2>He sleeps on it</h2>
+      <p>
+        Memory has one upkeep job, and it runs at night:
+      </p>
       <ul>
         <li>
-          <strong>Weekly decay</strong> (Sunday’s nightly) retires stale rows
-          by stamping an end date. It never deletes, and one command undoes a
-          pass. It never retires anything sensitive (pets, health, family,
-          money, someone in distress, and the names in{" "}
-          <code>EDWARD_SENSITIVE_NAMES</code>), stated timeless facts, or
-          your own instructions.
+          <strong>The tidy.</strong> He rereads what was written down lately,
+          with the older rows closest to it, and keeps, fixes, merges or
+          retires each one. An order that became nine rows becomes one. He may
+          reword anything, yours included, because nothing is deleted and one
+          command undoes the whole night.
         </li>
         <li>
-          <strong>Hourly consolidation</strong> links related memories and
-          merges true duplicates, never your own words.
+          <strong>Two pages.</strong> He rewrites <code>Edward: state</code>{" "}
+          (what he is doing and watching) and a page about you: home, people,
+          work, standing preferences. Money, health, accounts and security
+          stay off it. Every turn of yours starts from both.
         </li>
         <li>
-          <strong>Contradictions</strong>: at most five new flags an hour, one
-          per pair. If neither side is your own word, he keeps both. If one
-          is, he asks you, one “Which is right?” at a time, on Today.
+          <strong>Decay</strong>, on Sundays, retires what is past its horizon
+          by stamping an end date. It never deletes, and it holds what you
+          said, pins, anything sensitive (pets, health, family, money, someone
+          in distress, and the names in <code>EDWARD_SENSITIVE_NAMES</code>),
+          who people are, and whatever was used in the last 30 days.
         </li>
       </ul>
 
       <h2>Documents</h2>
       <p>
         Beside memories he keeps whole documents: recipes, notes, lists,
-        reference pages, and his own <code>Edward: state</code> page, which
-        he rewrites on Sundays. Documents are searched the same way, and their
-        titles come up in conversation when relevant. Browse them in Memory →
+        reference pages, and his own pages. Documents are searched the same way, and their
+        titles come up in conversation when relevant. Browse them in Settings →
         Documents.
       </p>
 
@@ -186,18 +197,11 @@ export default function MemoryPage() {
         that match (whole words, linked entities, close meanings) and what
         hangs off them. He deletes exactly that plan, checks, and logs only
         the counts. Only you can ask, in your own conversation, and you can’t
-        forget yourself (that would take the whole store). The Memory room
+        forget yourself (that would take the whole store). Settings → Memories
         has a “Forget…” sheet that does the same.
       </p>
 
-      <h2>The knowledge graph (optional)</h2>
-      <p>
-        Edward can also keep a graph of people, places and how they relate
-        (Graphiti on Kuzu), filled by its own worker. It is off by default
-        and takes two switches; see{" "}
-        <Link href="/docs/configuration#off-by-default">Configuration</Link>.
-        Each memory costs a few background model calls.
-      </p>
+      
 
       <hr />
       <p>

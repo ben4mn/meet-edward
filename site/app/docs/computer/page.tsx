@@ -6,12 +6,12 @@ import { GITHUB_BLOB } from "../../../lib/docsNav";
 export const metadata: Metadata = {
   title: "His Computer — Edward Docs",
   description:
-    "Edward's own computer: one set of 14 tools on every surface, a persistent shell sandboxed by macOS Seatbelt in ~/edward-home, a file editor, a headless browser of his own, optional hands in your Chrome, look, the web and your calendar. What the sandbox protects, and what it doesn't.",
+    "Edward's own computer: one set of 18 tools on every surface, a persistent shell sandboxed by macOS Seatbelt in ~/edward-home, a file editor, a headless browser of his own, optional hands in your Chrome, look, the web and your calendar. What the sandbox protects, and what it doesn't.",
   alternates: { canonical: "/docs/computer" },
   openGraph: {
     title: "His Computer — Edward Docs",
     description:
-      "14 tools, a sandboxed shell in ~/edward-home, two browsers, look, the web and your calendar.",
+      "18 tools, a sandboxed shell in ~/edward-home, two browsers, look, the web and your calendar.",
     url: "/docs/computer",
   },
 };
@@ -26,7 +26,7 @@ export default function ComputerPage() {
 
       <h2>One toolset, everywhere</h2>
       <p>
-        Edward has the same fourteen tools in every turn: your chat, voice,
+        Edward has the same eighteen tools in every turn: your chat, voice,
         pings, his wakes, the screens’ pulse and scheduled events. What a turn
         may do with them is its <strong>policy</strong> (did you ask? may it
         reach people? may it push?), checked when a tool is called; a refused
@@ -92,6 +92,22 @@ export default function ComputerPage() {
             <td><code>plan</code></td>
             <td>A visible checklist for longer work</td>
           </tr>
+          <tr>
+            <td><code>pursue</code></td>
+            <td>Goals he works at over days: start, watch, pause, stop</td>
+          </tr>
+          <tr>
+            <td><code>call</code></td>
+            <td>Ring someone for you (once calls are set up)</td>
+          </tr>
+          <tr>
+            <td><code>devices</code></td>
+            <td>Which of your devices is in use and, if you share it, where</td>
+          </tr>
+          <tr>
+            <td><code>react</code></td>
+            <td>An emoji on a message of yours</td>
+          </tr>
         </tbody>
       </table>
       <p>
@@ -114,8 +130,8 @@ export default function ComputerPage() {
           <code>cd</code> and variables carry over between commands.
         </li>
         <li>
-          180 seconds a command; long work is a background job plus a
-          scheduled wake to check on it.
+          15 minutes a command. Longer work is a job that outlives the shell
+          and a restart, and wakes him once when it ends.
         </li>
         <li>
           A watchdog kills a session past 2 GB of memory or when the disk runs
@@ -148,9 +164,10 @@ export default function ComputerPage() {
           and hard links count).
         </li>
         <li>
-          <strong>Not his own running code</strong>: no writes to the checkout
-          Edward runs from, his releases or his own sandbox config, and none of
-          the directories above them can be renamed or moved.
+          <strong>Not his own running code, by hand</strong>: no writes to the checkout
+          Edward runs from, or his own sandbox config, and none of
+          the directories above them can be renamed or moved. His own changes go live through a tested
+          path instead (<Link href="/docs/mind#changes">The mind</Link>).
         </li>
         <li>
           <strong>Not what production runs on</strong>: no writes to either
@@ -186,7 +203,18 @@ export default function ComputerPage() {
         </p>
       </div>
 
+      <h2>Coding sessions</h2>
+      <p>
+        With Claude Code signed in on the Mac, Edward can start a coding
+        session, steer it and stop it: for a project of yours, or for a change
+        to himself. Each runs in a copy or a worktree of its own, never in the
+        code he runs from, on your Claude sign-in rather than his API key. It
+        wakes him once when it finishes, asks or fails. You see every session
+        in Settings → Coding sessions.
+      </p>
+
       <h2>Two browsers</h2>
+
       <h3>
         <code>browser</code>: his own
       </h3>
@@ -213,8 +241,10 @@ export default function ComputerPage() {
           the like acts as you, so it runs only when you asked in that turn.
         </li>
         <li>
-          A payment step, or typing anything that looks like a card number,
-          is refused in every turn.
+          <strong>Money is never his.</strong> In either browser and in every
+          turn, whatever the switches say, he never types a card number,
+          presses a payment or moves money. He takes a cart to the last step
+          and says it is ready.
         </li>
         <li>
           Taking a picture of a tab never switches your active tab.
@@ -242,7 +272,7 @@ export default function ComputerPage() {
       <p>
         On Claude, <code>web_search</code> and <code>web_fetch</code> are
         Anthropic’s server tools: the search and fetch run at Anthropic. With{" "}
-        <code>EDWARD_SERVER_WEB_TOOLS=off</code> (or on the Codex fallback)
+        <code>EDWARD_SERVER_WEB_TOOLS=off</code> (or on a backup model)
         they run locally: Brave Search with your key, and a local fetch that
         refuses this Mac and your network on every hop.
       </p>

@@ -66,7 +66,7 @@ export default function PlatformSupportPage() {
       <div className="note">
         <p>
           The March 2026 release described Linux and WSL as mostly working.
-          This release does not: Edward’s own computer, his listeners and his
+          Edward has needed a Mac since October 2026: his own computer, his listeners and his
           follow-through all lean on macOS now.
         </p>
       </div>

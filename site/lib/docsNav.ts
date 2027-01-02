@@ -20,7 +20,7 @@ export const DOCS_PAGES: DocsPage[] = [
   { slug: "getting-started", label: "Quick start", section: "Get started", says: "Four commands. I counted." },
   { slug: "configuration", label: "Configuration", section: "Get started", says: "Every knob, labelled." },
   { slug: "platform-support", label: "Platform support", section: "Get started", says: "It has to be a Mac. I asked." },
-  { slug: "upgrading", label: "Upgrading from March", section: "Get started", says: "I’m packed." },
+  { slug: "upgrading", label: "Upgrading to 2.0", section: "Get started", says: "I’m packed." },
   { slug: "app", label: "The app", section: "Using Edward", says: "It’s for you." },
   { slug: "memory", label: "Memory", section: "Using Edward", says: "You promised tulips." },
   { slug: "mind", label: "The mind", section: "Using Edward", says: "Nobody asked. I’m thinking anyway." },

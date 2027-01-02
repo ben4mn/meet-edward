@@ -2,7 +2,7 @@
 
 > An open-source AI assistant that remembers, notices what matters and works on your Mac, for one person. Next.js PWA, FastAPI, PostgreSQL with pgvector, LangGraph, and the Claude API for every model call. macOS on Apple silicon only. Apache-2.0.
 
-Edward runs on the owner's own Mac and keeps everything he knows in their PostgreSQL database; the one outside service he needs is the Claude API. Every memory records who said it, what it is about and how sure he is. He answers in a chat PWA, by voice and in iMessage (@Edward in any chat), works in a sandboxed computer of his own (a persistent shell, a file editor and a headless browser: 14 tools on every surface), keeps his promises with scheduled follow-up wakes, writes a journal of what he does on his own, and stays inside a daily spend cap (default $5). Noticing what matters in the owner's messages is opt-in.
+Edward runs on the owner's own Mac and keeps everything he knows in their PostgreSQL database; the one outside service he needs is the Claude API. Every memory records who said it, what it is about and its source. He answers in a chat PWA, by voice and in iMessage (@Edward in any chat), works in a sandboxed computer of his own (a persistent shell, a file editor and a headless browser: 18 tools on every surface), keeps his promises with wakes he books himself, works at goals over days (pursuits), decides how he looks, rewrites his own rules, builds and tests changes to his own code with Claude Code, writes a journal of what he does on his own, and stays inside a daily spend cap (default $5). Noticing what matters in the owner's messages is opt-in.
 
 ## Site
 
@@ -17,14 +17,14 @@ Edward runs on the owner's own Mac and keeps everything he knows in their Postgr
 - [Quick start](https://meet-edward.com/docs/getting-started): setup.sh, LaunchAgents or restart.sh, the one-time setup code, first steps
 - [Configuration](https://meet-edward.com/docs/configuration): settings, the Claude routes and spend cap, what ships off and how to turn it on
 - [Platform support](https://meet-edward.com/docs/platform-support): macOS on Apple silicon only, and why
-- [Upgrading from March](https://meet-edward.com/docs/upgrading): moving a March 2026 install onto the October 2026 release; what was removed, what is dormant, what is new
-- [The app](https://meet-edward.com/docs/app): Today, Chat and its work rail, voice, the Edward tab, push notifications
-- [Memory](https://meet-edward.com/docs/memory): hybrid retrieval, provenance, extraction, horizons, upkeep that never deletes, documents, verified forget
-- [The mind](https://meet-edward.com/docs/mind): wakes, follow-through, the silent nightly, free time, the thought journal, opt-in noticing, how he reaches you
+- [Upgrading to 2.0](https://meet-edward.com/docs/upgrading): moving an October 2026 install (or an older one) to 2.0, January 2027; what is new, what is gone, rolling back
+- [The app](https://meet-edward.com/docs/app): Today, Chat and its work rail, answers he draws, voice, phone calls, settings, push notifications
+- [Memory](https://meet-edward.com/docs/memory): hybrid retrieval, provenance, extraction, undo, the nightly sleep, documents, verified forget
+- [The mind](https://meet-edward.com/docs/mind): wakes he paces himself, pursuits, One Edward, the thought journal, learning from outcomes, how he changes himself, opt-in noticing, how he reaches you
 - [Listening & pings](https://meet-edward.com/docs/listening): iMessage, Mail and Gmail listeners; @Edward pings and friends' limits; photos, PDFs and voice messages
-- [His computer](https://meet-edward.com/docs/computer): the 14 tools, the sandboxed shell and its rails, two browsers, look, the web, the calendar
-- [Widget, screen & hub](https://meet-edward.com/docs/surfaces): the iPhone widget, his /screen stage, the optional household hub
-- [Guard rails](https://meet-edward.com/docs/guard-rails): setup code, spend caps, secret scan, taint and approvals, the sandbox's limits, known gaps
+- [His computer](https://meet-edward.com/docs/computer): the 18 tools, the sandboxed shell and its rails, coding sessions, two browsers, look, the web, the calendar
+- [Widget, screen & hub](https://meet-edward.com/docs/surfaces): his clay body, the iPhone widget, his /screen stage, the optional household hub
+- [Guard rails](https://meet-edward.com/docs/guard-rails): the one switch (on by default), setup code, spend caps, secret scan, taint and approvals, changes to his own code, the sandbox's limits, known gaps
 - [Skills & integrations](https://meet-edward.com/docs/skills): skill switches and what they gate; messages, mail, Apple data, Twilio, WhatsApp, Alexa, search, MCP servers
 - [Adapting to your Mac](https://meet-edward.com/docs/adapting): ADAPT: seams, macOS permissions, prompts for bigger changes
 - [Architecture](https://meet-edward.com/docs/architecture): the turn, the model, background loops, startup order, the chat stream, running and testing
@@ -39,12 +39,12 @@ Edward runs on the owner's own Mac and keeps everything he knows in their Postgr
 ## Key facts
 
 - Platform: macOS on Apple silicon only (not Intel, Linux, Windows or Docker)
-- Model: the Claude API via one adapter, a route per purpose (Sonnet 5.5 for chat, wakes and screens; Haiku 5.5 for background memory work; Opus 5.5 for evaluations); an unofficial Codex fallback is opt-in
+- Model: the Claude API via one adapter, a route per purpose (Sonnet 5.6 for chat, wakes and voice; Haiku 5.5 for background memory work and the screens; Opus 5.6 for reviews); an optional backup model through OpenRouter
 - Spend: a daily cap ($5 by default), $3 per turn the owner asked for, $1 per other turn
-- Memory: pgvector (all-MiniLM-L6-v2, 384 dims, local) blended 70/30 with BM25; origin (heard, read, thought, did), about, tier and source on every row
-- Tools: bash, str_replace_based_edit_tool, web_search, web_fetch, browser, chrome, look, messages, send_message, tell_owner, memory, schedule, screen, plan
-- Off by default: reading messages and mail, noticing, Chrome hands, friends' full toolset, approvals, voice, push, the knowledge graph, the hub's pets
-- Removed since March 2026: self-evolution, Lightpanda, the Python/JavaScript/SQL sandboxes, LangSmith, the morning briefing and its siblings; workers are dormant
+- Memory: pgvector (all-MiniLM-L6-v2, 384 dims, local) blended 70/30 with BM25; origin (heard, read, thought, did), about and source on every row; every change can be undone
+- Tools: bash, str_replace_based_edit_tool, web_search, web_fetch, browser, chrome, look, messages, send_message, tell_owner, memory, schedule, screen, plan, pursue, call, devices, react
+- Off by default: reading messages and mail, noticing, Chrome hands, friends' full toolset, approvals, voice, phone calls, push, a backup model, the hub's pets. Self-improvement is on, and needs Claude Code signed in on the Mac
+- Gone in 2.0: the Codex provider, the Graphiti knowledge graph, background workers, hourly consolidation, the menu-bar companion
 
 ## Links
 

@@ -58,8 +58,8 @@ export function Included() {
     <section className="included" id="included">
       <h2>What you get.</h2>
       <p className="lead">
-        Some of the original Edward is tied to one home and one person’s
-        accounts, so it stays there. The rest is yours.
+        What works the day you install him, what waits for you to switch it
+        on, and what he doesn’t come with.
       </p>
       <div className="lists">
         {(Object.keys(WHERE) as Where[]).map((where) => (
