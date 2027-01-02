@@ -279,14 +279,23 @@ private struct Glass<S: InsettableShape>: ViewModifier {
     var tint: Color? = nil
 
     func body(content: Content) -> some View {
+        // Xcode before 26 (Swift before 6.2) has no glass to compile against.
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             content.background(shape.fill(tint ?? .clear)).glassEffect(.regular.interactive(), in: shape)
         } else {
-            content
-                .background(shape.fill(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.regularMaterial)))
-                .overlay(shape.strokeBorder(.primary.opacity(0.12)))
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            blurred(content)
         }
+        #else
+        blurred(content)
+        #endif
+    }
+
+    private func blurred(_ content: Content) -> some View {
+        content
+            .background(shape.fill(tint.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.regularMaterial)))
+            .overlay(shape.strokeBorder(.primary.opacity(0.12)))
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
     }
 }
 
@@ -294,6 +303,10 @@ private struct Glass<S: InsettableShape>: ViewModifier {
 private struct Merged<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) { GlassEffectContainer(spacing: 6) { content } } else { content }
+        #else
+        content
+        #endif
     }
 }
