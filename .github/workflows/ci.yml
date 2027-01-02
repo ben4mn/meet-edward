@@ -96,6 +96,14 @@ jobs:
           (cd frontend && nohup bash run-launchd.sh > /tmp/frontend.log 2>&1 &)
           for i in $(seq 1 60); do curl -fsS -o /dev/null http://localhost:3000/login && break; sleep 5; done
           curl -fsS -o /dev/null http://localhost:3000/login || { tail -n 80 /tmp/frontend.log; exit 1; }
+      - name: Keep him running with launchd
+        run: |
+          bash scripts/install-launchagents.sh
+          for i in $(seq 1 40); do curl -fsS http://localhost:8000/health && curl -fsS -o /dev/null http://localhost:3000/login && break; sleep 5; done
+          launchctl print "gui/$UID/com.meet-edward.backend" | grep -m1 'state = running'
+          launchctl print "gui/$UID/com.meet-edward.frontend" | grep -m1 'state = running'
+          curl -fsS http://localhost:8000/health && curl -fsS -o /dev/null http://localhost:3000/login || { tail -n 80 /tmp/edward-backend.log /tmp/edward-frontend.log; exit 1; }
+          bash scripts/install-launchagents.sh --uninstall
       - name: The tests that need a Mac
         run: |
           cd backend
