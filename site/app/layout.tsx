@@ -94,7 +94,7 @@ const jsonLd = {
   author: {
     "@type": "Person",
     name: "Ben Foreman",
-    url: "https://zyroi.com",
+    url: "https://4mn.org",
   },
 };
 
