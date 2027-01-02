@@ -1,7 +1,7 @@
 import { Player } from "./Player";
 
 const CLIPS: [file: string, title: string, says: string, length: string, height?: number][] = [
-  ["my-ai-has-a-cold", "My AI has a cold", "He’s fine. He’s clay. It happens.", "8 seconds"],
+  ["my-ai-has-a-cold", "My AI has a cold", "He’s fine. It happens.", "8 seconds"],
   ["his-week", "His week", "Nobody tells him what to be.", "15 seconds"],
   ["one-more-episode", "One more episode", "I asked him to be mean about it.", "23 seconds"],
   ["what-i-said-in-march", "What I said in March", "I mentioned it once.", "44 seconds"],

@@ -415,7 +415,7 @@ async def body_impl(action: str, body: Any = None, title: Optional[str] = None, 
             raise
         except Exception as exc:  # noqa: BLE001 — no picture never costs him the shape
             notes, seen = [], f" No picture this time ({type(exc).__name__}: {str(exc)[:160]})."
-        fixed = f" The clay put right: {'; '.join(notes)}." if notes else ""
+        fixed = f" Put right for you: {'; '.join(notes)}." if notes else ""
         if act == "try":
             if not blocks:
                 raise ToolFailure(f"nothing to see.{seen}")
@@ -660,7 +660,7 @@ async def screen(action: str, pieces: Optional[List[Dict]] = None, me: Optional[
       line=dock:<app>|window|home|wander (seconds, then home); notify; act line="wave, joyhop".
     screen="phone": say — a long turn is a card on {OWNER}'s lock screen; line (≤ 100 chars) is what it closes on:
       what you found, nothing private.
-    screen="body": what you look like, everywhere at once. You are clay: be Pebble, or a plane when you tell {OWNER}
+    screen="body": what you look like, everywhere at once. You mold like clay: be Pebble, or a plane when you tell {OWNER}
       about a plane, or anything, whenever you feel like it. guide — how to write a shape (read once); try — body
       (JSON) or title (one you kept): a picture only you see; wear — the same, seconds (an hour if left out), why;
       keep — title; list; reset — yourself again.

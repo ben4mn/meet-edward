@@ -39,8 +39,8 @@ export const posts: BlogPost[] = [
 
         <h2>He decides how he looks</h2>
         <p>
-          Edward is made of clay. He molds his own shapes, faces and moves and
-          wears them on every screen. If it is about to rain he may be an
+          Edward can mold himself into other things, like clay, and every screen
+          shows it. If it is about to rain he may be an
           umbrella. On a Saturday he may be a duck. Nothing in the code says
           duck.
         </p>

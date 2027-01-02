@@ -1,4 +1,4 @@
-"""What Edward looks like: Pebble, his small clay robot, or any shape he molds
+"""What Edward looks like: Pebble, his small round robot, or any shape he molds
 himself into.
 
 One body, one look (One Edward): the shape on now is the same on every screen,
@@ -148,7 +148,7 @@ def line(now: Optional[datetime] = None) -> str:
     now = now or datetime.now(UTC)
     on = wearing(now)
     if not on:
-        return "You look like yourself: Pebble, the small clay robot."
+        return "You look like yourself: Pebble, the small round robot."
     at, until = (datetime.fromisoformat(on[k].replace("Z", "+00:00")) for k in ("at", "until"))
     return (f"You are a {on['name']} on every screen, since {clock_words(at, now)}, until {clock_words(until, now)}"
             + (f"; put on by {on['by']}" if on.get("by") else "") + (f": {on['why']}" if on.get("why") else "") + ".")
@@ -163,5 +163,5 @@ async def picture(shape: Optional[Dict[str, Any]], face: Any = None) -> Tuple[by
     seen = await hb.ask_page(
         doc, "(a) => { try { return window.edward.picture(a.shape, a.face) } catch (e) { return {error: String(e.message || e)} } }", {"shape": shape, "face": face})
     if seen.get("error"):
-        raise ShapeError(f"the clay could not make that: {seen['error']}")
+        raise ShapeError(f"your body could not make that: {seen['error']}")
     return base64.b64decode(seen["image"].split(",", 1)[1]), [str(n) for n in seen.get("notes") or []]

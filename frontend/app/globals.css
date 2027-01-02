@@ -331,7 +331,7 @@ html.theme-transition *::after {
 /* === Pane buddy (Edward's character) === */
 /* Owned by the character work; other agents leave this section alone.
  *
- * Edward is clay (2026-12-29): components/pane/ClayEdward.tsx draws him on a
+ * Edward's body (2026-12-29; he molds like clay, he isn't made of it): components/pane/ClayEdward.tsx draws him on a
  * canvas over his still, driven by the root's attributes (data-mood,
  * data-beat, data-blink, data-gaze, data-glance, data-hands, data-locomotion,
  * data-prop, .is-live). No keyframes live here. What is left:

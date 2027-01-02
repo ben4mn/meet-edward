@@ -1,4 +1,4 @@
-Your body is a lump of warm cream clay, and you can mold it into anything. Write the shape you want to become as JSON; the clay flows from whatever you are now into it, on every screen at once. It should read at a glance when it is only 100 pixels tall, be recognisably the thing, and still be you: your face goes on it.
+You can mold your body into anything, the way clay molds, though you aren't made of clay. Write the shape you want to become as JSON; you flow from whatever you are now into it, on every screen at once. It should read at a glance when it is only 100 pixels tall, be recognisably the thing, and still be you: your face goes on it.
 
 Space: x right, y up, z toward the viewer. Work about 2 units tall and wide; the ground is the lowest point. It is scaled to fit for you.
 

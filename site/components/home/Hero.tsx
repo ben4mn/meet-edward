@@ -11,7 +11,7 @@ type Act = { at: number; move?: string; face?: string | null; duck?: boolean; sa
 // What a tap gets you. The third one is a cold.
 const TAPS: Act[][] = [
   [{ at: 0, move: "wiggle", face: "laugh", says: "That tickles." }, { at: 2200, face: null, says: null }],
-  [{ at: 0, move: "nod", face: "skeptical", says: "Careful. I’m clay." }, { at: 2400, face: null, says: null }],
+  [{ at: 0, move: "nod", face: "skeptical", says: "Careful. I bruise." }, { at: 2400, face: null, says: null }],
   [
     { at: 0, face: "wince", says: "Ah…" },
     { at: 1000, face: "surprised", says: "Ahh…" },
@@ -44,13 +44,13 @@ export function Hero() {
       <Clouds />
       <div className="hero-name">
         <div className="hero-edward">
-          <Edward sit still="sit" move={act.move} face={act.face} shape={act.duck ? (ready.duck as Record<string, unknown>) : null} label="Edward, a small round clay robot, sitting on his own name" />
+          <Edward sit still="sit" move={act.move} face={act.face} shape={act.duck ? (ready.duck as Record<string, unknown>) : null} label="Edward, a small round robot, sitting on his own name" />
           <button type="button" aria-label="Poke Edward" onClick={() => run(TAPS[taps.current++ % TAPS.length])} />
           {act.says && <p className="bubble him" key={act.says} aria-live="polite">{act.says}</p>}
         </div>
         <h1>Edward</h1>
       </div>
-      <p>Your own AI assistant. He lives on your Mac, remembers what matters and decides who he wants to be.</p>
+      <p>An experiment in what happens when you give an AI tools instead of rules. He lives on your Mac and remembers what you tell him.</p>
       <div className="go">
         <a className="button" href={GITHUB_URL}>Get him on GitHub</a>
         <a className="button quiet" href="#film">Watch the film</a>

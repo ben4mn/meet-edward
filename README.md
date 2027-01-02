@@ -5,7 +5,7 @@
 <h1 align="center">Edward</h1>
 
 <p align="center">
-  <strong>An open-source AI assistant that remembers, notices what matters, and works on your Mac — for one person: you.</strong>
+  <strong>An experiment in what happens when you give an AI tools instead of rules.</strong>
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 
 <p align="center">
   <a href="https://meet-edward.com/#film">
-    <img src="docs/screenshots/film-poster.jpg" width="700" alt="Edward, a small clay robot, sits on his own name above the words Open source. Yours to run." />
+    <img src="docs/screenshots/film-poster.jpg" width="700" alt="Edward, a small round robot, sits on his own name above the words Open source. Yours to run." />
   </a>
   <br />
   <sub><b>Meet Edward</b>, a 56-second film. It plays on <a href="https://meet-edward.com/#film">meet-edward.com</a>, or <a href="https://meet-edward.com/video/site-film.mp4">download the MP4</a>. The people and pets in it are invented; the screens are the real app on test data.</sub>
@@ -81,7 +81,9 @@ From the UX fixture harness, with invented data: the owner Ellis, their partner 
 
 ## What he is
 
-Most assistants start every conversation from nothing and wait to be asked. Edward is built the other way round. He lives on your Mac, works for one person, remembers what you tell him, and has time of his own in which he can think, follow up and make things. He decides how he looks, how he behaves and how he changes, and you can see and undo all of it.
+Edward is an experiment in what happens when you give an AI tools instead of rules. He's also an assistant you can use: open source, running on your Mac, for one person. He remembers what you tell him, and he gets time of his own to follow up on things, make things or change something about himself. You can see what he did and undo it.
+
+If you build with AI: he is a LangGraph loop around Claude with eighteen tools, and almost nothing in the code says when to use which. He wakes up, looks at what's going on, does something or doesn't, and picks when to wake up next. Give him the same morning twice and you'll get two different mornings. The code does hold the parts that shouldn't be a surprise, such as how much he can spend and who he can text.
 
 This is **Edward 2.0**, January 2027: a cleaned-up release of a build that has run every day for one person since early 2026. What was built around that one home is marked `ADAPT:` in the code and collected in [docs/ADAPTING.md](docs/ADAPTING.md).
 
@@ -113,7 +115,7 @@ Both are written up, with the questions to ask before adding anything, in [docs/
 - **Noticing (off until you turn it on)**: he reads what comes in, decides what matters to you, acts or prepares where he can, and says it once.
 
 **He has a say in himself**
-- **His body** is clay: he molds shapes, faces and moves, and wears them. What the animation shows is always true. He is never "working" when idle.
+- **His body** is his to change. He can turn into an umbrella when it's about to rain, and nothing in the code tells him to. What the animation shows is always true. He is never "working" when idle.
 - **His app**: he can restyle the app, or add a piece of his own to it, live. One switch turns his touches off.
 - **His rules**: `edward rules` lets him read and rewrite the words he runs on, with every version kept and an undo.
 - **His code**: he keeps a list of what he would like to change about himself. He builds a change with Claude Code in a copy of his code, reviews it, runs the tests, puts it live on your Mac, and goes back by himself if it breaks. He tells you afterwards, and nothing is published. One switch keeps the last word with you ([evolution.md](docs/architecture/evolution.md)).

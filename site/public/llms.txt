@@ -1,6 +1,6 @@
 # Edward
 
-> An open-source AI assistant that remembers, notices what matters and works on your Mac, for one person. Next.js PWA, FastAPI, PostgreSQL with pgvector, LangGraph, and the Claude API for every model call. macOS on Apple silicon only. Apache-2.0.
+> An experiment in what happens when you give an AI tools instead of rules: an open-source AI assistant that remembers, and runs on your Mac for one person. Next.js PWA, FastAPI, PostgreSQL with pgvector, LangGraph, and the Claude API for every model call. macOS on Apple silicon only. Apache-2.0.
 
 Edward runs on the owner's own Mac and keeps everything he knows in their PostgreSQL database; the one outside service he needs is the Claude API. Every memory records who said it, what it is about and its source. He answers in a chat PWA, by voice and in iMessage (@Edward in any chat), works in a sandboxed computer of his own (a persistent shell, a file editor and a headless browser: 18 tools on every surface), keeps his promises with wakes he books himself, works at goals over days (pursuits), decides how he looks, rewrites his own rules, builds and tests changes to his own code with Claude Code, writes a journal of what he does on his own, and stays inside a daily spend cap (default $5). Noticing what matters in the owner's messages is opt-in.
 
@@ -23,7 +23,7 @@ Edward runs on the owner's own Mac and keeps everything he knows in their Postgr
 - [The mind](https://meet-edward.com/docs/mind): wakes he paces himself, pursuits, One Edward, the thought journal, learning from outcomes, how he changes himself, opt-in noticing, how he reaches you
 - [Listening & pings](https://meet-edward.com/docs/listening): iMessage, Mail and Gmail listeners; @Edward pings and friends' limits; photos, PDFs and voice messages
 - [His computer](https://meet-edward.com/docs/computer): the 18 tools, the sandboxed shell and its rails, coding sessions, two browsers, look, the web, the calendar
-- [Widget, screen & hub](https://meet-edward.com/docs/surfaces): his clay body, the iPhone widget, his /screen stage, the optional household hub
+- [Widget, screen & hub](https://meet-edward.com/docs/surfaces): his body and the shapes he turns into, the iPhone widget, his /screen stage, the optional household hub
 - [Guard rails](https://meet-edward.com/docs/guard-rails): the one switch (on by default), setup code, spend caps, secret scan, taint and approvals, changes to his own code, the sandbox's limits, known gaps
 - [Skills & integrations](https://meet-edward.com/docs/skills): skill switches and what they gate; messages, mail, Apple data, Twilio, WhatsApp, Alexa, search, MCP servers
 - [Adapting to your Mac](https://meet-edward.com/docs/adapting): ADAPT: seams, macOS permissions, prompts for bigger changes

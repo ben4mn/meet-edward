@@ -46,7 +46,7 @@ export default function UpgradingPage() {
           <Link href="/docs/mind">pursuits</Link>: goals he works at over days.
         </li>
         <li>
-          <strong>A say in himself</strong>: a clay body, his own rules, his
+          <strong>A say in himself</strong>: a body he can reshape, his own rules, his
           hand on his own app, and changes to his own code that go live on
           your Mac and come back out if they break.
         </li>

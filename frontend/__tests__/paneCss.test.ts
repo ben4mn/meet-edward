@@ -1,6 +1,6 @@
 // The Pane section of globals.css.
 //
-// His motion is his clay body's (__tests__/edwardBody.test.ts). What is left in CSS is his still: the fade to the
+// His motion is his body's (__tests__/edwardBody.test.ts). What is left in CSS is his still: the fade to the
 // canvas, its beats as other pictures, the mirror. These pin the design system's rules for it (§4 and §7):
 //   * no keyframes and no loops: nothing in CSS moves him;
 //   * every transition is opacity only, at most 120 ms;

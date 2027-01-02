@@ -13,7 +13,7 @@ The biggest change since Edward became public. He has more say in how he looks, 
 - **Pursuits.** A goal he works at over days or weeks, with a definition of done, a budget, a log and a stop. Yours, or his own.
 - **Eighteen tools** (from fourteen): `pursue`, `call`, `devices` and `react` are new.
 - **Phone calls** through ElevenLabs and a Twilio number of his own, with a transcript, and answering when someone rings him.
-- **A clay body.** He molds his own shapes, faces and moves, and wears them on every screen.
+- **A body he shapes himself.** He can turn into anything, pull his own faces and make up his own moves, and every screen shows it.
 - **His hand on his own app.** He can restyle the app or add a piece to it, live, and answer in chat with a small interface he writes. Every change can be undone.
 - **His own rules** (`edward rules`): he can read and rewrite the words he runs on, with a history.
 - **He improves himself.** He builds an item of his wishlist with Claude Code in a copy of his code, reviews it, tests it, puts it live on your Mac and goes back by himself if it breaks. You hear afterwards. On by default once Claude Code is signed in (`EDWARD_SELF_DEPLOY`), and it never leaves your Mac unless `origin` is a private repository of yours.

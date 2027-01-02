@@ -22,7 +22,7 @@ const svg = await satori(
     { type: 'img', props: { src: `data:image/png;base64,${edward.toString('base64')}`, width: 1080, height: 1140, style: { position: 'absolute', left: -250, top: -222 } } },
     div({ flexDirection: 'column', marginLeft: 590 }, [
       div({ fontSize: 116, fontWeight: 600, letterSpacing: '-0.05em', lineHeight: 1 }, 'Edward'),
-      div({ fontSize: 40, lineHeight: 1.25, marginTop: 20, width: 500, letterSpacing: '-0.015em' }, 'The open-source assistant with a mind of his own'),
+      div({ fontSize: 40, lineHeight: 1.25, marginTop: 20, width: 470, letterSpacing: '-0.015em' }, 'What happens when you give an AI tools instead of rules'),
     ]),
   ]),
   { width: 1200, height: 630, fonts: await Promise.all([400, 600].map(font)) },

@@ -11,7 +11,7 @@ The calm-presence design in code: tokens, primitives, Edward the character and h
 
 ### Edward, the character
 
-He is **Pebble**, a round robot made of clay: a cream shell, a dark visor, emerald only in his eyes, mouth and antenna tip, small dark ball joints at the shoulders and hips. Being clay, he can mold himself into anything and back.
+He is **Pebble**, a round robot: a cream shell, a dark visor, emerald only in his eyes, mouth and antenna tip, small dark ball joints at the shoulders and hips. He molds himself like clay, into anything and back, but he isn't made of clay, so don't write that he is. Names like `lib/clay` are only the code's.
 
 - **One engine, one body, every surface.** `frontend/lib/clay/engine.js` reads a shape (up to 28 soft parts, colours, a face), melts one into another and draws it on WebGL 2, with no library. `lib/clay/pebble.js` is his usual body: a skeleton, its springs, and hands that steer round the rest of him. `lib/clay/figure.js` (`ClayFigure`) is what a surface drives: `setInput`, `fire`, `wear`, `play`, `pause`.
 - **He acts.** `lib/clay/acting.js` holds his moves as key poses, each a small story with its faces in it. `BEATS`, `PLAYS` and `MOODS` are lists of `[second, {channel: value}]`, so a move is changed there, not in code. Keys are followed closely, each part a beat behind his hips: smoothing everything rubs out the accents that make a move read. Look at a new one frame by frame (12 a second).
