@@ -1,4 +1,4 @@
-// Pollers rest while the tab is hidden (review 2026-09-26,
+// Pollers rest while the tab is hidden (
 // pollers-not-visibility-gated: the Workers panel polled every 5 s in hidden
 // tabs). setVisibleInterval skips ticks while hidden and catches up once
 // when the page comes back; the settings panels poll through it.
@@ -27,11 +27,13 @@ function fakeDoc(state: "visible" | "hidden") {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("setVisibleInterval", () => {
-  it("ticks while visible, not while hidden, and catches up once on return", async () => {
+  it("ticks while visible, not while hidden, and catches up once on return", async (t) => {
     const doc = fakeDoc("visible");
     let n = 0;
     const stop = setVisibleInterval(() => void n++, 10, doc);
-    await wait(35);
+    // A failed assertion must not leave it ticking: the whole run then hangs.
+    t.after(stop);
+    for (let waited = 0; n < 2 && waited < 2000; waited += 10) await wait(10); // a busy Mac ticks late
     const visibleTicks = n;
     assert.equal(visibleTicks >= 2, true, `ticked ${visibleTicks}`);
     doc.visibilityState = "hidden";
@@ -52,12 +54,11 @@ describe("setVisibleInterval", () => {
 
 describe("the settings panels poll through it", () => {
   for (const f of [
-    "OrchestratorPanel",
     "HeartbeatPanel",
     "HeartbeatDigest",
     "WishlistPanel",
     "MindPanel",
-    "CodexUsageCard",
+    "FuelCard",
   ]) {
     it(`${f} never polls with a bare setInterval(load, …)`, () => {
       const src = readFileSync(new URL(`../components/settings/${f}.tsx`, import.meta.url), "utf8");

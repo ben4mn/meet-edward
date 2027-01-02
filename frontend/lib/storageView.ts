@@ -1,5 +1,4 @@
-// Settings → Memory → Files (2026-09-26). Pure; pinned in
-// __tests__/storageView.test.ts.
+// Settings → Memory → Files. Pure; pinned in __tests__/storageView.test.ts.
 
 import { formatRelative } from "./time";
 

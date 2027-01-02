@@ -1,5 +1,4 @@
-"""The thought journal and the ledgers read the toolset's names (tools-spec
-§8.3; critique #12, #33).
+"""The thought journal and the ledgers read the toolset's names.
 
 The tiers are by ``(tool, action)``: ``send_message``, ``tell_owner`` and
 Chrome typing reach out; ``schedule`` add/cancel and a stand-down commit;
@@ -32,6 +31,14 @@ pytestmark = pytest.mark.unit
     ("screen", {"action": "compose"}, "internal"),
     ("memory", {"action": "remember", "content": "x"}, "internal"),
     ("memory", {"action": "search", "query": "x"}, None),
+    # A pursuit: his own goal commits him as Ellis's does; a find and somebody he is dealing with are its
+    # record; looking and noting are neither.
+    ("pursue", {"action": "start", "title": "x"}, "commitment"),
+    ("pursue", {"action": "start_own", "title": "x"}, "commitment"),
+    ("pursue", {"action": "find", "id": "p1"}, "internal"),
+    ("pursue", {"action": "update_counterparty", "id": "p1"}, "internal"),
+    ("pursue", {"action": "note", "id": "p1"}, None),
+    ("pursue", {"action": "show", "id": "p1"}, None),
     ("bash", {"command": "pip install yt-dlp"}, "commitment"),
     ("bash", {"command": "cat notes.md"}, None),
     # apple-mcp's old ``messages`` still reads by operation.
@@ -62,6 +69,22 @@ def test_sentences():
     assert say("memory", {"action": "remember", "content": "Ellis likes figs"}) == "Remembered: Ellis likes figs"
     assert say("screen", {"action": "compose", "pieces": []}) == "Set the scene on the Mac screen"
     assert say("bash", {"command": "pip install yt-dlp"}) == "Ran on the Mac: pip install yt-dlp"
+
+
+def test_a_pursuit_is_told_by_its_own_reply():
+    """Which one and what changed, without its id: "Used pursue" told Ellis nothing, and a look that
+    logs three finds would say it three times."""
+    act = lambda action, result, ok=True: {"name": "pursue", "args": {"action": action, "id": "p1"},
+                                           "result": result, "ok": ok}
+    pid = "[0b1c2d3e-0000-4000-8000-1234567890ab]"
+    own = act("start_own", f"Started {pid} Learn Rive. Looking every 6h, first look on the next sweep.")
+    assert tj.describe_action(own) == tj.headline(own) == "Started Learn Rive"
+    assert tj.describe_action(act("give_up", f"Gave up on {pid} Mira after 3 looks and $0.10.")) == (
+        "Gave up on Mira after 3 looks and $0.10")
+    found = act("find", f"{pid} A lamp: find: Desk Lamp — $120 — https://x.example/1. It is on Ellis's page")
+    assert tj.describe_action(found) == "On A lamp: find: Desk Lamp — $120 — https://x.example/1"
+    refused = act("find", "Tool error: no pursuit with id p1", ok=False)
+    assert tj.describe_action(refused) == "Used pursue — failed: no pursuit with id p1"
 
 
 def test_a_headline():

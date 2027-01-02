@@ -2,7 +2,6 @@
 # Install (or remove) the LaunchAgents that keep Edward running on this Mac.
 #
 #   bash scripts/install-launchagents.sh               # install and load
-#   bash scripts/install-launchagents.sh --with-graph  # also the graph worker
 #   bash scripts/install-launchagents.sh --dry-run     # print the plists, change nothing
 #   bash scripts/install-launchagents.sh --uninstall   # unload and remove them
 #
@@ -12,8 +11,6 @@
 #                     log /tmp/edward-backend.log
 #   frontend          frontend/run-launchd.sh, always on; it rotates its own
 #                     log, /tmp/edward-frontend.log
-#   graph-worker      backend/start-graph-worker.sh, only with --with-graph
-#                     (and GRAPHITI_ENABLED=true in .env); /tmp/edward-graph-worker.log
 #   healthcheck       scripts/health_check.sh every 5 minutes
 #   healthcheck-deep  scripts/health_check.sh --deep at 08:00
 #                     (both log to /tmp/edward-healthcheck.log)
@@ -29,7 +26,6 @@
 # check watches it.
 #
 # Options:
-#   --with-graph       install the graph worker too (knowledge-graph memory)
 #   --without-backup   leave the nightly backup out
 #   --dry-run          print each plist and what would happen; touch nothing
 #   --uninstall        unload and delete every agent with this prefix
@@ -44,14 +40,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/.." && pwd)"
 . "$HERE/lib/edward-env.sh"
 
-WITH_GRAPH=false
 WITH_BACKUP=true
 DRY_RUN=false
 UNINSTALL=false
 [ -n "${INSTALL_AGENTS_LIB_ONLY:-}" ] && set --   # sourced by the tests: no options
 for arg in "$@"; do
     case "$arg" in
-        --with-graph) WITH_GRAPH=true ;;
+        --with-graph) echo "[launchagents] --with-graph is gone (Edward has no graph worker any more); ignored" >&2 ;;
         --without-backup) WITH_BACKUP=false ;;
         --dry-run) DRY_RUN=true ;;
         --uninstall) UNINSTALL=true ;;
@@ -74,7 +69,8 @@ BREW_PREFIX="$(edward_brew_prefix)"
 # edward_service_path).
 AGENT_PATH="$(edward_service_path)"
 VENV_PY="$REPO/backend/.venv/bin/python"
-ALL_SERVICES="backend frontend graph-worker healthcheck healthcheck-deep backup memory-report"
+# graph-worker: Edward 1.x had one; running this again unloads and removes it.
+ALL_SERVICES="backend frontend healthcheck healthcheck-deep backup memory-report graph-worker"
 
 say() { echo "[launchagents] $*"; }
 
@@ -218,13 +214,6 @@ render() {
             p_env
             p_always_on
             ;;
-        graph-worker)
-            # No StandardOutPath either: start-graph-worker.sh rotates its log.
-            p_args /bin/bash "$REPO/backend/start-graph-worker.sh"
-            p_workdir "$REPO/backend"
-            p_env
-            p_always_on
-            ;;
         healthcheck)
             p_args /bin/bash "$REPO/scripts/health_check.sh"
             p_env
@@ -241,7 +230,7 @@ render() {
             local py
             py="$(fda_python)"
             if [ -n "$py" ]; then
-                p_args "$py" "$REPO/backend/scripts/run_backup_with_fda.py"
+                p_args "$py" -I -S "$REPO/backend/scripts/run_backup_with_fda.py"
             else
                 p_args /bin/bash "$REPO/backend/scripts/backup_memories.sh"
             fi
@@ -414,7 +403,6 @@ fi
 
 SERVICES="backend frontend healthcheck healthcheck-deep memory-report"
 $WITH_BACKUP && SERVICES="$SERVICES backup"
-$WITH_GRAPH && SERVICES="$SERVICES graph-worker"
 
 say "prefix $PREFIX, checkout $REPO, agents in $DEST"
 for svc in $SERVICES; do

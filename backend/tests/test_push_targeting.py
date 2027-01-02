@@ -1,6 +1,5 @@
 """push_service learns device identity and targeting (Session E)."""
 
-from datetime import datetime
 
 import pytest
 
@@ -18,7 +17,7 @@ def _sub(id, device_id=None, kind=None):
 @pytest.fixture(autouse=True)
 def _ledger_in_memory(monkeypatch):
     """The three targeting tests exercise the real send path with the DB
-    faked away. The push ledger (2026-09-12) writes a row per send; without
+    faked away. The push ledger writes a row per send; without
     this it would open a real session in a test that has no clean_db, and
     the pooled connection then outlives the test's event loop."""
     from services import push_ledger
@@ -80,30 +79,3 @@ def _const(v):
     async def _f(*a, **k):
         return v
     return _f
-
-
-@pytest.mark.integration
-async def test_touch_device_seen_refreshes_the_phone_subscription(clean_db):
-    """The interrupt ladder only rings the phone first when it was seen in
-    the last 15 minutes, but last_seen_at was only written on subscribe
-    (last: 2026-09-03). A presence beacon from the phone now refreshes it."""
-    from datetime import datetime, timedelta
-
-    await push_service.save_subscription(
-        endpoint="https://p/phone", p256dh_key="k", auth_key="a", user_agent="iPhone",
-        device_id="iphone-pwa-abc", device_name="iPhone", kind="iphone-pwa",
-    )
-    stale = datetime.utcnow() - timedelta(days=9)
-    async with push_service.async_session() as s:
-        row = (await s.execute(
-            push_service.select(push_service.PushSubscriptionModel)
-        )).scalar_one()
-        row.last_seen_at = stale
-        await s.commit()
-
-    touched = await push_service.touch_device_seen("iphone-pwa-abc")
-    assert touched == 1
-    async with push_service.async_session() as s:
-        row = (await s.execute(push_service.select(push_service.PushSubscriptionModel))).scalar_one()
-    assert (datetime.utcnow() - row.last_seen_at).total_seconds() < 60
-    assert await push_service.touch_device_seen("nobody") == 0

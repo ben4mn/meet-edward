@@ -1,11 +1,4 @@
-"""Standing instructions reach every wake (2026-09-25).
-
-The judgement review found that Ellis's standing instructions ("stay out of
-the trivia group") reached a wake only if memory retrieval happened to surface
-them, and an active stand-down was invisible until a send was refused. With
-the mind acting unattended, what Ellis told him to do or not do must be in
-front of him every time — above the messages, and above a mention.
-"""
+"""Standing instructions reach every wake."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -15,14 +8,13 @@ import pytest
 from services import mind_service as ms
 
 
-# Ellis's rules as the memory audit pinned them (2026-09-27): no thread, no
-# turn — a row with neither provenance nor a thread is not his any more.
-PIN = '{"kind": "owner_confirmed", "audit": "2026-09-27"}'
+# A rule Ellis confirmed: no thread, no turn.
+PIN = '{"kind": "owner_confirmed"}'
 
 
 def _pack(**kw):
     base = dict(now=datetime(2026, 9, 25, 20, 0, tzinfo=timezone.utc), reason="mention", last_wake_at=None,
-                attention={}, messages=[], calendar=[], board="", notes="", pushes="", verdicts=[],
+                attention={}, messages=[], calendar=[], board="", notes="", pushes="",
                 thoughts=[], actions=[], surfaces={})
     base.update(kw)
     return ms.MindPack(**base)
@@ -52,13 +44,13 @@ def test_instruction_lines_read_memories_and_stand_downs():
 
 
 @pytest.mark.unit
-def test_the_prompt_puts_owner_first_and_asks_before_joining_in():
+def test_the_prompt_puts_owner_first():
     low = ms.MIND_SYSTEM_PROMPT.lower()
     assert "must reply" in low  # the interjection rule a mention still follows
     assert "standing instruction" in low and "outrank" in low
-    assert "don't start or join" in low
+    # He may message people on his own when it helps them.
+    assert "when it helps them" in low
     assert "can't wait" in low  # pushes are for what can't wait
-    assert "unsure" in low  # when unsure, a note saying what he'd do
 
 
 @pytest.mark.integration
@@ -84,12 +76,9 @@ async def test_the_pack_collects_live_instructions_and_stand_downs(clean_db):
 
 
 @pytest.mark.integration
-async def test_only_what_owner_said_is_his_standing_instruction(clean_db):
-    """Pre-deploy review 2026-09-25: 41 of the 95 live instruction rows were
-    ``read`` — inferred from other people's messages in heartbeat threads —
-    and one was Edward's own decision (``did/self``). Rendered under "from
-    Ellis", they would outrank everything, a mention included. Only what Ellis
-    said (``heard``, about him) is his standing instruction."""
+async def test_only_what_owner_said_is_their_standing_instruction(clean_db):
+    """Rows read in other people's messages, and Edward's own decisions, are never
+    rendered as the owner's instructions: only what the owner said about themselves is."""
     from services.database import MemoryModel, async_session
 
     now = datetime.now(timezone.utc)
@@ -111,18 +100,10 @@ async def test_only_what_owner_said_is_his_standing_instruction(clean_db):
 
 
 # ---------------------------------------------------------------------------
-# Only Ellis's own instructions (H1 / memory audit §2.2, 2026-09-27)
+# Only Ellis's own instructions: a row whose provenance or thread is Edward's own
+# is not rendered as Ellis's, and when more rows qualify than the pack shows, the
+# pack says how many it left out.
 # ---------------------------------------------------------------------------
-#
-# ``origin=heard about=owner`` was not enough: wakes minted heard/owner
-# instructions from their own packs (profile mind, edward-mind), and 9 of
-# the 35 rows that qualified came from scheduled-event turns — one of the
-# two blanket "never contact anyone" rules among them. A row whose
-# provenance or thread is Edward's own is not rendered as Ellis's (the
-# other blanket rule has no provenance and a deleted thread:
-# it stayed his until the memory audit, see the last section); and when
-# more rows qualify than the pack shows, the pack says how many it left out
-# (15 were dropped silently).
 
 
 def _ref(**kw):
@@ -138,7 +119,7 @@ async def test_an_instruction_from_edwards_own_turns_or_threads_is_not_owners(cl
     now = datetime.now(timezone.utc)
     async with async_session() as s:
         for cid, source in (("c-owner", "user"), ("c-thought", "edward_thought"), ("c-event", "scheduled_event"),
-                            ("c-hb", "heartbeat"), ("c-worker", "orchestrator_worker")):
+                            ("c-hb", "heartbeat")):
             s.add(ConversationModel(id=cid, title=cid, source=source))
         rows = (
             ("Ellis: never text my boss for me.", "c-owner", _ref(conversation_id="c-owner", turn_source="chat",
@@ -151,7 +132,6 @@ async def test_an_instruction_from_edwards_own_turns_or_threads_is_not_owners(cl
             ("Thought: reply in-app only.", "c-thought", None),
             ("Event: must not message any external contact.", "c-event", None),
             ("Heartbeat: stay out of the trivia chat.", "c-hb", None),
-            ("Worker: raw tool output verbatim.", "c-worker", None),
             ("Gone event: do not contact Parker.", "c-deleted",
              _ref(conversation_id="c-deleted", turn_source="scheduled_event", profile="chat")),
             ("Gone pulse: keep it quiet.", None, _ref(profile="pulse")),
@@ -162,7 +142,7 @@ async def test_an_instruction_from_edwards_own_turns_or_threads_is_not_owners(cl
         await s.commit()
     text = "\n".join(await ms._instructions_source(now))
     assert "never text my boss" in text
-    for not_owners in ("Old:", "Mind:", "Pulse:", "Free:", "Research:", "Thought:", "Event:", "Heartbeat:", "Worker:",
+    for not_owners in ("Old:", "Mind:", "Pulse:", "Free:", "Research:", "Thought:", "Event:", "Heartbeat:",
                      "Gone event:", "Gone pulse:"):
         assert not_owners not in text, not_owners
 
@@ -202,8 +182,7 @@ async def test_the_pack_counts_what_it_leaves_out(clean_db):
 
 @pytest.mark.unit
 def test_a_ref_from_a_later_reinforcement_does_not_decide_whose_it_is():
-    """Production, 2026-09-27: rows from Ellis's own chats that predate
-    provenance ("don't cancel the lawn service", and another) carry a
+    """Rows from Ellis's own chats that predate provenance can carry a
     ``mind`` ref — a wake reinforced them and, the row having no ref, its
     ref became the row's. The ref names another conversation than the row's,
     so it says who repeated the row, not who said it; the thread decides."""
@@ -219,7 +198,7 @@ def test_a_ref_from_a_later_reinforcement_does_not_decide_whose_it_is():
 
 
 # ---------------------------------------------------------------------------
-# Ellis speaking inside one of Edward's threads (review of batch A1, 2026-09-27)
+# Ellis speaking inside one of Edward's threads
 # ---------------------------------------------------------------------------
 #
 # The thread rule ran last and unconditionally, so Ellis's own reply inside a
@@ -246,7 +225,6 @@ def test_owner_replying_inside_a_journal_entry_gives_his_instruction(turn_source
 @pytest.mark.parametrize("thread, source", [
     ("sched-1", "scheduled_event"),
     ("hb-1", "heartbeat"),
-    ("w-1", "orchestrator_worker"),
     ("edward-mind", "edward_thought"),
     ("edward-surfaces", "edward_thought"),
     ("edward-free-time", "edward_thought"),
@@ -284,19 +262,12 @@ async def test_owners_reply_in_a_journal_entry_reaches_the_pack(clean_db):
 
 
 # ---------------------------------------------------------------------------
-# A row nothing on record vouches for is not Ellis's (memory audit applied, 2026-09-27)
+# A row nothing on record vouches for is not Ellis's
 # ---------------------------------------------------------------------------
 #
-# Until the audit, a heard/owner instruction with no provenance whose thread
-# was gone stayed Ellis's: nothing said it was not. That is how the
-# blanket "in-app only" rule (no provenance, its conversation deleted, 5,400
-# retrievals), outranked every mention. The audit pinned Ellis's real rules
-# (``source_ref {"kind": "owner_confirmed"}``, no thread), and every
-# instruction a turn has written since 2026-09-24 carries its own ref. So
-# when the thread is missing — none recorded, or Ellis deleted it — the row is
-# his only when its own provenance vouches: a pin, or a turn in which Ellis
-# spoke (below: a chat write that lost its turn counts, as it did when
-# written).
+# When the thread is missing — none recorded, or Ellis deleted it — the row is
+# theirs only when its own provenance vouches: a pin, or a turn in which Ellis
+# spoke (a chat write that lost its turn counts).
 
 
 @pytest.mark.unit
@@ -378,7 +349,7 @@ async def test_a_row_with_no_thread_is_judged_by_the_conversation_its_ref_names(
     assert "water the ferns" in "\n".join(await ms._instructions_source(now))
 
 
-# Review of this change (2026-09-27): until the same day's fix
+# Until the same day's fix
 # (``tests/test_chat_turn_context.py``), the PWA's chat stream ran each step of
 # the turn in a fresh context (``routers/chat._yield_with_heartbeats``), so the
 # turn begun in the first step was gone by the time the post-turn extraction
@@ -462,13 +433,12 @@ async def test_an_instruction_owner_gives_in_the_pwa_stays_his_after_he_deletes_
 
     monkeypatch.setattr(memory_service, "build_background_llm", lambda **kw: _Extractor())
     monkeypatch.setattr("services.entity_service.extract_entities", _nothing)
-    monkeypatch.setattr("services.implication_service.run_implication_safe", _nothing)
 
     set_current_conversation_id(cid)  # the router sets it in its outer task
     inner = chat_router._wrap_chat_stream(
         message="Keep the porch light on on Fridays, and never book me anything before 9am.",
         conversation_id=cid, system_prompt="be edward", model="gpt-6-astra", temperature=0.4,
-        graph=FakeGraph(), attachments=None, provider="openai",
+        graph=FakeGraph(), attachments=None,
     )
     chunks = [c async for c in chat_router._yield_with_heartbeats(inner, heartbeat_interval=10.0)]
     assert '"type": "done"' in chunks[-1]

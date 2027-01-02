@@ -1,3 +1,5 @@
+"""The turn: what Edward is handed, the tool loop, the stream, and the threads' Postgres checkpointer."""
+
 from .graph import create_edward_graph, get_graph_structure
 from .state import AgentState
 from .streaming import stream_with_memory, stream_with_memory_events, chat_with_memory, EventType, create_event

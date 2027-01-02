@@ -1,5 +1,5 @@
-// ?id= / ?flag= deep links in the settings panels (2026-09-26). Pure;
-// pinned in __tests__/deepLink.test.ts.
+// ?id= deep links in the settings panels. Pure; pinned in
+// __tests__/deepLink.test.ts.
 //
 // A panel reads its deep link from useSearchParams() (null outside the app
 // router, as in tests), opens the thing it names, and on close strips the

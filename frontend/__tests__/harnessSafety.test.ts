@@ -1,4 +1,4 @@
-// The fixture harness must never touch the production build (2026-09-26).
+// The fixture harness must never touch the production build.
 //
 // Run from /Users/me/edward/frontend, `next dev` would write into the
 // same .next that `next start` serves on :3000, and next-pwa would rewrite

@@ -13,17 +13,13 @@ import { StatTile } from "../components/StatTile";
 import { useIdleRedirect } from "../lib/useIdleRedirect";
 import {
   fetchHealth,
-  fetchHubSettings,
   fetchModels,
   fetchSettings,
   fetchVitals,
-  saveHubSettings,
   saveSettings,
 } from "../lib/hubApi";
 import type {
   EdwardSettings,
-  HubSettings,
-  SlideTransition,
   HealthComponent,
   HealthResponse,
   HealthStatus,
@@ -101,21 +97,10 @@ export default function HubHealthPage() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
 
-  const [hub, setHub] = useState<HubSettings | null>(null);
-
   useEffect(() => {
     fetchSettings().then(setSettings).catch(() => {});
     fetchModels().then(setModels).catch(() => {});
-    fetchHubSettings().then(setHub).catch(() => {});
   }, []);
-
-  // Screensaver settings save immediately — each is a single tap or drag
-  // with an obvious visible result, so a Save button would just be a step
-  // between you and seeing the change.
-  const patchHub = (p: Partial<HubSettings>) => {
-    setHub((h) => (h ? { ...h, ...p } : h));
-    saveHubSettings(p).then(setHub).catch(() => {});
-  };
 
   const patch = (p: Partial<EdwardSettings>) => {
     setSettings((s) => (s ? { ...s, ...p } : s));
@@ -263,61 +248,6 @@ export default function HubHealthPage() {
           <div className="hub-setting-note">
             Skills, integrations, and anything destructive stay in the full settings
             page until the hub has a PIN gate.
-          </div>
-
-          <h2 className="hub-card-title" style={{ marginTop: 14 }}>
-            Screensaver
-          </h2>
-
-          <div className="hub-setting">
-            <label className="hub-setting-label" htmlFor="hub-slide">
-              Seconds per photo
-              <span className="hub-setting-value">{hub?.slide_seconds ?? "—"}s</span>
-            </label>
-            <input
-              id="hub-slide"
-              className="hub-slider"
-              type="range"
-              min={5}
-              max={180}
-              step={5}
-              value={hub?.slide_seconds ?? 30}
-              onChange={(e) => patchHub({ slide_seconds: Number(e.target.value) })}
-            />
-            <div className="hub-setting-hint">quick ← → lingering</div>
-          </div>
-
-          <div className="hub-setting">
-            <span className="hub-setting-label">Transition</span>
-            <div className="hub-segmented">
-              {(["crossfade", "kenburns", "slide"] as SlideTransition[]).map((t) => (
-                <button
-                  key={t}
-                  data-active={hub?.transition === t}
-                  onClick={() => patchHub({ transition: t })}
-                >
-                  {t === "kenburns" ? "Ken Burns" : t === "crossfade" ? "Fade" : "Slide"}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="hub-setting">
-            <span className="hub-setting-label">Edward pushes the slides</span>
-            <div className="hub-segmented">
-              <button
-                data-active={hub?.edward_presents === true}
-                onClick={() => patchHub({ edward_presents: true })}
-              >
-                On
-              </button>
-              <button
-                data-active={hub?.edward_presents === false}
-                onClick={() => patchHub({ edward_presents: false })}
-              >
-                Off
-              </button>
-            </div>
           </div>
 
           <div className="hub-setting-actions">

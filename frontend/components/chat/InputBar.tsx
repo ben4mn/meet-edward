@@ -6,8 +6,8 @@
 // primary slot. The primary slot follows lib/composerAction.ts: nothing
 // typed summons Edward (talk live, his emerald), something typed sends (a
 // neutral ArrowUp — the owner's own action), and while Edward works typed text
-// queues (chips above the box, "sends next") with Stop, a quiet
-// square-in-a-ring, beside it. Enter follows lib/composerAction.ts
+// queues (chips above the box, "sends next") with Stop, a solid neutral
+// chip, beside it. Enter follows lib/composerAction.ts
 // enterKeyIntent (a newline on the phone, send on a desktop keyboard).
 // Drafts are per conversation (lib/drafts.ts). The shell owns the home
 // indicator; the composer pads by its --shell-inset-bottom
@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { setComposing } from "@/lib/useComposing";
 import {
   composerInsetClass,
+  composerPlaceholder,
   enterAction,
   enterKeyHintFor,
   enterKeyIntent,
@@ -47,6 +48,7 @@ import { clearDraftFiles, readDraftFiles, rekeyDraftFiles, subscribeDraftFiles, 
 import { useBuildReloadHold } from "@/lib/buildReload";
 import { syncObjectUrls } from "@/lib/objectUrls";
 import { useChat, useComposerQueue } from "@/lib/ChatContext";
+import { READING_COLUMN } from "@/lib/chatColumn";
 import { DURATION, EASE_OUT, useMediaQuery, usePrefersReducedMotion } from "@/components/ui/motion";
 
 export interface InputBarProps {
@@ -57,9 +59,9 @@ export interface InputBarProps {
   canStop?: boolean;
   voiceEnabled?: boolean;
   // Text to put in the composer for the owner to send (an idea's "Try it" on
-  // Today, 2026-09-24). Never sent by itself. A string is applied each time
-  // it changes; {text, nonce} each time the nonce changes, so the same
-  // "Try it" twice refills a box the owner cleared (L2, 2026-09-27).
+  // Today, 2026-09-24). Never sent by itself. A string is applied each time it
+  // changes; {text, nonce} each time the nonce changes, so the same "Try it"
+  // twice refills a box the owner cleared.
   prefill?: ComposerPrefill;
 }
 
@@ -164,14 +166,11 @@ const FACE_SEND_OFF = "bg-surface-3 text-text-muted";
 const FACE_EDWARD = "bg-terminal text-terminal-ink shadow-e1 group-hover/btn:bg-terminal/90";
 const FACE_GHOST = "text-text-muted group-hover/btn:bg-surface-3 group-hover/btn:text-text-primary";
 
-/** Stop: a filled square inside a ring — clear, never alarming. */
+/** Stop: a solid neutral chip with a square (#9) — the owner's own action, clear, never alarming. */
 function StopFace() {
   return (
-    <span className={cn(FACE, "text-text-primary group-hover/btn:bg-surface-3")}>
-      <svg viewBox="0 0 36 36" className="!h-9 !w-9" aria-hidden>
-        <circle cx="18" cy="18" r="16.25" fill="none" stroke="currentColor" strokeOpacity="0.55" strokeWidth="1.5" />
-        <rect x="13" y="13" width="10" height="10" rx="2" fill="currentColor" />
-      </svg>
+    <span data-stop-face="" className={cn(FACE, FACE_SEND)}>
+      <span aria-hidden className="h-3 w-3 rounded-[3px] bg-current" />
     </span>
   );
 }
@@ -197,8 +196,8 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
   const reduced = usePrefersReducedMotion();
   const previews = usePreviewUrls(files);
 
-  // Queue while running (2026-09-24): what the owner types while Edward works
-  // waits in the ChatProvider's queue and goes when the turn ends.
+  // Queue while running: what the owner types while Edward works waits in the
+  // ChatProvider's queue and goes when the turn ends.
   const { queued, queueMessage, removeQueuedMessage, paused: queuePaused, resumeQueue } = useComposerQueue();
 
   const focusBox = useCallback(() => {
@@ -238,9 +237,9 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
     }
     writeDraft(prev, messageRef.current);
     setMessage(readDraft(conversationId));
-    // Attachments stay with their thread too (L2, 2026-09-27): this used
-    // to be setFiles([]), and a photo the owner attached was gone the
-    // moment they looked at another thread.
+    // Attachments stay with their thread too: this used to be setFiles([]), and
+    // a photo the owner attached was gone the moment they looked at another
+    // thread.
     writeDraftFiles(prev, filesRef.current);
     setFiles(readDraftFiles(conversationId));
     // Desktop: the box is where the owner's hands are.
@@ -261,9 +260,9 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
   );
 
   // A new deploy never reloads the page out from under something typed or
-  // attached (H3, 2026-09-27; lib/buildReload.ts), or a memo being
-  // recorded: the owner talks for minutes with no tap, so the page reads as idle,
-  // and a reload would take the recording with it (2026-09-27 review).
+  // attached (H3, 2026-09-27; lib/buildReload.ts), or a memo being recorded: the
+  // owner talks for minutes with no tap, so the page reads as idle, and a reload
+  // would take the recording with it.
   useBuildReloadHold(message.trim().length > 0 || files.length > 0 || isRecording);
 
   // What is attached is kept for this thread as it changes, so leaving
@@ -397,11 +396,11 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
 
   useEffect(() => () => setComposing(false), []);
 
-  // Grow with the text, up to six lines. The row holds its height while the
-  // box is measured: "height: auto" alone collapses the composer for an
-  // instant, the transcript above grows taller, and the browser clamps its
-  // scroll position a line up — which used to drop the owner's view of the live
-  // turn the moment a follow-up wrapped to a second line (2026-09-26 review).
+  // Grow with the text, up to six lines. The row holds its height while the box
+  // is measured: "height: auto" alone collapses the composer for an instant, the
+  // transcript above grows taller, and the browser clamps its scroll position a
+  // line up — which used to drop the owner's view of the live turn the moment a
+  // follow-up wrapped to a second line.
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -428,8 +427,9 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
 
   return (
     <LazyMotion features={MOTION_FEATURES} strict>
-      <div className={cn("flex-shrink-0 bg-primary-bg px-3 pt-2 sm:px-4", composerInsetClass())} data-composer="">
-        <div className="mx-auto w-full max-w-3xl">
+      <div className={cn("flex-shrink-0 bg-primary-bg pt-2", composerInsetClass())} data-composer="">
+        {/* The text's own column (#6): the box is exactly as wide as what it answers. */}
+        <div data-reading-column="" className={READING_COLUMN}>
           {/* Queued messages: sent in order when the current turn ends. */}
           <div aria-label="Queued messages" aria-live="polite" className={cn(queued.length > 0 && "mb-2")}>
             <AnimatePresence initial={false}>
@@ -556,7 +556,7 @@ export const InputBar = forwardRef<InputBarHandle, InputBarProps>(function Input
                     setFocused(false);
                     setComposing(false);
                   }}
-                  placeholder="Message Edward"
+                  placeholder={composerPlaceholder(composer)}
                   aria-label="Message Edward"
                   enterKeyHint={enterKeyHintFor(coarse)}
                   autoComplete="off"

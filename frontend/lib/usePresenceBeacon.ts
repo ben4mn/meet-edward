@@ -8,13 +8,13 @@ import { useEffect, useRef } from "react";
  * Why: nothing on the backend knew whether the owner was at a keyboard, so
  * triage acted on texts they were already answering. A beacon every 30s
  * (and immediately on visibility change) is enough for the settle window
- * to stretch when he is clearly here, and for an interrupt to land on the
- * screen he is looking at.
+ * to stretch when they are clearly here, and for an interrupt to land on the
+ * screen they are looking at.
  *
  * Pure decisions (state + idle from raw inputs) live in presenceBeacon.ts
  * and are unit-tested; this hook only wires timers and listeners.
  */
-import { beaconState, detectKind, stableDeviceId, type BeaconKind } from "./presenceBeacon";
+import { beaconState, detectKind, deviceLabel, reportsPresence, stableDeviceId, type BeaconKind } from "./presenceBeacon";
 
 const INTERVAL_MS = 30_000;
 
@@ -24,8 +24,9 @@ export function usePresenceBeacon(opts: { kind?: BeaconKind; alwaysActive?: bool
   useEffect(() => {
     if (typeof window === "undefined") return;
     const kind = opts.kind ?? detectKind(navigator.userAgent, (navigator as { standalone?: boolean }).standalone);
+    if (!reportsPresence(navigator.userAgent, kind)) return;
     const deviceId = stableDeviceId(kind, localStorage);
-    const deviceName = `${kind} · ${navigator.platform || "browser"}`;
+    const deviceName = deviceLabel(navigator.userAgent, kind);
 
     const bump = () => {
       lastInput.current = Date.now();

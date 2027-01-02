@@ -1,4 +1,4 @@
-// R/G red: the conversation header's words (lib/conversationHeader.ts).
+// The conversation header's words (lib/conversationHeader.ts).
 //
 // A new chat has no row in the list until its first turn lands, so the
 // header used to be blank and then jump in. Now it shows a provisional

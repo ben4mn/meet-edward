@@ -2,10 +2,10 @@
 
 from typing import Optional, List, Tuple
 from datetime import datetime
-from sqlalchemy import select, update, delete, desc, or_, and_, func, text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update, delete, desc, or_, and_, func
 
 from services.database import async_session, ConversationModel
+from services.owner import owner_name
 
 
 # Conversations Edward starts on his own. Hidden from default listings
@@ -79,7 +79,7 @@ def is_conversation_visible(conversation, include_scheduled: bool = False) -> bo
 # "edwards" is everything Edward began on his own (thoughts, threads,
 # scheduled runs, workers). None means no group filter.
 OWNER_SOURCES: tuple[str, ...] = ("user", "external_message")
-EDWARD_GROUP_SOURCES: tuple[str, ...] = EDWARD_OWN_SOURCES + ("orchestrator_worker",)
+EDWARD_GROUP_SOURCES: tuple[str, ...] = EDWARD_OWN_SOURCES
 # Long-lived threads always shown on the first page of Edward's group.
 PINNED_CONVERSATION_IDS: tuple[str, ...] = ("edward-surfaces", "edward-mind")
 
@@ -87,6 +87,13 @@ PINNED_CONVERSATION_IDS: tuple[str, ...] = ("edward-surfaces", "edward-mind")
 def sources_for_group(group):
     if group == "yours":
         return OWNER_SOURCES
+    # The phone's two halves of "yours" (2026-12-21), each with its own pages:
+    # every text to Edward is a conversation, so on the shared page of 30
+    # The owner's own chats ranked 8th, 15th, 20th and 45th.
+    if group == "chats":
+        return ("user",)
+    if group == "texts":
+        return ("external_message",)
     if group == "edwards":
         return EDWARD_GROUP_SOURCES
     return None
@@ -98,7 +105,7 @@ def _group_filter(group):
     if sources is None:
         return None
     clause = ConversationModel.source.in_(list(sources))
-    if group == "yours":
+    if group in ("yours", "chats"):
         clause = or_(clause, ConversationModel.source.is_(None))
     return clause
 
@@ -150,6 +157,67 @@ async def create_conversation(
         await session.commit()
         await session.refresh(conversation)
         return conversation
+
+
+# ---- the sidebar row's second line (#5) -----------------------------
+
+_PREVIEW_MAX = 120
+_MATCH_TAGS = 3
+
+
+def row_preview(conversation) -> Optional[str]:
+    """The first line of what Edward wrote to open a thread he started
+    (``initial_message``, already on the row), for the sidebar's muted second
+    line; markdown emphasis stripped, clipped. None when there is none."""
+    raw = getattr(conversation, "initial_message", None) or ""
+    for line in raw.splitlines():
+        line = line.replace("**", "").replace("__", "").strip().lstrip("#>-* ").strip()
+        if line:
+            return line if len(line) <= _PREVIEW_MAX else line[: _PREVIEW_MAX - 1].rstrip() + "…"
+    return None
+
+
+def _words(text: str) -> List[str]:
+    import re
+
+    return [w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if len(w) >= 2]
+
+
+def _stem(word: str) -> str:
+    return word[: max(3, len(word) - 2)] if len(word) > 3 else word
+
+
+def match_snippet(query: str, title: Optional[str], tags: Optional[str]) -> Optional[str]:
+    """Why a search hit matched when its title does not say: the search tags
+    holding the query's words, each hit in « ». Search reads only the title
+    and ``search_tags`` (``search_conversations``), so that is the whole story.
+    None when the title already shows every word, or nothing explains it."""
+    import re
+
+    words = _words(query)
+    if not words or not (tags or "").strip():
+        return None
+    title_words = _words(title or "")
+    stems = [_stem(w) for w in words]
+    if all(any(t.startswith(s) for t in title_words) for s in stems):
+        return None
+    hits: List[str] = []
+    for tag in (t.strip() for t in (tags or "").split(",")):
+        if not tag:
+            continue
+        marked, hit = [], False
+        for token in re.split(r"(\s+)", tag):
+            low = re.sub(r"[^a-z0-9]", "", token.lower())
+            if low and any(low.startswith(s) for s in stems):
+                marked.append(f"«{token}»")
+                hit = True
+            else:
+                marked.append(token)
+        if hit:
+            hits.append("".join(marked))
+        if len(hits) >= _MATCH_TAGS:
+            break
+    return " · ".join(hits) or None
 
 
 async def get_conversations(
@@ -300,7 +368,10 @@ async def delete_conversation(conversation_id: str) -> bool:
             delete(ConversationModel).where(ConversationModel.id == conversation_id)
         )
         await session.commit()
-        return result.rowcount > 0
+    from services import reactions
+
+    await reactions.forget_chat(conversation_id)
+    return result.rowcount > 0
 
 
 async def increment_message_count(conversation_id: str) -> Optional[ConversationModel]:
@@ -319,6 +390,30 @@ async def increment_message_count(conversation_id: str) -> Optional[Conversation
         await session.commit()
         await session.refresh(conversation)
         return conversation
+
+
+_SAID_MAX = 200
+
+
+async def owner_said(conversation_id: str, words: Optional[str]) -> None:
+    """The owner wrote or spoke in this thread: their words, for its row in the flow.
+    What a reply quotes after them ("(Answering your question …)") is left
+    off, and a secret is hidden whole. Never raises: their turn comes first."""
+    try:
+        from services.graph.turn_trace import _scrub, known_secrets_safely
+
+        said = " ".join(str(words or "").split("\n\n(Answering your ", 1)[0].split())
+        said = _scrub(said, known_secrets_safely()) or None
+        if said and len(said) > _SAID_MAX:
+            said = said[: _SAID_MAX - 1].rstrip() + "…"
+        now = datetime.utcnow()
+        async with async_session() as session:
+            await session.execute(
+                update(ConversationModel).where(ConversationModel.id == conversation_id)
+                .values(owner_said=said, owner_said_at=now, updated_at=now))
+            await session.commit()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[conversations] could not keep {owner_name()}'s words on {conversation_id}: {type(exc).__name__}")
 
 
 async def conversation_exists(conversation_id: str) -> bool:
@@ -427,15 +522,14 @@ async def mark_user_notified(conversation_id: str) -> bool:
 
 
 async def clear_user_notified(conversation_id: str) -> bool:
-    """Clear the notified_user flag (mark as read)."""
+    """Clear the notified_user flag (mark as read). Reading is not a new
+    message, so ``updated_at``, what every list sorts by, stays as it was
+    (as ``wake_state.mark_thoughts_seen`` does; 2026-12-21)."""
     async with async_session() as session:
         result = await session.execute(
-            select(ConversationModel).where(ConversationModel.id == conversation_id)
+            update(ConversationModel)
+            .where(ConversationModel.id == conversation_id, ConversationModel.notified_user == True)  # noqa: E712
+            .values(notified_user=False, updated_at=ConversationModel.updated_at)
         )
-        conversation = result.scalar_one_or_none()
-        if not conversation or not conversation.notified_user:
-            return False
-
-        conversation.notified_user = False
         await session.commit()
-        return True
+        return bool(result.rowcount)

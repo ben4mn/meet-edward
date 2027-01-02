@@ -1,10 +1,4 @@
-"""Instructions that name their own window expire on time.
-
-"Edward should stay out of the +1555 thread for 24 hours" was stored on
-2026-09-04 at importance 1.0 with no ``valid_until``, so it outlived its day
-and kept being injected. The column, the retrieval clause, and the
-consolidation retirement path already exist; only extraction ignored them.
-"""
+"""Instructions that name their own window expire on time."""
 
 from __future__ import annotations
 
@@ -127,3 +121,60 @@ async def test_expired_instruction_not_retrieved(clean_db):
     contents = [r.content for r in results]
     assert any("remind Ellis" in c for c in contents)
     assert not any("stay silent" in c for c in contents), "an expired instruction must not be retrieved"
+
+
+async def test_extraction_retries_once_when_the_reply_is_not_json(monkeypatch):
+    """One retry after a reply that is not JSON."""
+    from services import memory_service
+
+    replies = ["Sure — here are the memories: [{\"content\": \"Edward should stay", _payload(datetime.utcnow() + timedelta(days=1))]
+    calls = []
+
+    class _L:
+        async def ainvoke(self, messages):
+            calls.append(messages)
+
+            class R:
+                content = replies[len(calls) - 1]
+            return R()
+
+    stored = []
+
+    async def _store(memories):
+        stored.extend(memories)
+        return memories
+
+    async def _noop(*a, **k):
+        return []
+
+    monkeypatch.setattr(memory_service, "build_background_llm", lambda **kw: _L())
+    monkeypatch.setattr(memory_service, "store_memories_with_conflict_detection", _store)
+    monkeypatch.setattr(memory_service, "_spawn_background", lambda coro: coro.close())
+    monkeypatch.setattr("services.entity_service.extract_entities", _noop)
+
+    await memory_service.extract_and_store_memories(
+        messages=[{"role": "user", "content": "stay out of that thread for a day"}],
+        conversation_id="c-1",
+    )
+    assert len(calls) == 2, "one retry after a reply that is not JSON"
+    assert len(stored) == 1
+
+
+async def test_extraction_does_not_retry_a_real_empty_array(monkeypatch):
+    from services import memory_service
+
+    calls = []
+
+    class _L:
+        async def ainvoke(self, messages):
+            calls.append(messages)
+
+            class R:
+                content = "[]"
+            return R()
+
+    monkeypatch.setattr(memory_service, "build_background_llm", lambda **kw: _L())
+    monkeypatch.setattr(memory_service, "_spawn_background", lambda coro: coro.close())
+    await memory_service.extract_and_store_memories(
+        messages=[{"role": "user", "content": "hi"}], conversation_id="c-1")
+    assert len(calls) == 1

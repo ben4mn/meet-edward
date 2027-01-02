@@ -5,7 +5,7 @@
 // a separate button, so "record a clip" and "talk live" are always one
 // tap each, and neither hides behind a menu.
 //
-// While Edward is working (2026-09-24, plan Phase 5 "queue while
+// While Edward is working (2026-09-24 "queue while
 // running"): anything typed queues for when the turn ends — the slot
 // becomes "queue" and Stop moves to its own button beside it. With
 // nothing typed the slot is Stop, as before. Enter never stops a turn.
@@ -48,7 +48,7 @@ export function enterAction(s: ComposerState): "send" | "queue" | "none" {
   return action === "send" || action === "queue" ? action : "none";
 }
 
-// ---- the Enter key (2026-09-26) -------------------------------------------
+// The Enter key -------------------------------------------
 //
 // Phone (coarse pointer): Enter makes a new line and the send button sends,
 // the way Messages works — a stray tap on return never fires half a
@@ -93,4 +93,13 @@ export function enterKeyHintFor(coarse: boolean): "enter" | "send" {
 
 export function composerInsetClass(): string {
   return "pb-[max(var(--shell-inset-bottom,0px),8px)] md:pb-4";
+}
+
+/**
+ * The box's placeholder: while Edward works a typed line queues,
+ * so the box says so. Its accessible name stays "Message Edward".
+ */
+export function composerPlaceholder(s: ComposerState): string {
+  if ((s.isLoading || s.canStop) && s.canQueue !== false && !s.isRecording) return "Queue a message, I'll read it when I'm done";
+  return "Message Edward";
 }

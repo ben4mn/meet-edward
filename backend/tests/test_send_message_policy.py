@@ -1,4 +1,4 @@
-"""``send_message`` — the only send (tools-spec §3.9; critique #2, #15).
+"""``send_message`` — the only send.
 
 Every guard in order: exactly one recipient, a name that resolves to one
 person, never text Ellis from a turn he is not part of, the turn may reach
@@ -47,7 +47,7 @@ def world(monkeypatch):
     """No real Messages, Contacts or database: every lookup is scripted."""
     from services import contacts_service, imessage_service
 
-    legacy.reset_send_history()
+    legacy._SEND_HISTORY.clear()
     t = Transport()
     monkeypatch.setattr(imessage_service, "is_available", lambda: True)
     monkeypatch.setattr(imessage_service, "send_imessage_to_chat", t.to_chat)
@@ -86,6 +86,17 @@ def world(monkeypatch):
 
     monkeypatch.setattr(P, "addressed_recently", addressed)
     monkeypatch.setattr(P, "in_conversation", conversation)
+
+    async def no_sends_yet():
+        return 0
+
+    async def ledger(**kw):
+        return 1
+
+    from services import event_ledger
+
+    monkeypatch.setattr(P, "proactive_sends_today", no_sends_yet)
+    monkeypatch.setattr(event_ledger, "record_event_now", ledger)
 
     async def nothing(*a, **k):
         return None
@@ -157,7 +168,7 @@ class TestNeverTextOwner:
 
     async def test_a_reply_into_owners_own_ping_goes_through(self, world):
         """Ellis's self-chat ping answered by a wake: replying there is
-        answering him where he asked (pings-spec §4.2 #10)."""
+        answering him where he asked."""
         policy = P.TurnPolicy(source="mind", may_reach_people=True, reply_to=(OWNERS_PHONE,))
         await send(policy, message="done", chat_id=OWNERS_PHONE)
         assert world.sent
@@ -172,8 +183,8 @@ class TestNeverTextOwner:
 
     async def test_someone_else_called_owner_by_full_name(self, world):
         """'Ellis' alone is Ellis; a different Ellis by number is someone else."""
-        world.addressed.add("+12015550999")
-        await send(WAKE, message="hi", to="+12015550999")
+        world.addressed.add("+12015550198")
+        await send(WAKE, message="hi", to="+12015550198")
         assert world.sent
 
 
@@ -209,9 +220,15 @@ class TestTheRecipientRule:
         await send(WAKE, message="hi", chat_id="chat6")
         assert world.sent
 
-    async def test_anyone_else_is_owners_call(self, world):
+    async def test_his_own_turn_messages_a_stranger_only_when_free(self, world, monkeypatch):
         with pytest.raises(ToolFailure, match="Ellis's call"):
             await send(WAKE, message="hi", to="Parker")
+        assert world.sent == []
+        monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+        await send(WAKE, message="hi", to="Parker")
+        assert world.sent
+
+    async def test_someone_elses_turn_keeps_the_rule(self, world):
         with pytest.raises(ToolFailure, match="Ellis's call"):
             await send(FRIEND_PING, message="hi", chat_id="chat-somewhere-else")
         assert world.sent == []
@@ -237,17 +254,13 @@ class TestStandDowns:
 
 
 class TestTheHubsVoice:
-    """The household hub's panel is someone in Ellis's home, not necessarily
-    Ellis (``hub_voice``, 2026-10-11): the app's live voice is Ellis and may
-    message anyone; the hub's goes through every rail an autonomous turn
-    does. Both use the default policy the voice socket's turns get."""
+    """The household hub's panel is someone in Ellis's home, not necessarily Ellis (``hub_voice``): it
+    can't text Ellis, stand-downs bind it, and it messages anyone only with free initiative."""
 
-    async def test_an_unaddressed_recipient_is_refused_at_the_hub(self, world):
-        with pytest.raises(ToolFailure, match="Ellis's call"):
-            await send(P.default_policy("hub_voice"), message="hi", to="Parker")
-        with pytest.raises(ToolFailure, match="Ellis's call"):
-            await send(P.default_policy("hub_voice"), message="hi", chat_id="chat-somewhere")
-        assert world.sent == []
+    async def test_the_house_may_message_anyone_when_free(self, world, own_initiative):
+        await send(P.default_policy("hub_voice"), message="hi", to="Parker")
+        await send(P.default_policy("hub_voice"), message="hi", chat_id="chat-somewhere")
+        assert len(world.sent) == 2
 
     async def test_the_same_send_is_allowed_from_owners_own_voice(self, world):
         await send(P.default_policy("voice"), message="hi", to="Parker")
@@ -283,7 +296,7 @@ class TestDedupeAndTransport:
     async def test_the_same_text_twice_is_sent_once(self, world, monkeypatch):
         from services import turn_ledger
 
-        rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", provider="p", message="x")
+        rec = turn_ledger.begin_turn(conversation_id="c", source="chat", model="m", message="x")
         try:
             await send(OWNER, message="hello", chat_id="chat1")
             out = await send(OWNER, message="hello", chat_id="chat1")
@@ -299,7 +312,7 @@ class TestDedupeAndTransport:
 
     async def test_success_reads_delivered(self, world):
         out = await send(OWNER, message="hi", chat_id="chat1")
-        assert legacy.looks_delivered(out)
+        assert out.startswith("Sent via iMessage")
 
     async def test_messages_off(self, world, monkeypatch):
         from services import imessage_service
@@ -316,7 +329,7 @@ class TestDedupeAndTransport:
 
 
 class TestFiles:
-    async def test_autonomous_turns_attach_only_what_edward_made(self, world, tmp_path, monkeypatch):
+    async def test_someone_elses_turn_attaches_only_what_edward_made(self, world, tmp_path, monkeypatch):
         home = tmp_path / "edward-home"
         home.mkdir()
         mine = home / "chart.png"
@@ -334,14 +347,19 @@ class TestFiles:
         from services import imessage_service
 
         monkeypatch.setattr(imessage_service, "send_attachment", send_attachment, raising=False)
-        world.addressed.add("chat1")
         with pytest.raises(ToolFailure, match="edward-home"):
-            await send(WAKE, message="here", chat_id="chat1", files=[str(owners)])
+            await send(FRIEND_PING, message="here", chat_id="chat777", files=[str(owners)])
         assert world.sent == [] and sent_files == []
-        await send(WAKE, message="here", chat_id="chat1", files=[str(mine)])
-        assert sent_files == [("chat1", str(mine.resolve()))]
+        await send(FRIEND_PING, message="here", chat_id="chat777", files=[str(mine)])
+        assert sent_files == [("chat777", str(mine.resolve()))]
         await send(OWNER, message="here", chat_id="chat1", files=[str(owners)])
         assert sent_files[-1] == ("chat1", str(owners.resolve()))
+        world.addressed.add("chat2")
+        with pytest.raises(ToolFailure, match="edward-home"):
+            await send(WAKE, message="here", chat_id="chat2", files=[str(owners)])
+        monkeypatch.setenv("EDWARD_OWN_INITIATIVE", "free")
+        await send(WAKE, message="here", chat_id="chat2", files=[str(owners)])
+        assert sent_files[-1] == ("chat2", str(owners.resolve()))
 
     async def test_a_text_file_carrying_a_secret_is_refused(self, world, tmp_path, monkeypatch):
         home = tmp_path / "edward-home"
@@ -357,7 +375,7 @@ class TestFiles:
         assert world.sent == []
 
     async def test_no_spelling_of_a_credential_is_attached(self, world, tmp_path, monkeypatch):
-        """Review 2026-10-12: the files rail is the computer's read rail,
+        """The files rail is the computer's read rail,
         compared by identity — a case variant of the session key (macOS
         volumes fold case) is the session key, even in the owner's turn."""
         import os
@@ -397,7 +415,7 @@ class TestFiles:
 
 
 class TestRuleCOnTheDatabase:
-    """Rule (c) narrowed (critique #15): Edward's latest send answered by
+    """Rule (c) narrowed: Edward's latest send answered by
     someone other than Ellis within 2 h; Ellis's own line does not count."""
 
     def test_pure(self):

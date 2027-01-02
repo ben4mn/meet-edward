@@ -4,18 +4,15 @@ iMessage listener for Edward's heartbeat system.
 Polls ~/Library/Messages/chat.db for new messages every 10 seconds.
 Writes HeartbeatEventModel rows to PostgreSQL, deduped by source_id.
 
-Pings (2026-10-11; docs/architecture/pings.md): each new row
+Pings (docs/architecture/pings.md): each new row
 is checked for being Edward's own send coming back (structurally — the
 chat.db ROWID the transport read back, an in-flight send, an ok ledger row,
 then the signature) and classified (``services/pings/detect.py``). A ping
 gets a ``pings`` row in the same transaction under a SAVEPOINT and its event
 is stored ``triage_status='ping'``, so it never enters triage; the ping
 runner answers it. A failed ping row costs only the ping row: the message
-then goes the old way and the mind's mention wake answers it.
-
-The owner's own messages are labelled with ``owner.owner_name()``
-(``contact_name``, a ping's ``sender_label``); the pings runner compares
-against the same call.
+then goes the old way and the mind's mention wake answers it. An ``@edward``
+added later by editing a message is a ping too (``_look_at_edits``).
 """
 
 import asyncio
@@ -54,10 +51,11 @@ from services.database import (
     ImessageOutgoingSendModel,
 )
 from services import imessage_sent
-from services.owner import owner_handles as env_owner_handles, owner_name
 from services.heartbeat.imessage_decoder import decode_attributed_body
+from services.imessage_read_state import arrival, arrival_notes
 from services.media import hooks as media_hooks
 from services.pings import detect as ping_detect
+from services.owner import owner_handles as env_owner_handles, owner_name
 from services.pings import hooks as pings_hooks
 from services.contact_identity_service import (
     append_identity_raw_data,
@@ -67,14 +65,21 @@ from services.push_event_flags import (
     is_informational_airline_rbm_push,
     mark_no_reply_expected,
 )
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, or_, select, text as sql_text, update
 
 # Apple epoch offset: seconds between Unix epoch (1970) and Apple epoch (2001)
 APPLE_EPOCH_OFFSET = 978307200
 
 _listener_task: asyncio.Task | None = None
 _last_seen_rowid: int = 0
-_POLL_INTERVAL = 10  # seconds (fallback when config is unavailable)
+_POLL_INTERVAL = 3  # seconds (fallback when config is unavailable; an idle poll reads chat.db in ~0.6 ms)
+# Between two polls the listener looks this often whether chat.db changed (a
+# stat of two files, ~2 µs) and polls at once when it did.
+_LOOK_EVERY_S = 0.25
+# Rows read before Messages had finished writing them: ROWID -> first read (monotonic).
+_unfinished_since: dict[int, float] = {}
+# attachment.transfer_state of a file that is on disk; below it, it is on its way.
+_FILE_LANDED = 5
 
 # Debounce for inbound-message-triggered triage cycles: coalesce bursts so a
 # rapid exchange doesn't fire a cycle per message.
@@ -117,7 +122,7 @@ CHAT_DB_PATH = os.path.expanduser("~/Library/Messages/chat.db")
 # SQL to fetch new messages (include attributedBody for mentions/reactions where text is NULL).
 # Tapbacks and other associated messages (associated_message_type != 0) are
 # not ingested: a tapback on "@edward look" reads 'Loved “@edward look”'.
-FETCH_MESSAGES_SQL = """
+_MESSAGES_SQL = """
 SELECT m.ROWID, m.text, m.attributedBody, m.is_from_me, m.date, m.service,
        {message_columns},
        h.id AS sender_id, c.chat_identifier, c.display_name, c.style, c.guid,
@@ -127,11 +132,17 @@ LEFT JOIN handle h ON m.handle_id = h.ROWID
 LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
 LEFT JOIN chat c ON cmj.chat_id = c.ROWID
 WHERE m.ROWID > ? AND (m.text IS NOT NULL OR m.attributedBody IS NOT NULL OR {has_attachments})
-      AND m.associated_message_type = 0
+      AND m.associated_message_type = 0{more}
 ORDER BY m.ROWID ASC
 """
+FETCH_MESSAGES_SQL = _MESSAGES_SQL.replace("{more}", "")
+# The messages edited lately: an edit keeps its ROWID, so it is never "new".
+FETCH_EDITED_SQL = _MESSAGES_SQL.replace("{more}", " AND m.ROWID <= ? AND m.date_edited > 0 AND m.date >= ?")
+# How far back an edit is looked for. iMessage takes edits for 15 minutes.
+EDIT_LOOKBACK_ROWS = 300
+EDIT_MAX_AGE_H = 24
 
-# One row per attachment, RS-separated; fields US-separated (2026-10-11: a
+# One row per attachment, RS-separated; fields US-separated (a
 # path or name holding "|" can no longer shift the fields). uti,
 # transfer_state and total_bytes are read when this chat.db has them.
 _ATTACHMENTS_COLUMN = """(SELECT group_concat(a.ROWID || CHAR(31) || COALESCE(a.mime_type, '') || CHAR(31) || COALESCE(a.filename, '') || CHAR(31) || COALESCE(a.transfer_name, '') || CHAR(31) || {att_uti} || CHAR(31) || {att_state} || CHAR(31) || {att_bytes}, CHAR(30))
@@ -169,7 +180,10 @@ def _with_attachment_sql(sql: str, conn) -> str:
 _COLUMN_CACHE: dict[tuple[str, str], frozenset] = {}
 
 # Message columns the ping work reads that an older or test chat.db may lack.
-_OPTIONAL_MESSAGE_COLUMNS = (("guid", "message_guid"), ("thread_originator_guid", "thread_originator_guid"))
+_OPTIONAL_MESSAGE_COLUMNS = (("guid", "message_guid"), ("thread_originator_guid", "thread_originator_guid"),
+                             ("error", "send_error"), ("is_sent", "is_sent"), ("is_delivered", "is_delivered"),
+                             ("date_read", "date_read"), ("service", "via_service"),
+                             ("date_edited", "date_edited"))
 
 
 def _table_columns(conn, table: str) -> frozenset:
@@ -204,15 +218,15 @@ _LEGACY_RUN = re.compile(r"[\x20-\x7e\u00a0-\uffff]+(?:[\r\n]+[\x20-\x7e\u00a0-\
 
 
 def _extract_text_from_attributed_body_legacy(blob: bytes) -> Optional[str]:
-    """Legacy regex-based decoder — kept only as a fallback if plist parsing
-    fails on a malformed blob. New code calls decode_attributed_body first."""
+    """Legacy regex-based decoder — kept only as a fallback for a blob
+    ``decode_attributed_body`` cannot read. Readers call ``row_text``."""
     if not blob:
         return None
     try:
         decoded = blob.decode("utf-8", errors="replace")
         # The text content sits between the NSString marker and the next control sequence.
         # Find the longest readable substring that looks like actual message text.
-        # Runs separated only by line breaks are one run (2026-10-11): a
+        # Runs separated only by line breaks are one run: a
         # newline is a control byte, so a multi-line message used to split
         # here and only its first line survived.
         parts = [p for p in re.findall(_LEGACY_RUN, decoded) if len(p) >= 3]
@@ -261,6 +275,17 @@ def _extract_text_from_attributed_body_legacy(blob: bytes) -> Optional[str]:
     except Exception:
         pass
     return None
+
+
+def row_text(text: Optional[str], body: Optional[bytes]) -> str:
+    """A chat.db line's words: the text column, else its ``attributedBody`` —
+    the decoder first, the regex only for a blob the decoder cannot read. The
+    one way in for every reader: the one that called only the
+    regex took a long line's length bytes for the message, the one that called
+    only the decoder read blanks."""
+    if text or not body:
+        return text or ""
+    return decode_attributed_body(body) or _extract_text_from_attributed_body_legacy(body) or ""
 
 
 def _apple_timestamp_to_datetime(apple_ts: int) -> datetime:
@@ -348,7 +373,7 @@ _KIND_BY_EXTENSION = {
 def describe_attachment_kind(mime_type: Optional[str], *, name: Optional[str] = None, uti: Optional[str] = None) -> str:
     """image | video | audio | pdf | file. The mime type decides; chat.db
     leaves it NULL for audio messages (CAF) and link previews, so the UTI and
-    then the extension stand in (2026-10-11: audio messages read ``file``)."""
+    then the extension stand in (audio messages read ``file``)."""
     m = (mime_type or "").lower()
     if m.startswith("image/"):
         return "image"
@@ -447,11 +472,7 @@ def _row_content(row) -> tuple[str, str, list[dict], Optional[dict], Optional[st
     the text column or the decoded attributedBody, the attachments with
     their kinds, a URL balloon's preview metadata, and the merged text with
     placeholders. Shared by the listener and the thread readers."""
-    text = row["text"]
-    if not text and row["attributedBody"]:
-        text = decode_attributed_body(row["attributedBody"])
-        if not text:
-            text = _extract_text_from_attributed_body_legacy(row["attributedBody"])
+    text = row_text(row["text"], row["attributedBody"])
     keys = row.keys()
     balloon = row["balloon_bundle_id"] if "balloon_bundle_id" in keys else None
     link = _link_meta(balloon, row["payload_data"] if "payload_data" in keys else None)
@@ -569,6 +590,22 @@ async def _describe_event_attachments(event_id: str, attachments: list[dict]) ->
 
 def _query_chat_db(last_rowid: int) -> list[dict]:
     """Query chat.db for new messages. Runs in thread (sqlite3 is sync)."""
+    return _read_messages(FETCH_MESSAGES_SQL, (last_rowid,))
+
+
+def _query_edited(upto_rowid: int) -> list[dict]:
+    """The messages edited lately, as they read now: among the last
+    ``EDIT_LOOKBACK_ROWS`` ROWIDs up to the watermark, sent within
+    ``EDIT_MAX_AGE_H``. Empty when this chat.db knows no edits."""
+    since = datetime.now(timezone.utc) - timedelta(hours=EDIT_MAX_AGE_H)
+    return _read_messages(FETCH_EDITED_SQL, (upto_rowid - EDIT_LOOKBACK_ROWS, upto_rowid,
+                                             int((since.timestamp() - APPLE_EPOCH_OFFSET) * 1e9)),
+                          needs="date_edited")
+
+
+def _read_messages(sql: str, params: tuple, *, needs: Optional[str] = None) -> list[dict]:
+    """The listener's rows for ``sql``; none when the message table lacks the
+    column it ``needs``."""
     if not Path(CHAT_DB_PATH).exists():
         return []
 
@@ -576,13 +613,12 @@ def _query_chat_db(last_rowid: int) -> list[dict]:
     conn.execute("PRAGMA query_only = ON")
     conn.row_factory = sqlite3.Row
     try:
-        cursor = conn.execute(_with_attachment_sql(FETCH_MESSAGES_SQL, conn), (last_rowid,))
+        if needs and needs not in _table_columns(conn, "message"):
+            return []
+        cursor = conn.execute(_with_attachment_sql(sql, conn), params)
         rows = cursor.fetchall()
         results = []
         for row in rows:
-            # Prefer text column; fall back to extracting from attributedBody.
-            # Use the bplist-aware decoder first; the legacy regex helper only
-            # runs when the blob is malformed enough that plistlib rejects it.
             text, caption, attachments, link, balloon = _row_content(row)
             if not text:
                 continue  # Skip messages with no extractable text
@@ -593,6 +629,7 @@ def _query_chat_db(last_rowid: int) -> list[dict]:
                 "caption": caption,                         # the text without attachment placeholders
                 "is_from_me": bool(row["is_from_me"]),
                 "date": row["date"],
+                "date_edited": row["date_edited"],
                 "service": row["service"],
                 "sender_id": row["sender_id"],
                 "chat_identifier": row["chat_identifier"],
@@ -609,6 +646,57 @@ def _query_chat_db(last_rowid: int) -> list[dict]:
         return results
     finally:
         conn.close()
+
+
+def _chat_db_stamp() -> tuple:
+    """chat.db and its write-ahead log as they are now, (mtime, size) each:
+    every message Messages writes moves one of them, our own reads neither."""
+    stamp = []
+    for path in (CHAT_DB_PATH, f"{CHAT_DB_PATH}-wal"):
+        try:
+            st = os.stat(path)
+            stamp.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            stamp.append(None)
+    return tuple(stamp)
+
+
+async def _wait_for_news(stamp: tuple, timeout: float) -> None:
+    """Until chat.db no longer looks like ``stamp``, at most ``timeout``
+    seconds (the poll interval): a text used to lie there 1.5 s, 3 s in the
+    slowest tenth, before anybody read it. Always sleeps one
+    look first, so an iCloud sync that never stops writing is no busy loop."""
+    deadline = time.monotonic() + timeout
+    while (left := deadline - time.monotonic()) > 0:
+        await asyncio.sleep(min(_LOOK_EVERY_S, left))
+        if _chat_db_stamp() != stamp:
+            return
+
+
+def _unfinished(msg: dict) -> bool:
+    """Messages writes a message in steps: the row, its chat, its files. A
+    ping stored without its chat has nowhere to be answered, and a photo is
+    opened as soon as its row is stored. A link's preview stays at 0 for
+    ever, so it is not waited for."""
+    if not msg.get("chat_identifier"):
+        return True
+    return any(state is not None and state < _FILE_LANDED
+               and not str(a.get("name") or "").endswith(".pluginPayloadAttachment")
+               for a in msg.get("attachments") or () for state in [a.get("transfer_state")])
+
+
+def _finished(messages: list[dict], now: float) -> list[dict]:
+    """The rows up to the first one Messages is still writing; that one and
+    what is behind it wait for the next look. Nothing waits longer than
+    ``_POLL_INTERVAL``: about one row a day never gets a chat, and is then
+    stored as it always was."""
+    waiting = {m["rowid"]: _unfinished_since.get(m["rowid"], now) for m in messages if _unfinished(m)}
+    _unfinished_since.clear()
+    _unfinished_since.update(waiting)
+    for i, msg in enumerate(messages):
+        if now - waiting.get(msg["rowid"], float("-inf")) < _POLL_INTERVAL:
+            return messages[:i]
+    return messages
 
 
 async def _load_persisted_rowid() -> int | None:
@@ -747,11 +835,13 @@ async def _ledger_echo(session, chat: Optional[str], text: str) -> bool:
     return any(c is None or not key or pings_hooks.chat_key(c) == key for c in chats)
 
 
-async def _echo_reason(session, msg: dict) -> Optional[str]:
-    """Why a from-me row is Edward's own send coming back, or None (the
-    owner wrote it). First match wins (2026-10-11): the ROWID the transport
+async def _echo_reason(session, msg: dict, *, claim: bool = True) -> Optional[str]:
+    """Why a from-me row is Edward's own send coming back, or None (the owner
+    wrote it). First match wins (R10): the ROWID the transport
     read back, an in-flight send to this chat with this text (claimed here,
-    so the transport finds its row), an ok ledger row, the signature."""
+    so the transport finds its row), an ok ledger row, the signature.
+    ``claim=False`` (an edited row): the claim is left for the send's own
+    new row."""
     if not msg.get("is_from_me"):
         return None
     rowid = msg["rowid"]
@@ -761,12 +851,12 @@ async def _echo_reason(session, msg: dict) -> Optional[str]:
     text = msg.get("caption") or msg.get("text") or ""
     if imessage_sent.is_edward_rowid(rowid):
         return "rowid"
-    if imessage_sent.claim_inflight(chat, text, rowid) or (
-            msg.get("guid") and imessage_sent.claim_inflight(msg.get("guid"), text, rowid)):
+    if claim and (imessage_sent.claim_inflight(chat, text, rowid) or (
+            msg.get("guid") and imessage_sent.claim_inflight(msg.get("guid"), text, rowid))):
         return "inflight"
     # A file-only row has no caption: its in-flight send (``send_attachment``)
     # began with U+FFFC, what chat.db holds as such a message's text.
-    if not msg.get("caption") and msg.get("attachments") and imessage_sent.claim_inflight(
+    if claim and not msg.get("caption") and msg.get("attachments") and imessage_sent.claim_inflight(
             chat, OBJECT_REPLACEMENT, rowid):
         return "inflight"
     if text and await _ledger_echo(session, chat, text):
@@ -776,13 +866,38 @@ async def _echo_reason(session, msg: dict) -> Optional[str]:
     return None
 
 
-def _classify(msg: dict, *, is_echo: bool, owner_handles: frozenset, edward_guids: frozenset):
+ANSWER_WINDOW_H = 12
+
+
+async def _answers_edward(session, msg: dict) -> bool:
+    """Whether this friend's 1:1 line is the next one after a question of
+    Edward's. A read that fails is a no: the message is stored either way."""
+    if msg.get("is_from_me") or msg.get("is_group"):
+        return False
+    try:
+        since = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=ANSWER_WINDOW_H)
+        async with session.begin_nested():
+            last = (await session.execute(
+                select(HeartbeatEventModel).where(
+                    HeartbeatEventModel.source == "imessage", HeartbeatEventModel.created_at >= since,
+                    HeartbeatEventModel.chat_identifier == msg["chat_identifier"])
+                .order_by(HeartbeatEventModel.created_at.desc()).limit(1))).scalars().first()
+        if last is None or not last.is_from_user:
+            return False
+        said = json.loads(last.raw_data or "{}").get("full_text") or last.summary or ""
+        return ping_detect.asks(said, signed=_has_edward_signature(said))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pings] could not read the line before {msg.get('rowid')}: {type(exc).__name__}")
+        return False
+
+
+def _classify(msg: dict, *, is_echo: bool, owner_handles: frozenset, edward_guids: frozenset, answers: bool = False):
     """``detect.classify`` with the self-chat breaker's input: an Edward send
     into this chat in the last 60 s whose row the transport never found."""
     unconfirmed = (not is_echo and ping_detect.is_self_chat(msg, owner_handles)
                    and imessage_sent.unconfirmed_recently(msg.get("chat_identifier")))
     verdict = ping_detect.classify(msg, is_echo=is_echo, owner_handles=owner_handles,
-                                   edward_guids=edward_guids, unconfirmed_send=unconfirmed)
+                                   edward_guids=edward_guids, unconfirmed_send=unconfirmed, answers=answers)
     if unconfirmed and verdict is None:
         print(f"[pings] breaker: self-chat row {msg.get('rowid')} came within "
               f"{imessage_sent.UNCONFIRMED_WINDOW_S}s of an Edward send whose row was never found; not a ping")
@@ -877,6 +992,7 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
     until P1b's store lands.
     """
     stored = 0
+    stored_ids: list = []
     pings = 0
     has_mentions = False
     has_owner_direct = False
@@ -910,7 +1026,7 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
 
             # Edward sends from the owner's Apple ID, so his own sends come
             # back as is_from_me rows, the same shape as the owner typing on
-            # their phone. Recognised structurally (2026-10-11; see
+            # their phone. Recognised structurally (see
             # services/imessage_sent.py).
             echo = await _echo_reason(session, msg) if from_me else None
 
@@ -919,7 +1035,8 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
                 is_mention = echo is None and ping_detect.has_mention(text)
                 is_owner_direct = echo is None and ping_detect.is_self_chat(msg, owners)
             else:
-                verdict = _classify(msg, is_echo=echo is not None, owner_handles=owners, edward_guids=edward_guids)
+                verdict = _classify(msg, is_echo=echo is not None, owner_handles=owners, edward_guids=edward_guids,
+                                    answers=await _answers_edward(session, msg))
                 is_mention = verdict is not None and verdict.kind == "mention"
                 is_owner_direct = verdict is not None and verdict.kind == "owner_direct"
 
@@ -966,6 +1083,7 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
                 chat_name=msg["display_name"],
                 source="imessage",
                 raw_data=raw_data,
+                from_me=from_me,
             )
             raw_data = append_identity_raw_data(raw_data, identity)
 
@@ -994,6 +1112,7 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
             # outside the ping hook.
             await session.flush()
             stored += 1
+            stored_ids.append(event_id)
 
             # Media items (P1b's store; [] until it lands, or when media is
             # off): under their own SAVEPOINT, so a failure costs only them.
@@ -1049,6 +1168,10 @@ async def _store_events(messages: list[dict], owner_handles=None, *, degraded: b
     # finds its event by id.
     if pings:
         pings_hooks.kick()
+    if stored_ids:
+        # His loops' watches: what arrived, matched in code.
+        from services import watch_service
+        watch_service.kick(stored_ids)
     if media_ids:
         media_hooks.enqueue(media_ids)
     for event_id, attachments in to_describe:
@@ -1073,12 +1196,109 @@ def should_request_triage(result: "StoreResult", *, now: float, last: float, ena
     return None
 
 
+# Edited rows already looked at: ROWID -> (date_edited, text). The text too:
+# Messages writes a row in steps, and words that land after the stamp are news.
+_edits_seen: dict[int, tuple] = {}
+# Edits whose look failed, so a lasting failure is said once and not every poll.
+_edits_failed: set[tuple] = set()
+
+
+async def _look_at_edits() -> None:
+    """An ``@edward`` added by editing a message is a ping (a
+    friend asked him in an edit 27 s after sending, and no poll could see
+    it). Runs after the new rows are stored and the watermark has moved; a
+    failure is printed and tried again at the next poll, never raised."""
+    try:
+        edited = {m["rowid"]: m for m in await asyncio.to_thread(_query_edited, _last_seen_rowid)}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pings] could not look for edited messages: {pings_hooks.brief_error(exc)}")
+        return
+    for gone in _edits_seen.keys() - edited.keys():
+        del _edits_seen[gone]
+    for rowid, msg in edited.items():
+        look = (msg["date_edited"], msg["text"])
+        if _edits_seen.get(rowid) == look:
+            continue
+        try:
+            if ping_detect.has_mention(msg["caption"]):
+                await _record_edited_mention(msg)
+        except Exception as exc:  # noqa: BLE001
+            if (rowid, look) not in _edits_failed:
+                _edits_failed.add((rowid, look))
+                print(f"[pings] could not record the edited message imessage:{rowid}: {pings_hooks.brief_error(exc)}")
+            continue
+        _edits_failed.discard((rowid, look))
+        _edits_seen[rowid] = look
+
+
+async def _record_edited_mention(msg: dict) -> None:
+    """The ping for an edited message that now says ``@edward``, as
+    ``_store_events`` records one, with its event brought up to date. Nothing
+    when it already was a ping or a mention (a typo fixed after "@edward" is
+    the same ask) or is Edward's own send."""
+    source_id = f"imessage:{msg['rowid']}"
+    from_owner = bool(msg["is_from_me"])
+    text = msg["text"] or ""
+    status = "open" if pings_hooks.enabled() else "legacy"
+    async with async_session() as session:
+        if (await session.execute(sql_text("SELECT 1 FROM pings WHERE source_ref = :ref"),
+                                  {"ref": source_id})).first():
+            return
+        event = (await session.execute(select(HeartbeatEventModel).where(
+            HeartbeatEventModel.source_id == source_id))).scalar_one_or_none()
+        try:
+            data = json.loads(event.raw_data or "{}") if event is not None else {}
+        except (TypeError, ValueError):
+            data = {}
+        if data.get("edward_echo") or await _echo_reason(session, msg, claim=False):
+            return
+        if ping_detect.has_mention(data.get("full_text")):
+            return
+        name = f"{owner_name()}" if from_owner else (event.contact_name if event is not None else None) or (
+            await _resolve_contact_name(msg["sender_id"]))
+        ping_id = await pings_hooks.create_ping(
+            session, source_ref=source_id, channel="imessage", kind="mention", from_owner=from_owner,
+            third_party=not from_owner, sender_known=name is not None,
+            asked_at=_apple_timestamp_to_datetime(msg["date_edited"]).replace(tzinfo=None), status=status,
+            heartbeat_event_id=event.id if event is not None else None, message_rowid=msg["rowid"],
+            message_guid=msg.get("message_guid"), chat_identifier=msg["chat_identifier"], chat_guid=msg.get("guid"),
+            chat_name=msg.get("display_name"), is_group=bool(msg.get("is_group")), sender=msg["sender_id"],
+            sender_label=name or (event.display_label if event is not None else None) or msg["sender_id"], text=text)
+        is_open = ping_id is not None and status == "open"
+        if event is not None:
+            event.summary = text[:200]
+            data["full_text"] = text[:FULL_TEXT_MAX]
+            data.pop("normalized_body", None)  # the old words, without their SMS footer
+            if is_open:
+                data["ping"] = {"kind": "mention", "ping_id": ping_id}
+                event.triage_status = "ping"
+            else:
+                # The mention wake answers it: waiting again, whatever became
+                # of it while it was an ordinary message.
+                event.triage_status = "pending"
+                event.notified_at = event.notification_batch_id = None
+            event.raw_data = json.dumps(data)
+        await session.commit()
+    print(f"[pings] {source_id} was edited to ask Edward (ping {ping_id}, {status})")
+    if is_open:
+        pings_hooks.kick()
+    elif event is not None:
+        from services.heartbeat import heartbeat_service
+        heartbeat_service.request_triage("@edward mention")
+
+
 async def _poll_once() -> None:
-    """Single poll iteration."""
+    """Single poll iteration: the new rows, then the edited ones."""
+    await _poll_new_rows()
+    await _look_at_edits()
+
+
+async def _poll_new_rows() -> None:
+    """Store what is above the watermark, then move it."""
     global _last_seen_rowid, _last_event_triggered_triage
 
     start = _last_seen_rowid
-    messages = await asyncio.to_thread(_query_chat_db, start)
+    messages = _finished(await asyncio.to_thread(_query_chat_db, start), time.monotonic())
     if not messages:
         return
 
@@ -1088,7 +1308,7 @@ async def _poll_once() -> None:
     try:
         result = await _store_events(messages, owner_handles=owner_handles)
     except Exception as exc:
-        # Poison-batch escape (2026-10-11): one row that breaks the full
+        # Poison-batch escape: one row that breaks the full
         # store must not stop iMessage ingestion. On the third failure in a
         # row for this batch, store it without ping registration or the
         # describer; a mention then goes to the mind's mention wake. If that
@@ -1149,7 +1369,7 @@ async def _listener_loop() -> None:
         current_max = await asyncio.to_thread(_get_max_rowid)
     except Exception as e:
         print(f"[Heartbeat] iMessage listener FAILED to start: {e}")
-        print(f"[Heartbeat] This usually means Full Disk Access is not granted for the Python process.")
+        print("[Heartbeat] This usually means Full Disk Access is not granted for the Python process.")
         return
 
     if persisted is None:
@@ -1170,12 +1390,14 @@ async def _listener_loop() -> None:
         print(f"[Heartbeat] iMessage listener started (restored rowid {_last_seen_rowid} from database)")
 
     while True:
+        stamp = _chat_db_stamp()  # before the read: what lands during it is news
         try:
             await _poll_once()
         except Exception as e:
             print(f"[Heartbeat] iMessage poll error: {e}")
-        # Re-read each iteration so config edits apply without a restart.
-        await asyncio.sleep(await _get_poll_interval())
+        # Re-read each iteration so config edits apply without a restart. A
+        # row still being written is looked at again at the next look.
+        await _wait_for_news(stamp, _LOOK_EVERY_S if _unfinished_since else await _get_poll_interval())
 
 
 async def start_imessage_listener() -> None:
@@ -1221,30 +1443,6 @@ async def stop_imessage_listener() -> None:
     print("[Heartbeat] iMessage listener stopped")
 
 
-# Defaults used when no HeartbeatConfig row exists yet, or when the
-# migration that adds the thread-limit columns hasn't run. Group chats need
-# a wider window because 4-5 participants interleave: 15 messages in a busy
-# group chat is often only a couple of minutes of actual discourse.
-_DEFAULT_THREAD_LIMIT_DIRECT = 30
-_DEFAULT_THREAD_LIMIT_GROUP = 75
-
-
-def _thread_limit_for(is_group: bool, config) -> int:
-    """Pick the chat-thread fetch limit based on chat shape and live config.
-
-    ``config`` is a ``HeartbeatConfigModel`` instance (or anything with the
-    same two attributes); ``None`` means no config row yet — use defaults.
-    Missing attributes also fall through to defaults so a freshly-deployed
-    backend running against an un-migrated DB row stays safe.
-    """
-    default = _DEFAULT_THREAD_LIMIT_GROUP if is_group else _DEFAULT_THREAD_LIMIT_DIRECT
-    if config is None:
-        return default
-    attr = "imessage_thread_limit_group" if is_group else "imessage_thread_limit_direct"
-    value = getattr(config, attr, None)
-    return value if value else default
-
-
 def get_chat_thread(
     chat_identifier: str,
     limit: int = 15,
@@ -1266,15 +1464,16 @@ def get_chat_thread(
        {attachments_column}
     FROM message m
     LEFT JOIN handle h ON m.handle_id = h.ROWID
-    LEFT JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
-    LEFT JOIN chat c ON cmj.chat_id = c.ROWID
-    WHERE c.chat_identifier = ?
+    WHERE m.ROWID IN (SELECT cmj.message_id FROM chat_message_join cmj JOIN chat c ON c.ROWID = cmj.chat_id
+                      WHERE c.chat_identifier = ?)
           AND (m.text IS NOT NULL OR m.attributedBody IS NOT NULL OR {has_attachments})
           AND m.associated_message_type = 0
           {before_clause}
     ORDER BY m.ROWID DESC
     LIMIT ?
     """
+    # The chat's own index first: joined from ``message``, a quiet
+    # chat's last lines were looked for through every message there is.
     # ROWID is a positive autoincrement, so a non-positive bound can never be a
     # genuine "page back from here" request — it only ever arrives when the model
     # fills in an optional arg it cannot omit. Treat it as no bound rather than
@@ -1296,6 +1495,8 @@ def get_chat_thread(
     try:
         cursor = conn.execute(_with_attachment_sql(sql, conn), tuple(params))
         rows = cursor.fetchall()
+        style = conn.execute("SELECT * FROM chat WHERE chat_identifier = ? LIMIT 1", (chat_identifier,)).fetchone()
+        is_group = style is not None and "style" in style.keys() and style["style"] == 43
         results = []
         for row in rows:
             text, caption, attachments, _link, _balloon = _row_content(row)
@@ -1311,6 +1512,7 @@ def get_chat_thread(
                 "by_edward": is_by_edward(row["ROWID"], row["is_from_me"], caption or text),
                 "timestamp": dt,
                 "attachments": attachments,
+                "arrival": arrival(row, sent_at=dt, is_group=is_group) if row["is_from_me"] else None,
             })
         # Reverse to chronological order (query was DESC)
         results.reverse()
@@ -1319,44 +1521,41 @@ def get_chat_thread(
         conn.close()
 
 
-def get_outbound_since(chat_identifier: str, since: datetime) -> bool:
-    """Did the user send any iMessage in this chat after ``since``?
+def owner_wrote_in_chat(chat_identifier: str, before_rowid: Optional[int] = None) -> bool:
+    """Did the owner himself write in this chat (before ``before_rowid``)?
 
-    Used by the notification dispatcher as a final pre-send stale check:
-    between the dispatcher LLM deciding "push" and the push actually
-    firing, the owner may have already replied themselves. This is a tight,
-    indexed read against chat.db that should run in well under 50ms.
-
-    Apple's ``date`` column is nanoseconds since the Mac OS X epoch
-    (2001-01-01 UTC); we convert ``since`` into that same scale and use
-    ``>`` on it.
-    """
+    Edward's own sends go out from the owner's number too, so a from-me row he
+    wrote (its ROWID read back, or his signature) doesn't count. The pings
+    runner asks this before holding an unknown number: a stranger the owner texted
+    first is someone he chose to talk to. Unreadable is False."""
     if not chat_identifier or not Path(CHAT_DB_PATH).exists():
         return False
-
-    if since.tzinfo is None:
-        since = since.replace(tzinfo=timezone.utc)
-    apple_since_ns = int((since.timestamp() - APPLE_EPOCH_OFFSET) * 1e9)
-
     sql = """
-    SELECT 1
+    SELECT m.ROWID, m.text, m.attributedBody
     FROM message m
     JOIN chat_message_join cmj ON m.ROWID = cmj.message_id
     JOIN chat c ON cmj.chat_id = c.ROWID
     WHERE c.chat_identifier = ?
           AND m.is_from_me = 1
-          AND m.date > ?
-    LIMIT 1
+          AND m.associated_message_type = 0
+          AND m.ROWID < ?
+    ORDER BY m.ROWID DESC
+    LIMIT 50
     """
-    conn = sqlite3.connect(f"file:{CHAT_DB_PATH}", uri=True)
-    conn.execute("PRAGMA query_only = ON")
     try:
-        cursor = conn.execute(sql, (chat_identifier, apple_since_ns))
-        return cursor.fetchone() is not None
+        conn = sqlite3.connect(f"file:{CHAT_DB_PATH}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return False
+    try:
+        rows = conn.execute(sql, (chat_identifier, int(before_rowid) if before_rowid else 2**62)).fetchall()
     except sqlite3.Error:
         return False
     finally:
         conn.close()
+    for rowid, text, body in rows:
+        if not is_by_edward(rowid, True, row_text(text, body)):
+            return True
+    return False
 
 
 def _handle_clauses(handles) -> tuple[list[str], list]:
@@ -1402,7 +1601,11 @@ def get_recent_messages_across_chats(
     if not Path(CHAT_DB_PATH).exists():
         return []
 
-    cutoff = datetime.now(timezone.utc) - timedelta(hours=float(hours))
+    # The one clock (``timezone_utils.now_utc``): an eval on a scenario's
+    # date reads that day's window of its fixture store.
+    from services import timezone_utils
+
+    cutoff = timezone_utils.now_utc() - timedelta(hours=float(hours))
     apple_cutoff = int((cutoff.timestamp() - APPLE_EPOCH_OFFSET) * 1e9)
 
     sql = """
@@ -1458,6 +1661,8 @@ def get_recent_messages_across_chats(
             "chat_name": row["display_name"],
             "is_group": row["style"] == 43,
             "attachments": attachments,
+            "arrival": arrival(row, sent_at=_apple_timestamp_to_datetime(row["date"]),
+                               is_group=row["style"] == 43) if row["is_from_me"] else None,
         })
     results.reverse()  # query was DESC; hand back chronological
     return results
@@ -1497,12 +1702,14 @@ def format_chat_thread(messages: list[dict], contact_cache: dict[str, Optional[s
     if not messages:
         return ""
 
+    from services import timezone_utils
     from services.timezone_utils import utc_to_local
 
-    now = datetime.now(timezone.utc)
+    now = timezone_utils.now_utc()
     today_local = utc_to_local(now).date()
     yesterday_local = today_local - timedelta(days=1)
     lines = ["Recent messages in this chat:"]
+    arrived = arrival_notes(messages)
 
     for msg in messages:
         dt = msg["timestamp"]
@@ -1541,7 +1748,7 @@ def format_chat_thread(messages: list[dict], contact_cache: dict[str, Optional[s
         else:
             sender = msg["sender"]
 
-        lines.append(f"[{time_str}] {sender}: {msg['text']}")
+        lines.append(f"[{time_str}] {sender}: {msg['text']}{arrived.get(msg.get('rowid'), '')}")
 
     return "\n".join(lines)
 

@@ -1,6 +1,6 @@
-// Edward's idle life on the stage (2026-09-28): glances and small steps,
-// random on the page and costing no quota. Deterministic with an injected
-// rand. Motion only — never a claim: his mood still comes from real signals.
+// Edward's idle life on the stage: glances, and walks only when he chooses to.
+// Random on the page and costing no quota. Deterministic with an injected rand.
+// Motion only — never a claim: his mood still comes from real signals.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import {
   WANDER_MIN_CELLS,
   WANDER_MIN_MS,
   clearOfBand,
-  floorSpan,
+  nearestSpot,
   nextWanderDelayMs,
   pickWanderSpot,
   walkKind,
@@ -55,105 +55,23 @@ describe("gazeBetween", () => {
   it("the same place is no direction", () => assert.equal(gazeBetween(me, me), null));
 });
 
-describe("floorSpan", () => {
-  it("the free run of his floor around him", () => {
-    const span = floorSpan(floor(4), [piece("a", 0, 8, 2, 3), piece("b", 14, 6, 6, 6)], STAGE);
-    assert.deepEqual(span, { min: 2, max: 10 });
-  });
-  it("only on the floor", () => {
-    assert.equal(floorSpan({ ...floor(), at: "corner" }, [], STAGE), null);
-  });
-});
-
 describe("pickLifeAction", () => {
   const pieces = [piece("later", 16, 7, 7, 4), piece("title", 1, 1, 16, 3)];
 
   it("while thinking or speaking he looks at his lane and nothing else", () => {
-    const a = pickLifeAction({ me: floor(), x: 4, pieces, stage: STAGE, busy: true, laneSide: "right" }, seq(0, 0));
+    const a = pickLifeAction({ me: floor(), pieces, busy: true, laneSide: "right" }, seq(0, 0));
     assert.deepEqual(a, { kind: "glance", gaze: "right", target: "lane" });
   });
 
-  it("on the floor he sometimes takes a one- or two-cell step inside his free span", () => {
-    const a = pickLifeAction({ me: floor(), x: 4, pieces, stage: STAGE, busy: false, laneSide: "right" }, seq(0.1, 0.9, 0.9));
-    assert.equal(a.kind, "step");
-    if (a.kind === "step") {
-      assert.ok(Math.abs(a.x - 4) >= 1 && Math.abs(a.x - 4) <= 2, String(a.x));
-      const span = floorSpan(floor(), pieces, STAGE)!;
-      assert.ok(a.x >= span.min && a.x <= span.max);
-    }
+  it("left alone he never walks: whatever the dice say, it is a glance", () => {
+    for (let r = 0; r < 1; r += 0.05) assert.equal(pickLifeAction({ me: floor(), pieces, busy: false, laneSide: "right" }, () => r).kind, "glance");
   });
 
-  it("a step never leaves the free span", () => {
-    const tight = [piece("l", 0, 7, 4, 5), piece("r", 9, 7, 4, 5)];
-    for (const r of [0, 0.25, 0.5, 0.75, 0.99]) {
-      const a = pickLifeAction({ me: floor(4), x: 5, pieces: tight, stage: STAGE, busy: false, laneSide: "right" }, seq(0.1, r, r));
-      if (a.kind === "step") assert.ok(a.x >= 4 && a.x <= 5, `x=${a.x}`);
-    }
-  });
-
-  it("otherwise a glance at a piece or at Ellis", () => {
-    const atPiece = pickLifeAction({ me: floor(), x: 4, pieces, stage: STAGE, busy: false, laneSide: "right" }, seq(0.9, 0));
+  it("a glance at a piece or at Ellis", () => {
+    const atPiece = pickLifeAction({ me: floor(), pieces, busy: false, laneSide: "right" }, seq(0));
     assert.deepEqual(atPiece, { kind: "glance", gaze: "right", target: "later" });
-    const atOwner = pickLifeAction({ me: floor(), x: 4, pieces, stage: STAGE, busy: false, laneSide: "right" }, seq(0.9, 0.99));
+    const atOwner = pickLifeAction({ me: floor(), pieces, busy: false, laneSide: "right" }, seq(0.99));
     assert.deepEqual(atOwner, { kind: "glance", gaze: null, target: "owner" });
-  });
-
-  it("not on the floor, he never steps", () => {
-    const me: StageMe = { at: "on", rect: { x: 5, y: 3, w: 3, h: 4 }, on: "title", side: "left", look: null };
-    for (const r of [0, 0.1, 0.3]) {
-      assert.notEqual(pickLifeAction({ me, x: 5, pieces, stage: STAGE, busy: false, laneSide: "right" }, seq(r, 0)).kind, "step");
-    }
-  });
-});
-
-describe("his walk stays clear of his lane and the why receipt", () => {
-  // The lane, the joint, the speech box and the receipt are laid out from
-  // where the scene put him; a walk into them would put him on his own words.
-  const overlaps = (a: { x: number; w: number }, b: { x: number; w: number }) => a.x < b.x + b.w && b.x < a.x + a.w;
-  const mulberry = (seed: number) => () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  const walk = (me: StageMe, pieces: StagePiece[], seed: number) => {
-    const rand = mulberry(seed);
-    let x = me.rect.x;
-    const xs: number[] = [];
-    for (let i = 0; i < 300; i++) {
-      const a = pickLifeAction({ me, x, pieces, stage: STAGE, busy: false, laneSide: null }, rand);
-      if (a.kind === "step") x = a.x;
-      xs.push(x);
-    }
-    return xs;
-  };
-
-  it("the stock scene: an hour of idle life never walks him into the lane or over the receipt", () => {
-    const { me, pieces } = FALLBACK_SCENE;
-    const lane = laneFor(me.rect, pieces, STAGE).rect;
-    const receipt = receiptLeft(me);
-    for (const seed of [1, 2, 3, 4, 5]) {
-      const xs = walk(me, pieces, seed);
-      assert.ok(xs.some((x) => x !== me.rect.x), "he still takes steps");
-      for (const x of xs) {
-        const box = { x, w: me.rect.w };
-        assert.ok(!overlaps(box, { x: lane.x - 1, w: lane.w + 2 }), `seed ${seed}: x=${x} is in his lane (${lane.x}..${lane.x + lane.w})`);
-        if (receipt > me.rect.x) assert.ok(x + me.rect.w < receipt, `seed ${seed}: x=${x} runs over the receipt at ${receipt}`);
-      }
-    }
-  });
-
-  it("with the lane on his left he walks only right, and never into the lane", () => {
-    const me = floor(14);
-    const pieces = [piece("far", 21, 1, 2, 2)];
-    const lane = laneFor(me.rect, pieces, STAGE);
-    assert.equal(lane.side, "left");
-    for (const seed of [7, 8, 9]) {
-      for (const x of walk(me, pieces, seed)) {
-        assert.ok(x >= me.rect.x, `x=${x}`);
-        assert.ok(!overlaps({ x, w: me.rect.w }, { x: lane.rect.x - 1, w: lane.rect.w + 2 }), `x=${x}`);
-      }
-    }
   });
 });
 
@@ -175,19 +93,23 @@ describe("glanceForChange", () => {
   });
 });
 
-// Round 2 (2026-09-28): now and then he wanders somewhere else entirely —
-// any free spot along the floor band, clear of pieces, with room for his
+// When he strolls (his choice, lib/clay/moves.ts): any free spot along the floor band, clear of pieces, with room for his
 // lane beside him and clear of the why receipt. The lane is laid out again
 // from where he ends up.
 describe("wandering", () => {
   const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
     a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-  it("every one to four minutes, at random", () => {
-    assert.equal(WANDER_MIN_MS, 60_000);
-    assert.equal(WANDER_MAX_MS, 240_000);
-    assert.equal(nextWanderDelayMs(() => 0), 60_000);
-    assert.equal(nextWanderDelayMs(() => 0.999999), 239_999);
+  it("he stands a while between two walks", () => {
+    assert.equal(nextWanderDelayMs(() => 0), WANDER_MIN_MS);
+    assert.ok(WANDER_MIN_MS >= 20_000 && WANDER_MAX_MS > WANDER_MIN_MS);
+  });
+
+  it("a place he names is the free spot nearest to it; there already, he stays", () => {
+    const at = (part: number, x = 9) => nearestSpot({ me: floor(x), x, pieces: [piece("l", 0, 6, 3, 6)], stage: STAGE, receiptCells: 0 }, part);
+    assert.equal(at(0), 3, "as far left as the piece allows");
+    assert.equal(at(1), 14, "short of the type field");
+    assert.equal(at(0.5, 10), null);
   });
 
   it("to a free spot on the floor band, a real walk away, with room for his lane and clear of the receipt", () => {
@@ -220,10 +142,10 @@ describe("wandering", () => {
     assert.equal(walkKind(floor(4), 4, 16, [piece("mid", 9, 8, 3, 3)]), "fade");
   });
 
-  it("a longer walk takes longer, one to four seconds", () => {
+  it("a longer walk takes longer, 2.5 to 10 seconds", () => {
     assert.ok(walkMs(4, 7) < walkMs(4, 16));
-    assert.ok(walkMs(4, 5) >= 1_000);
-    assert.ok(walkMs(0, 20) <= 4_000);
+    assert.ok(walkMs(4, 5) >= 2_500); // calm, 2.5–10 s
+    assert.ok(walkMs(0, 20) <= 10_000);
   });
 });
 

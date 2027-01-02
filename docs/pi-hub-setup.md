@@ -1,6 +1,6 @@
 # The household hub: a touchscreen kiosk
 
-The hub is Edward's shared screen for the house. It shows the pets' feeding and meds, today's calendar, lists, kitchen timers, a full-screen voice mode and a photo screensaver. It is a **thin client**: a browser in kiosk mode pointed at `/hub` on the host Mac. Everything runs on the Mac, and no Edward code is installed on the kiosk.
+The hub is Edward's shared screen for the house. At rest it is a photo frame. Touch it for the clock, today and the month; tap an app for the calendar, timers, groceries, weather, videos, photos, a drawing pad or Edward himself. It is a **thin client**: a browser in kiosk mode pointed at `/hub` on the host Mac. Everything runs on the Mac, and no Edward code is installed on the kiosk.
 
 This guide sets one up on a Raspberry Pi with a touchscreen, the reference build. Any device that can run a browser full screen works, such as an old tablet or a small PC; skip the Pi-specific parts. The hub's layout targets **1280×720 landscape** (see the `ADAPT:` note in `frontend/app/(display)/hub/components/HubRoot.tsx`). Other sizes work but were not designed for. The design rules behind the hub are in [architecture/hub.md](architecture/hub.md).
 
@@ -8,26 +8,25 @@ This guide sets one up on a Raspberry Pi with a touchscreen, the reference build
 
 ## What the hub shows
 
-| Page | What it is |
+| Where | What it is |
 |---|---|
-| `/hub` | Home: the time, who is at the panel, what's due |
-| `/hub/pets` | Feeding and meds: tap to log a bowl or a dose |
-| `/hub/today` | Today's calendar |
-| `/hub/lists` | Shared lists (groceries …) |
-| `/hub/timers` | Kitchen timers |
-| `/hub/ask` | Full-screen voice: talk to Edward |
-| `/hub/health` | The host Mac's vitals, its LaunchAgents and the screensaver settings |
-| `/hub/settings` | The panel's own controls: sleep, screen off, reload, exit |
-| `/hub/idle` | The photo screensaver. The other pages fall back to it after 2 minutes untouched. |
+| `/hub/idle` | The photo frame: what it shows at rest, and after 2 minutes untouched (you choose how long) |
+| `/hub` | Home: the clock, today, the month, and the apps |
+| `/hub?app=…` | One app: `calendar`, `clock`, `timers`, `youtube`, `weather`, `photos`, `groceries`, `draw`, `edward` (talk to him) or `settings` |
+| `/hub/pets` | Feeding and meds: tap to log a bowl or a dose. A page of its own, not one of the apps |
+| `/hub/health` | The host Mac's vitals and its LaunchAgents |
+
+There is one way back: the button at the top left says where it goes.
 
 ## On the Mac first
 
 - **Edward is running**, either installed with `bash scripts/install-launchagents.sh` or started with `./restart.sh`. The kiosk talks only to the frontend on port 3000, which forwards `/api` to the backend, so the Mac has to accept LAN connections on :3000. Check from another device that `http://<your-mac>.local:3000/login` loads. If macOS asks whether to accept incoming connections for node, say yes.
 - **A password is set.** Choose it on the Mac itself first (the [README](../README.md#quick-start), step 3): the first password needs a one-time code read on the Mac, and the kiosk can only sign in with a password that exists.
-- **Your pets and their care.** Copy `backend/hub_seed.example.json`, describe your own pets and point `EDWARD_HUB_SEED` at the copy. The board is planted from it once; until then it starts empty. Only `timed` items ever alert. `window` items, such as a meal given "twice a day, whenever", never go overdue.
-- **The people.** Set `EDWARD_HOUSEHOLD=Sam,Rowan` (you first). The who-toggle shows once there are two or more people, and each person's theme goes by position.
+- **Your pets and their care (optional).** Copy `backend/hub_seed.example.json`, describe your own pets and point `EDWARD_HUB_SEED` at the copy. The board is planted from it once; until then it starts empty. Only `timed` items ever alert. `window` items, such as a meal given "twice a day, whenever", never go overdue.
+- **The people.** Set `EDWARD_HOUSEHOLD=Sam,Rowan` (you first). Each person's theme goes by position.
 - **Photos for the screensaver.** Add them in Settings → Hub Photos. They are stored in `EDWARD_PHOTOS_DIR` (default `~/edward-photos`), and HEIC is converted on upload.
-- **Voice (optional).** `/hub/ask` needs `ELEVENLABS_API_KEY` on the Mac and a microphone on the kiosk. A Raspberry Pi has none built in (see [Ideas](#ideas)). A turn spoken at the hub runs as `hub_voice`, never with the owner's rights, because whoever is at the panel is someone in your home, not necessarily you.
+- **The weather** comes from Open-Meteo, with no key. It is told a town and nothing else; set the town in the hub's Settings app.
+- **Voice (optional).** Talking to him in the Edward app needs `ELEVENLABS_API_KEY` on the Mac and a microphone on the kiosk. A Raspberry Pi has none built in (see [Ideas](#ideas)). A turn spoken at the hub runs as `hub_voice`, never with the owner's rights, because whoever is at the panel is someone in your home, not necessarily you.
 
 Use the **LAN address** (`http://<your-mac>.local:3000/hub`) for the kiosk even if Edward also has a public URL. Voice has lower latency on the LAN, and the hub keeps working when the internet doesn't. The cost is that plain HTTP is not a "secure context", and the Chromium flags below fix that.
 
@@ -39,7 +38,7 @@ The reference build is a Raspberry Pi 4 (4 GB) with the official 7" Touch Displa
 
 1. Flash Raspberry Pi OS (64-bit, Desktop) with Raspberry Pi Imager. In its settings, set a hostname (e.g. `edward-hub`), a user, your Wi-Fi and SSH with **public-key authentication**.
 2. Boot it and let it **autologin to the desktop**. This is the default with the Desktop image.
-3. Reach it by hostname (`ssh <user>@edward-hub.local`): `avahi-daemon` advertises it over mDNS, so you don't need a fixed IP.
+3. Reach it by hostname (`ssh <user>@<hub-host>.local`): `avahi-daemon` advertises it over mDNS, so you don't need a fixed IP.
 4. Install the few extras:
    ```bash
    sudo apt install fonts-noto-color-emoji wlr-randr grim
@@ -57,12 +56,12 @@ wlr-randr --output DSI-1 --transform 90      # 270 if it comes out upside down
 **Touch scrolling needs `mouseEmulation="no"`.** Raspberry Pi OS ships `~/.config/labwc/rc.xml` with mouse emulation on. labwc then turns touches into mouse events, so taps work but **swiping to scroll silently does nothing**, which looks like a broken page rather than a broken input setting. Map the touchscreen to the rotated output and turn emulation off:
 
 ```xml
-<touch deviceName="Goodix Capacitive TouchScreen" mapToOutput="DSI-1" mouseEmulation="no"/>
+<touch deviceName="10-005d Goodix Capacitive TouchScreen" mapToOutput="DSI-1" mouseEmulation="no"/>
 ```
 
-(That is the Touch Display 2's controller; `libinput list-devices` names yours.)
+(That is the Touch Display 2's controller. Use the device's **whole** name, prefix included: `cat /sys/class/input/event*/device/name` lists yours. A partial name matches nothing, and the system's line wins without a word.)
 
-Apply it without a reboot with `labwc --reconfigure`. You also need Chromium's `--touch-events=enabled` (below).
+Apply it without a reboot with `labwc --reconfigure`. You also need Chromium's `--touch-events=enabled` (below). A tap looks the same either way, so test with a drag.
 
 The backlight may come up dim and reset on every boot. Pin it in the autostart file (next section), e.g. by writing the maximum to `/sys/class/backlight/*/brightness`.
 
@@ -74,7 +73,7 @@ The hub keeps the screen awake by itself: while a hub page is showing, it holds 
 sudo raspi-config nonint do_blanking 1      # 1 = disable blanking
 ```
 
-To let the panel sleep, use **Screen off** on `/hub/settings`. It goes black and releases the wake lock, and a tap wakes it. **Sleep now** goes straight to the photo screensaver.
+To let the panel sleep, use **Screen off** in the hub's Settings app. It goes black and releases the wake lock, and a tap wakes it. **Show the photos** goes straight to the photo screensaver.
 
 ### The kiosk service
 
@@ -114,7 +113,7 @@ journalctl --user -u edward-kiosk -n 50
 
 | What happens | Result |
 |---|---|
-| Someone taps **Exit hub** on `/hub/settings` (a clean exit) | Chromium stays closed and you land on the desktop |
+| Someone taps **Leave the hub** in the Settings app (a clean exit) | Chromium stays closed and you land on the desktop |
 | Chromium crashes (a crash signal, or an exit code other than 0 and 1) | It restarts after 3 s |
 
 `Restart=always` looks like the obvious choice but is wrong here. It makes a deliberate exit look like a crash, so Chromium reappears 3 s later and you can never reach the desktop.
@@ -155,7 +154,7 @@ The session cookie is `Secure`. Over plain HTTP on the LAN, the `--unsafely-trea
 ## Keeping it healthy
 
 - **On the Mac**, set `EDWARD_HEALTH_HUB_KIOSK=1` and the daily deep health check warns when the kiosk's `/api/hub/*` polls have been silent for 6 hours (`scripts/health_check.sh`).
-- **`/hub/health`** shows the host Mac's vitals and Edward's LaunchAgents. **`/hub/settings` → Reload hub** fixes a stuck page without SSH.
+- **`/hub/health`** shows the host Mac's vitals and Edward's LaunchAgents. **Reload the screen** in the Settings app fixes a stuck page without SSH.
 - **microSD wear**: keep Chromium's cache on tmpfs (the flag above) and cap journald, e.g. `/etc/systemd/journald.conf.d/10-sdcard.conf` with `SystemMaxUse=64M` and `SyncIntervalSec=5m`.
 - **Screenshots over SSH** (Wayland commands need the session's environment):
   ```bash
@@ -187,7 +186,7 @@ To fix it, reseat both ends of the ribbon and cold-boot (pull the power for 10 s
 
 These are not built yet; ask Claude ([ADAPTING.md](ADAPTING.md#4-adapting-with-claude)):
 
-- **A PIN or device token** for the hub, so it no longer holds a full session.
-- **A microphone.** A USB speakerphone with hardware echo cancellation works best for `/hub/ask`. Set it as both the default input *and* the default output, or its echo cancellation has no reference signal.
+- **A PIN or device token** for the hub, so it no longer holds a full session ([prompt E](ADAPTING.md#e-a-pin-for-the-household-hub)).
+- **A microphone.** A USB speakerphone with hardware echo cancellation works best for talking to him. Set it as both the default input *and* the default output, or its echo cancellation has no reference signal.
 - **A wake word** (openWakeWord, Porcupine) for hands-free voice instead of tap-to-talk.
 - **Another screen size.** The layout lives in `hub.css` next to the hub's pages.

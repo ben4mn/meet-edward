@@ -54,9 +54,9 @@ beforeEach(() => {
       if (forgetFails) return json({ detail: "The memory store is busy." }, 503);
       const b = body as { confirm?: boolean };
       if (!b.confirm) {
-        return { plan: { id: "p1", subject: "Rowan", terms: ["Rowan"], memories: [{ id: "m-01", content: MEMORIES[0].content, why: "mentions Rowan" }], documents: [], protected_documents: [], related: { enrichments: 0, connections: 0, flags: 0, entity_mentions: 0, entities: 0, graph_queue: 0 }, conversations: { count: 0, titles: [] } } };
+        return { plan: { id: "p1", subject: "Rowan", terms: ["Rowan"], memories: [{ id: "m-01", content: MEMORIES[0].content, why: "mentions Rowan" }], documents: [], protected_documents: [], related: { enrichments: 0, connections: 0, flags: 0, entity_mentions: 0, entities: 0 }, conversations: { count: 0, titles: [] } } };
       }
-      return { result: { subject: "Rowan", plan_id: "p1", deleted: { memories: 1, documents: 0, enrichments: 0, connections: 0, flags: 0, entity_mentions: 0, entities: 0, graph_queue: 0 }, still_matching: { memories: 0, documents: 0 }, protected_documents: [], conversations_mentioning: 0 } };
+      return { result: { subject: "Rowan", plan_id: "p1", deleted: { memories: 1, documents: 0, enrichments: 0, connections: 0, flags: 0, entity_mentions: 0, entities: 0 }, still_matching: { memories: 0, documents: 0 }, protected_documents: [], conversations_mentioning: 0 } };
     }
     if (/\/api\/memories\/m-\d+$/.test(url)) return MEMORIES.find((m) => url.endsWith(m.id));
     if (url.includes("/api/memories")) {
@@ -91,7 +91,7 @@ describe("MemoryBrowser", () => {
 
   it("puts the tiers in one segment with counts", async () => {
     render(<MemoryBrowser />);
-    const group = await screen.findByRole("radiogroup", { name: "How sure he is" });
+    const group = await screen.findByRole("radiogroup", { name: "How sure I am" });
     const radios = within(group).getAllByRole("radio");
     assert.deepEqual(radios.map((r) => r.textContent?.replace(/\s+/g, " ").trim()), ["All 4.4k", "Known 1.2k", "Believed 1k", "Noticed 2.2k"]);
   });

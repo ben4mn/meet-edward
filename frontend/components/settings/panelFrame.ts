@@ -1,4 +1,4 @@
-// A settings panel's sub-view frame (review 2026-09-26, nested-subview-back)
+// A settings panel's sub-view frame
 // — pure, pinned in __tests__/settingsPages.test.tsx. A sub-view has one
 // way back, to its parent view ("‹ Listening", "‹ Documents"), not the
 // room, and one title: the sub-view's (a document's own heading is its h1,
@@ -22,6 +22,12 @@ export function panelFrame(slug: string, params: Params): PanelFrame {
   }
   if (slug === "documents" && params?.get("id")) {
     return { title: null, back: { href: "/settings/documents", label: "Documents" } };
+  }
+  if (slug === "calls" && params?.get("call")) {
+    return { title: null, back: { href: "/settings/calls", label: "Calls" } };
+  }
+  if (slug === "pursuits" && params?.get("p")) {
+    return { title: null, back: { href: "/settings/pursuits", label: "Working on" } };
   }
   return {};
 }

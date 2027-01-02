@@ -1,23 +1,4 @@
-"""
-Regression: list_chat_participants crashed on every chat that had participants.
-
-    Tool list_chat_participants result: Tool error: 'str' object has no attribute 'get'
-
-Found 2026-08-22. A name-shadowing bug inside services/graph/tools.py:
-
-    line 552:  from services.contacts_service import lookup_phone   # -> dict
-    line 594:      result = lookup_phone(handle); result.get("success")
-    line 852:  @tool
-               def lookup_phone(phone_number: str) -> str:          # -> str
-
-The module-level import is rebound by the tool definition further down the same
-file. ``resolve()`` looks the name up in module globals at call time, so it gets
-the LangChain tool — which returns a formatted string — and .get() explodes.
-
-The fix must bind the contacts helper under a name the tool cannot shadow. These
-tests pin the behaviour (participants resolve to names) rather than the spelling,
-so they keep working however the import is renamed.
-"""
+"""``list_chat_participants`` resolves names (a local once shadowed the lookup it calls)."""
 
 from __future__ import annotations
 
@@ -42,7 +23,7 @@ class TestNoShadowing:
         def fake_lookup(phone_number):
             return {"success": True, "matches": [{"name": "Rowan (Ro) Hale"}]}
 
-        # Participants are named through lookup_handle (2026-10-11).
+        # Participants are named through lookup_handle.
         monkeypatch.setattr(
             "services.contacts_service.lookup_handle", fake_lookup, raising=True
         )

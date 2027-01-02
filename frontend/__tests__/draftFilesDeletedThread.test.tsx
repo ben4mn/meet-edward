@@ -88,6 +88,11 @@ beforeEach(() => {
     }
     if (path.startsWith("/api/auth/status")) return json({ configured: true, authenticated: true });
     if (path.startsWith("/api/voice/status")) return json({ enabled: false, status: "disabled" });
+    if (path.startsWith("/api/flow"))
+      return json({
+        items: [{ ref: "chat:c-cabin", kind: "mine", who: "You and me", title: "Cabin weekend", line: null, at: NOW, conversation_id: "c-cabin", source: "user", channel: "text", is_new: false, reached: null, live: false, journal: false }],
+        next: null,
+      });
     if (path.startsWith("/api/conversations/latest")) return json({ updated_at: null });
     if (path.startsWith("/api/conversations/c-cabin")) return json({ id: "c-cabin", title: "Cabin weekend", source: "user", messages: [] });
     if (path.startsWith("/api/conversations")) {

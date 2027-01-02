@@ -35,8 +35,11 @@ export function useSharedPoll<T>(
   return { ...snap, refetch: () => void store.refetch() };
 }
 
-export function useSignals(): SharedPoll<SignalsResponse> {
-  return useSharedPoll(SIGNALS_URL, fetchSignals, SIGNALS_POLL_MS);
+/** `everyMs` other than the default gets its own store (the hub's Edward
+ *  asks every 15 s: no voice is lip-synced from it there). */
+export function useSignals(everyMs: number = SIGNALS_POLL_MS): SharedPoll<SignalsResponse> {
+  const key = everyMs === SIGNALS_POLL_MS ? SIGNALS_URL : `${SIGNALS_URL}#${everyMs}`;
+  return useSharedPoll(key, fetchSignals, everyMs);
 }
 
 export const MIND_NOW_URL = "/api/mind/now";
@@ -52,6 +55,7 @@ export async function fetchMindNowForScreen(): Promise<MindNow | null> {
   throw new Error(result.status === "unreachable" ? result.error : result.status);
 }
 
-export function useMindNow(): SharedPoll<MindNow | null> {
-  return useSharedPoll(MIND_NOW_URL, fetchMindNowForScreen, SCREEN_MIND_NOW_POLL_MS);
+export function useMindNow(everyMs: number = SCREEN_MIND_NOW_POLL_MS): SharedPoll<MindNow | null> {
+  const key = everyMs === SCREEN_MIND_NOW_POLL_MS ? MIND_NOW_URL : `${MIND_NOW_URL}#${everyMs}`;
+  return useSharedPoll(key, fetchMindNowForScreen, everyMs);
 }

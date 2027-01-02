@@ -1,4 +1,4 @@
-// An answer's links and its read-aloud text (2026-09-26). Pure.
+// An answer's links and its read-aloud text. Pure.
 //
 // classifyLink: a link into the app (a relative path, or the app's own
 // origin) stays in the app — next/link, no new tab, no ↗; a link off the

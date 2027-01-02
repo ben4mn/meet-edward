@@ -1,5 +1,5 @@
-// Two stage switches in /screen's gear panel (2026-09-28): his thinking on
-// the screen, and his lines spoken aloud. Both on by default; both end to end
+// Two stage switches in /screen's gear panel: his thinking on the screen, and
+// his lines spoken aloud. Both on by default; both end to end
 // (services/display_settings.py keeps the same keys).
 
 import { afterEach, describe, it } from "node:test";

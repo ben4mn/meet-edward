@@ -1,4 +1,4 @@
-// R/G red for the screensaver's slide advance.
+// For the screensaver's slide advance.
 //
 // The bug this replaces: both layers derived their image from `index`, so
 // advancing swapped the OUTGOING photo's image at the same moment its
@@ -18,6 +18,9 @@ import {
   queueUpcoming,
   visiblePhoto,
   hiddenPhoto,
+  lapAt,
+  lapDone,
+  startAt,
 } from "../app/(display)/hub/lib/slideshow.ts";
 
 const ALBUM = ["a.jpg", "b.jpg", "c.jpg", "d.jpg"];
@@ -147,5 +150,49 @@ describe("slide direction", () => {
   it("does not mark an exit when there is nothing to advance to", () => {
     const s = advance(initSlideshow(["only.jpg"]), ["only.jpg"]);
     assert.equal(s.exiting, null);
+  });
+});
+
+describe("a lap round the album", () => {
+  // As the page does it: each show starts from what the last one left.
+  function plays(photos: string[], shows: number[], start: string | null = null) {
+    let lap = { seed: 7, from: null as string | null, at: start };
+    const seen: string[] = [];
+    for (const slides of shows) {
+      let s = startAt(photos, lap.at);
+      lap = lapAt(lap, visiblePhoto(s) as string, photos);
+      seen.push(lap.at as string);
+      for (let i = 0; i < slides; i++) {
+        if (lapDone(lap, photos, s.index)) return { seen, done: true };
+        s = queueUpcoming(advance(s, photos), photos);
+        lap = lapAt(lap, visiblePhoto(s) as string, photos);
+        seen.push(lap.at as string);
+      }
+    }
+    return { seen, done: false };
+  }
+  const many = Array.from({ length: 128 }, (_, i) => `p${i}.jpg`);
+
+  it("shows every photo, however short each show is", () => {
+    const { seen, done } = plays(many, Array(40).fill(4));
+    assert.equal(done, true);
+    assert.equal(new Set(seen).size, 128);
+  });
+
+  it("is whole when it starts in the middle of the list", () => {
+    const { seen, done } = plays(many, [500], "p90.jpg");
+    assert.equal(done, true);
+    assert.equal(seen.length, 128);
+    assert.equal(seen[0], "p90.jpg");
+  });
+
+  it("ends at the end of the list when the photo it began on is gone", () => {
+    const lap = { seed: 7, from: "gone.jpg", at: "p1.jpg" };
+    assert.equal(lapDone(lap, many, 5), false);
+    assert.equal(lapDone(lap, many, 127), true);
+  });
+
+  it("does not begin on a photo that is not in the album", () => {
+    assert.equal(lapAt({ seed: 7, from: null, at: null }, "x.jpg", many).from, null);
   });
 });

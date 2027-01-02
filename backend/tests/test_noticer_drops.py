@@ -1,14 +1,4 @@
-"""Why the noticer's items are dropped, named per rule and never with the
-message (2026-10-11).
-
-``notice_eval --only family_unanswered_4h`` failed about 40 % of runs with
-"noticed 0, invalid 1": the background-route noticer (Haiku 5.5) wrote an item
-``validate_items`` dropped — an unknown kind, a source not in the pack, a
-one-source conflict or an unreadable ``closes_at`` — and nothing said which.
-Each drop now names its rule with only the shape of what was wrong (a kind
-word, an id, a date's format), never the claim or a line of anyone's
-message: the drop reaches the log and the ledger. Pure.
-"""
+"""Why the noticer's items are dropped, named per rule and never with the message."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -96,7 +86,7 @@ def test_the_counts_are_unchanged_without_a_drops_list():
 
 
 # ------------------------------------------------- what may be a source --
-# Every drop in ~100 real noticer passes (2026-10-11: three full evals and
+# Every drop in ~100 real noticer passes (three full evals and
 # 55 family runs on Haiku 5.5) was one cause: a noticing about a "Coming up"
 # line — the calendar's "Toll Bill—Ellis pays" at noon Monday — cited as
 # "calendar:2026-10-12T12:00:00-05:00" or not at all. The pack listed the
@@ -123,7 +113,7 @@ def test_the_pack_header_says_coming_up_is_background():
 # The pack names a chat ("· Mom ·"), never its identifier, so the model's
 # chat_identifier was a guess — "Mom", "M." — and it won: the gate's "Ellis is
 # on it", live-chat silence, stand-downs and open pings all look a chat up by
-# it, and found nothing (2026-10-11: m_twenty held where a live chat is
+# it, and found nothing (m_twenty held where a live chat is
 # silent). The chat is the sources'.
 
 OWNER_K = {"ref": "hb:b1", "chat": "chat-k", "at": NOW.isoformat(), "from_me": True}
@@ -155,3 +145,29 @@ def test_a_name_written_as_one_string_is_one_name():
 
 def test_the_prompt_no_longer_asks_for_a_chat_identifier():
     assert "chat_identifier" not in noticing_service.NOTICER_PROMPT
+
+
+# B9: a noticing that cites an email first and an iMessage second lost its chat.
+
+EMAIL = {"ref": "hb:mail1", "chat": None, "at": NOW.isoformat(), "from_me": False}
+
+
+def test_an_email_first_does_not_hide_the_inbound_chat():
+    refs = {**REFS, "hb:mail1": EMAIL}
+    valid, _ = noticing_service.validate_items(
+        {"noticings": [_item(kind="conflict", sources=["hb:mail1", REF], chat_identifier="")]}, refs)
+    assert valid[0]["chat_identifier"] == "chat-mom"
+
+
+def test_an_email_and_owners_own_line_keep_his_chat():
+    refs = {**REFS, "hb:b1": OWNER_K, "hb:mail1": EMAIL}
+    valid, _ = noticing_service.validate_items(
+        {"noticings": [_item(kind="conflict", sources=["hb:b1", "hb:mail1"], chat_identifier="")]}, refs)
+    assert valid[0]["chat_identifier"] == "chat-k"
+
+
+def test_an_email_alone_has_no_chat():
+    refs = {**REFS, "hb:mail1": EMAIL}
+    valid, _ = noticing_service.validate_items(
+        {"noticings": [_item(kind="deadline", sources=["hb:mail1"], chat_identifier="Acme Hosting")]}, refs)
+    assert valid[0]["chat_identifier"] is None

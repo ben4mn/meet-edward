@@ -1,6 +1,6 @@
-// /screen (2026-09-28): the page draws the stage from GET /api/screen and his
-// thinking from GET /api/screen/live, keeps what Edward shows full screen on
-// top, and still draws the stock scene when the first fetch fails.
+// /screen: the page draws the stage from GET /api/screen and his thinking from
+// GET /api/screen/live, keeps what Edward shows full screen on top, and still
+// draws the stock scene when the first fetch fails.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -87,7 +87,7 @@ describe("ScreenLayout — on his mind", () => {
     const { container } = render(<ScreenLayout />);
     await waitFor(() => assert.match(container.querySelector("[data-lane=mind]")?.textContent ?? "", /Parker's Saturday plan is still open\./));
     assert.match(container.querySelector("[data-lane=mind] .st-mind-over")?.textContent ?? "", /^(On my mind|Dreaming) · /);
-    assert.equal((container.querySelector("[data-stage]") as HTMLElement).dataset.mode === "desk", false, "Ellis at the mini: no desk mode");
+    assert.equal((container.querySelector("[data-stage]") as HTMLElement).dataset.mode === "desk", false, "Ellis at the Mac: no desk mode");
   });
 });
 
@@ -114,7 +114,7 @@ describe("ScreenLayout", () => {
     const { container } = render(<ScreenLayout />);
     await waitFor(() => assert.ok(container.querySelector('[data-piece][data-kind="clock"]')));
     assert.ok(container.querySelector('[data-kind="calendar"]'));
-    assert.ok(container.querySelector('[data-kind="pets"]'));
+    assert.ok(container.querySelector('[data-kind="working_on"]'));
   });
 
   it("the lane stops saying Thinking once his thinking can't be read (two failed reads)", async () => {

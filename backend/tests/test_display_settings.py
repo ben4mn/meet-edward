@@ -1,9 +1,4 @@
-"""services/display_settings.py — the /screen page's own settings.
-
-The stage (2026-09-28): two on/off settings Ellis controls from the screen's
-panel — whether Edward's thinking shows on the screen, and whether his
-lines are spoken aloud. Both default on; only a real bool changes them.
-"""
+"""services/display_settings.py — the /screen page's own settings."""
 
 import pytest
 

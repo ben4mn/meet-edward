@@ -3,8 +3,8 @@
 A dump is the whole database — memories, conversations, widget tokens,
 push subscriptions, OAuth tokens — and under the default umask it came out
 0644 in a 0755 directory that every local account could read. The script
-now runs under ``umask 077`` and chmods the directory to 700 and every dump,
-copy and its log to 600, older ones included.
+now runs under ``umask 077`` and chmods the directory to 700 and every dump
+and its log to 600, older ones included.
 """
 
 import os
@@ -34,19 +34,15 @@ def run(tmp_path):
                    'echo FAKE-PGDMP > "$out"\n')
     pg_restore = _exe(stubs / "pg_restore", '#!/bin/bash\ngrep -q FAKE-PGDMP "$2" || exit 1\n'
                       'echo "1; 1259 16385 TABLE DATA public memories me"\n')
-    kuzu = tmp_path / "graph.kuzu"
-    kuzu.write_text("graph")
-    kuzu.chmod(0o644)
     backups = tmp_path / "backups"
 
     def _run():
         env = {k: v for k, v in os.environ.items()
-               if k not in ("EDWARD_BACKUP_KEEP_KUZU", "EDWARD_BACKUP_STAMP", "EDWARD_BACKUP_USER", "EDWARD_DB_NAME")}
+               if k not in ("EDWARD_BACKUP_STAMP", "EDWARD_BACKUP_USER", "EDWARD_DB_NAME")}
         env.update({
             "EDWARD_BACKUP_DIR": str(backups),
             "EDWARD_PG_DUMP_BIN": str(pg_dump),
             "EDWARD_PG_RESTORE_BIN": str(pg_restore),
-            "GRAPHITI_DB_PATH": str(kuzu),
             "EDWARD_GC_PYTHON": str(tmp_path / "no-such-python"),
             "EDWARD_HEALTH_STATE": str(tmp_path / "health-state"),
             "EDWARD_ENV_FILE": str(tmp_path / "no-such.env"),
@@ -66,9 +62,8 @@ def test_the_directory_and_everything_written_are_owner_only(run):
     backups = run()
     assert _mode(backups) == 0o700
     dumps = list(backups.glob("edward-db-*.dump"))
-    copies = list(backups.glob("graphiti-*.kuzu"))
-    assert dumps and copies
-    for path in dumps + copies + [backups / "backup.log"]:
+    assert dumps
+    for path in dumps + [backups / "backup.log"]:
         assert _mode(path) == 0o600, path
 
 

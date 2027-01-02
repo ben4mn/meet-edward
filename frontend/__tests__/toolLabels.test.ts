@@ -1,4 +1,4 @@
-// R/G for the work rail's tool labels (2026-09-26).
+// For the work rail's tool labels.
 //
 // Ellis reads Edward's tool calls in the chat's work rail. A raw tool name
 // ("browser_open", "get_recent_messages") is internal vocabulary; each call
@@ -17,7 +17,7 @@ import { describeTool, hasExplicitLabel, humanizeToolName, receiptPhrase } from 
 
 describe("describeTool", () => {
   it("opens a page by its host", () => {
-    const d = describeTool("browser_open", "https://www.example.com/forecast/lake-geneva");
+    const d = describeTool("browser_open", "https://www.example.com/forecast/pine-lake");
     assert.equal(d.icon, "globe");
     assert.equal(d.title, "Opened example.com");
     assert.equal(d.live, "Opening example.com…");
@@ -25,10 +25,10 @@ describe("describeTool", () => {
   });
 
   it("quotes a search with curly quotes and no stray ellipsis", () => {
-    const d = describeTool("web_search", '"Lake Tahoe CA hourly forecast Saturday"');
+    const d = describeTool("web_search", '"Pine Lake hourly forecast Saturday"');
     assert.equal(d.icon, "search");
-    assert.equal(d.title, "Searched “Lake Tahoe CA hourly forecast Saturday”");
-    assert.equal(d.live, "Searching “Lake Tahoe CA hourly forecast Saturday”…");
+    assert.equal(d.title, "Searched “Pine Lake hourly forecast Saturday”");
+    assert.equal(d.live, "Searching “Pine Lake hourly forecast Saturday”…");
     const cut = describeTool("web_search", '"a very long query that the backend clipped..."');
     assert.equal(cut.title, "Searched “a very long query that the backend clipped…”");
   });
@@ -132,9 +132,8 @@ describe("receiptPhrase", () => {
 
 describe("coverage", () => {
   it("every tool the backend defines has a written label", () => {
-    // The legacy tools (graph/tools.py, still the bodies the toolset wraps
-    // and EDWARD_TOOLSET=legacy's set) and the one toolset (services/toolset/,
-    // 2026-10-11). The old >80 floor went with the deleted families.
+    // The bodies in graph/tools.py and the one toolset that wraps them
+    // (services/toolset/).
     const backend = path.resolve(import.meta.dirname, "../../backend/services");
     const toolsetDir = path.join(backend, "toolset");
     const toolsetFiles = fs.existsSync(toolsetDir)
@@ -178,9 +177,9 @@ describe("describeTool failed form", () => {
   });
 });
 
-// 2026-09-26 review: a tool call being composed streamed its raw partial JSON
-// into the rail in monospace — `{"query": "…kayaking\non saturday at the lak`.
-// The pending node shows what the arguments say, the way a finished call does.
+// A tool call being composed streamed its raw partial JSON into the rail in
+// monospace — `{"query": "…kayaking\non saturday at the lak`. The pending node
+// shows what the arguments say, the way a finished call does.
 import { pendingArgsSummary } from "../lib/toolLabels.ts";
 
 describe("pendingArgsSummary", () => {
@@ -207,6 +206,20 @@ describe("pendingArgsSummary", () => {
   });
   it("code is shown by its own node, never as a chip", () => {
     assert.equal(pendingArgsSummary("execute_code", '{"code": "import os'), null);
+  });
+  it("text being typed into a page is never shown: it can be a password (2026-11-10)", () => {
+    // The backend's summary for these is the bare action (turn_trace.args_summary);
+    // the pending node read the raw `text` out of the partial JSON.
+    for (const [name, partial] of [
+      ["chrome", '{"action": "type", "ref": "e4", "text": "hunter2-my-pass'],
+      ["browser", '{"action": "type", "text": "hunter2-my-pass'],
+      ["browser", '{"action": "steps", "steps": [{"text": "hunter2-my-pass'],
+      ["browser_type", '{"ref": 4, "text": "hunter2-my-pass'],
+      ["browser_steps", '{"steps": [{"text": "hunter2-my-pass'],
+    ] as const) {
+      const s = pendingArgsSummary(name, partial);
+      assert.ok(!String(s).includes("hunter2"), `${name}: ${s}`);
+    }
   });
   it("a long value is cut like the backend's summary", () => {
     const s = pendingArgsSummary("web_search", `{"query": "${"a".repeat(200)}"}`)!;

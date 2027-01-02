@@ -1,6 +1,6 @@
-// R/G red for the buddy click-greeting picker.
+// For the buddy click-greeting picker.
 //
-// Mirrors PaneStreet's "click reactions" — a short canned line from
+// His "click reactions" — a short canned line from
 // a small pool. Pure module so we can assert the contract without
 // firing up the SVG.
 

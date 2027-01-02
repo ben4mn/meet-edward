@@ -1,9 +1,9 @@
-"""``/api/wishlist`` — Edward's wishlist, read and managed by the owner.
+"""``/api/wishlist`` — what Edward means to change about himself.
 
-Edward logs wishes through the ``wish_for_feature`` tool; this router is
-the Settings → Work → Wishlist page. The owner can add their own
-(``source: "owner"``), edit any field, move items through the statuses, or
-delete.
+Edward files wishes with ``edward wish`` and builds them himself (``agents
+evolve``); this router is the Settings → Work → Improving myself page. The
+owner can ask for a change (``source: "owner"``), put one first, or drop one:
+that leaves a line on it, so Edward knows it was the owner.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ class WishUpdate(BaseModel):
     why: Optional[str] = None
     detail: Optional[str] = None
     priority: Optional[int] = None
+    # the plan item that covers it ("" clears it).
+    roadmap_id: Optional[str] = Field(None, max_length=20)
 
 
 def _status_or_400(status: Optional[str]) -> Optional[str]:
@@ -73,9 +75,12 @@ async def update_wish(wish_id: str, body: WishUpdate):
         why=body.why,
         detail=body.detail,
         priority=body.priority,
+        roadmap_id=body.roadmap_id,
     )
     if item is None:
         raise HTTPException(status_code=404, detail="No such wish")
+    if status == "declined":
+        item = await ws.note_wish(wish_id, ws.DROPPED_BY_OWNER) or item
     return item
 
 

@@ -1,8 +1,8 @@
 "use client";
 
 // The heartbeat's day, decisions first: only what Edward decided (noted,
-// watching, handed to his mind, handled by you…) with a one-line reason
-// and a "right call?"; everything set aside folded into per-person counts.
+// watching, handed to his mind, handled by you…) with a one-line reason;
+// everything set aside folded into per-person counts.
 // Message bodies stay hidden until the one "Show message text" switch
 // (lib/showMessageText.ts) says otherwise — this page is other people's
 // words.
@@ -14,7 +14,7 @@
 import { setVisibleInterval } from "@/lib/visibleInterval";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { HeartbeatEvent } from "@/lib/api";
-import { getHeartbeatEvents, getHeartbeatFeedback, sendHeartbeatFeedback } from "@/lib/api";
+import { getHeartbeatEvents } from "@/lib/api";
 import { formatClock } from "@/lib/time";
 import { useUserTimezone } from "@/lib/useTimezone";
 import { useShowMessageText } from "@/lib/showMessageText";
@@ -25,14 +25,11 @@ import {
   Pill,
   Row,
   SectionLabel,
-  Segment,
   Skeleton,
   Switch,
-  useToast,
 } from "@/components/ui";
 import {
   buildDigest,
-  feedbackOptions,
   humanStatus,
   reasonFor,
   todaysEvents,
@@ -53,10 +50,8 @@ export function HeartbeatDigest({
   waitingCount?: number;
 }) {
   const tz = useUserTimezone();
-  const { toast } = useToast();
   const [events, setEvents] = useState<HeartbeatEvent[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [given, setGiven] = useState<Record<string, string>>({});
   const [showAll, setShowAll] = useState(false);
   const [asideOpen, setAsideOpen] = useState(false);
   const [openPerson, setOpenPerson] = useState<string | null>(null);
@@ -73,41 +68,12 @@ export function HeartbeatDigest({
 
   useEffect(() => {
     load();
-    const stop = setVisibleInterval(load, POLL_MS);
-    getHeartbeatFeedback(300)
-      .then((rows) => {
-        const map: Record<string, string> = {};
-        // newest first from the API; keep the latest verdict per event
-        for (const r of rows) if (!(r.event_id in map)) map[r.event_id] = r.verdict;
-        setGiven(map);
-      })
-      .catch(() => {});
-    return stop;
+    return setVisibleInterval(load, POLL_MS);
   }, [load]);
 
   const today = useMemo(() => todaysEvents(events ?? [], tz), [events, tz]);
   const digest = useMemo(() => buildDigest(today), [today]);
   const opts = { mindEnabled };
-
-  const vote = async (eventId: string, verdict: string) => {
-    const before = given[eventId];
-    setGiven((g) => ({ ...g, [eventId]: verdict }));
-    try {
-      await sendHeartbeatFeedback(eventId, verdict);
-    } catch {
-      setGiven((g) => {
-        const next = { ...g };
-        if (before) next[eventId] = before;
-        else delete next[eventId];
-        return next;
-      });
-      toast({
-        title: "I couldn't save that verdict.",
-        body: "Try again in a moment.",
-        tone: "bad",
-      });
-    }
-  };
 
   if (events === null) {
     return (
@@ -155,56 +121,23 @@ export function HeartbeatDigest({
         ) : (
           <div className="space-y-2">
             <Card className="px-4 py-0">
-              {shown.map((e) => {
-                const choices = feedbackOptions(e.triage_status, opts);
-                return (
-                  <article
-                    key={e.id}
-                    className="border-b border-border py-3.5 last:border-b-0 md:grid md:grid-cols-[minmax(0,1fr)_auto] md:items-center md:gap-x-8"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-baseline justify-between gap-3">
-                        <span className="min-w-0 truncate text-callout text-text-primary">{whoOf(e)}</span>
-                        <span className="flex-none text-caption tabular-nums text-text-muted">
-                          {formatClock(e.created_at, { tz })}
-                        </span>
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
-                        <Pill tone={toneFor(e.triage_status, opts)}>{humanStatus(e.triage_status, opts)}</Pill>
-                        <span className="text-footnote text-text-secondary">{reasonFor(e, opts)}</span>
-                      </div>
-                      {showText && e.summary ? (
-                        <p className="mt-2 border-l-2 border-border pl-2.5 text-footnote italic text-text-muted [overflow-wrap:anywhere]">
-                          {e.summary}
-                        </p>
-                      ) : null}
-                    </div>
-                    <div className="mt-2.5 flex items-center gap-3 md:mt-0 md:w-[272px] md:justify-end">
-                      <span className="flex-1 text-footnote text-text-muted md:sr-only">Right call?</span>
-                      <Segment<string>
-                        label={`Right call on ${whoOf(e)}?`}
-                        value={given[e.id] ?? ""}
-                        onChange={(v) => {
-                          if (v && v !== given[e.id]) vote(e.id, v);
-                        }}
-                        options={choices.map((c, i) => ({
-                          value: c.verdict,
-                          label:
-                            i === 0 ? (
-                              <>
-                                <span aria-hidden>Yes</span>
-                                <span className="sr-only">{c.label}</span>
-                              </>
-                            ) : (
-                              c.label
-                            ),
-                        }))}
-                        className="flex-none text-caption [&>button]:whitespace-nowrap [&>button]:px-3 md:[&>button]:min-h-[32px]"
-                      />
-                    </div>
-                  </article>
-                );
-              })}
+              {shown.map((e) => (
+                <article key={e.id} className="border-b border-border py-3.5 last:border-b-0">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 truncate text-callout text-text-primary">{whoOf(e)}</span>
+                    <span className="flex-none text-caption tabular-nums text-text-muted">{formatClock(e.created_at, { tz })}</span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Pill tone={toneFor(e.triage_status, opts)}>{humanStatus(e.triage_status, opts)}</Pill>
+                    <span className="text-footnote text-text-secondary">{reasonFor(e, opts)}</span>
+                  </div>
+                  {showText && e.summary ? (
+                    <p className="mt-2 border-l-2 border-border pl-2.5 text-footnote italic text-text-muted [overflow-wrap:anywhere]">
+                      {e.summary}
+                    </p>
+                  ) : null}
+                </article>
+              ))}
             </Card>
             {digest.decisions.length > MAX_SHOWN ? (
               <Button variant="ghost" className="w-full" onClick={() => setShowAll((v) => !v)}>

@@ -1,8 +1,7 @@
 """
 Robust JSON payload extraction for background-LLM responses.
 
-Context: GPT-5.4 via the Codex Responses API returns JSON in several shapes
-that the original non-greedy regex (``re.search(r'\\[[\\s\\S]*?\\]', ...)``)
+Context: models return JSON in several shapes that the original non-greedy regex (``re.search(r'\\[[\\s\\S]*?\\]', ...)``)
 cannot handle:
 
   - Dict-wrapped payloads: ``{"memories": [...]}``
@@ -48,6 +47,18 @@ def extract_json_payload(
     expected: Literal["array", "object"] = "array",
     subsystem: str = "unknown",
 ) -> Any:
+    """``parse_json_payload`` with ``[]`` / ``{}`` for a failure (never raises)."""
+    parsed = parse_json_payload(text, expected=expected, subsystem=subsystem)
+    if parsed is None:
+        return [] if expected == "array" else {}
+    return parsed
+
+
+def parse_json_payload(
+    text: str | None,
+    expected: Literal["array", "object"] = "array",
+    subsystem: str = "unknown",
+) -> Any:
     """Parse a (potentially messy) LLM response into a list or dict.
 
     Parameters
@@ -63,10 +74,12 @@ def extract_json_payload(
 
     Returns
     -------
-    list or dict
-        Empty ``[]`` / ``{}`` on failure (never raises).
+    list or dict, or None
+        None when nothing parses into the wanted shape (never raises), so a
+        caller can tell an empty answer (``[]``) from a broken one and ask
+        again (2026-12-19: memory extraction retries once).
     """
-    empty: Any = [] if expected == "array" else {}
+    empty: Any = None
 
     if not text:
         return empty

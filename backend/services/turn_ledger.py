@@ -1,7 +1,7 @@
 """The turn ledger — one row per LLM turn, from every entry point.
 
 Why: a health check could judge Edward's *attention* (triage decisions,
-the push ledger, the owner's verdicts) but nothing about his *turns*. Which
+the push ledger) but nothing about his *turns*. Which
 tools fail, how often the loop runs out of iterations, how slow voice
 is, whether retrieval feeds anything — all of that lived only in the
 SSE stream and a log file that resets on restart.
@@ -23,8 +23,7 @@ Shape:
   ``running`` — visible), update at end. Fire-and-forget; never raises
   into the turn.
 * Retention: ``prune()`` keeps ``RETENTION_DAYS`` of ``turn_log``,
-  ``self_observation_hits``, ``user_signals``, ``ledger_events`` and the
-  spend ledger (``codex_calls``, ``llm_meter_samples``), and decided
+  ``self_observation_hits``, ``user_signals``, ``ledger_events`` and decided
   ``pending_approvals``. ``maybe_prune`` runs it
   at most once every 6 h per process, after a write — no new loop.
 
@@ -56,11 +55,13 @@ import logging
 import re
 import time
 import uuid
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncGenerator, AsyncIterator, Dict, List, Optional, Set
 
-from services.thought_journal import HELD_PREFIX
+from services import open_models
+from services.owner import owner_name
 
 logger = logging.getLogger(__name__)
 
@@ -72,15 +73,17 @@ TOOL_ERR_MAX_CHARS = 80
 ERROR_CLASS_MAX_CHARS = 160
 MIN_REPEAT_CHARS = 8
 
+SAID_KEPT_CHARS = 4_000
 TURN_OUTCOMES = ("running", "completed", "stopped", "error", "exhausted", "empty")
 
 # The tool result a gated send answers with while it waits for the owner
 # (``approvals_service.waiting_message``). Not a failure, not a delivery.
 # The one shared constant (``thought_journal.HELD_PREFIX``, which
-# ``approvals_service.WAITING_PREFIX`` is too), so the three always match.
-HELD_FOR_APPROVAL_PREFIX = HELD_PREFIX
+# ``approvals_service.WAITING_PREFIX`` is too), so the three always match; spelled here
+# because the journal imports this module.
+HELD_FOR_APPROVAL_PREFIX = f"Waiting for {owner_name()}'s approval"
 
-# What the thought journal keeps of a turn (2026-09-25). Bounded so a wake
+# What the thought journal keeps of a turn. Bounded so a wake
 # that saves a long document or loops on a tool cannot grow the record.
 ACTION_ARG_MAX_CHARS = 300
 ACTION_RESULT_MAX_CHARS = 300
@@ -88,7 +91,7 @@ MAX_ACTIONS_PER_TURN = 40
 REASONING_MAX_CHARS = 2000
 
 # The turns whose thinking shows live on the host Mac's screen
-# (``screen_thoughts``, the stage, 2026-09-28): wakes and the pulse only.
+# (``screen_thoughts``, the stage): wakes and the pulse only.
 SCREEN_THOUGHT_SOURCES = frozenset({"mind", "pulse"})
 
 _JSON_SAFE_MAX_DEPTH = 4
@@ -110,11 +113,24 @@ def _normalize_error(text: str, limit: int) -> str:
     return text[:limit].rstrip("_") or "unknown"
 
 
-def classify_tool_result(result: Any) -> Optional[str]:
+# The shell's exit footer (``computer.shell.format_for_model``). A non-zero
+# exit is a normal result for the model, but a failure for the ledger: read
+# as ok, no bash failure ever reached ``self_observations``.
+BASH_EXIT_RE = re.compile(r"\[exit (-?\d+) · [^\]\n]*\]")
+
+
+def bash_exit_code(text: str) -> Optional[int]:
+    """The exit code in the last footer of a bash result, else ``None``."""
+    found = BASH_EXIT_RE.findall(text or "")
+    return int(found[-1]) if found else None
+
+
+def classify_tool_result(result: Any, name: Optional[str] = None) -> Optional[str]:
     """``None`` when the tool call succeeded, else a stable error class.
 
     Stable means volatile bits (ids, numbers, URLs) are stripped so the
-    same failure collapses to one class across occurrences.
+    same failure collapses to one class across occurrences. A ``bash``
+    result that exited non-zero is ``exit_<code>``.
     """
     if result is None:
         return None
@@ -127,6 +143,10 @@ def classify_tool_result(result: Any) -> Optional[str]:
         return "unknown_tool"
     if text.startswith("Tool error:"):
         return _normalize_error(text[len("Tool error:"):].strip(), TOOL_ERR_MAX_CHARS)
+    if name == "bash":
+        code = bash_exit_code(text)
+        if code:
+            return f"exit_{code}"
     return None
 
 
@@ -182,8 +202,8 @@ def json_safe(value: Any, max_str: int = ACTION_ARG_MAX_CHARS, _depth: int = 0) 
 
 
 def reasoning_texts(message: Any) -> List[str]:
-    """The reasoning summary texts a model response carried: the Codex
-    adapter's ``additional_kwargs["reasoning_items"][*]["summary"]``, items
+    """The reasoning summary texts a model response carried:
+    ``additional_kwargs["reasoning_items"][*]["summary"]``, items
     of type ``summary_text``. Pure; odd shapes are skipped."""
     ak = getattr(message, "additional_kwargs", None) or {}
     items = ak.get("reasoning_items") if isinstance(ak, dict) else None
@@ -208,7 +228,6 @@ class TurnRecord:
     provider: Optional[str]
     started_at: datetime
     fast_context: bool = False
-    is_worker: bool = False
     first_turn: bool = False
     message_chars: int = 0
     ttft_ms: Optional[int] = None
@@ -225,10 +244,25 @@ class TurnRecord:
     error_class: Optional[str] = None
     tainted: bool = False
     taint_reason: Optional[str] = None
-    # The thought journal's view of the turn (2026-09-25): what it did and
+    # The thought journal's view of the turn: what it did and
     # what it noticed. In memory only; never written to turn_log.
     actions: List[Dict[str, Any]] = field(default_factory=list)
     reasoning: List[str] = field(default_factory=list)
+    # The release this turn was told of (``self_knowledge.changed_line``):
+    # (who heard, sha). Noted as told only when the turn completes.
+    told_release: Optional[tuple] = None
+    # What this turn worked on, a task or a call it placed for none, ref → title
+    # (``services/errands.py``): what it starts next is likely for
+    # one of them. In memory only.
+    errands: Dict[str, str] = field(default_factory=dict)
+    # What his other runs see of this one, and the word they leave it
+    # (``services/one_edward.py``). In memory only.
+    about: str = ""
+    steps: List[Dict[str, Any]] = field(default_factory=list)
+    word: List[Dict[str, Any]] = field(default_factory=list)
+    said: str = ""          # the end of what it answered: his other runs read how it ended
+    # The events it planned: a stop later in the same turn is not about them.
+    made: Set[str] = field(default_factory=set)
     _started_mono: float = field(default_factory=time.monotonic, repr=False)
     _open_tools: Dict[str, float] = field(default_factory=dict, repr=False)
     _overflow_calls: int = field(default=0, repr=False)
@@ -243,10 +277,8 @@ class TurnRecord:
         conversation_id: Optional[str],
         source: str,
         model: Optional[str],
-        provider: Optional[str],
         message: Any = "",
         fast_context: bool = False,
-        is_worker: bool = False,
         first_turn: bool = False,
     ) -> "TurnRecord":
         rec = cls(
@@ -254,10 +286,9 @@ class TurnRecord:
             conversation_id=conversation_id,
             source=(source or "unknown")[:40],
             model=model,
-            provider=provider,
+            provider=open_models.PROVIDER if open_models.is_open_model(model) else "anthropic",
             started_at=datetime.utcnow(),
             fast_context=fast_context,
-            is_worker=is_worker,
             first_turn=first_turn,
             message_chars=len(_message_text(message)),
             _new_text=_message_text(message),
@@ -289,6 +320,7 @@ class TurnRecord:
             if streaming:
                 self.note_first_token()
             self.response_chars += len(text)
+            self.said = (self.said + str(text))[-SAID_KEPT_CHARS:]
 
     def note_tool_start(self, name: str) -> None:
         self._open_tools[name] = time.monotonic()
@@ -309,7 +341,7 @@ class TurnRecord:
 
     def note_tool(self, name: str, result: Any, ms: Optional[int] = None) -> Optional[str]:
         """Record one tool call; returns its error class (``None`` = ok)."""
-        err = classify_tool_result(result)
+        err = classify_tool_result(result, name=name)
         if len(self.tools) < TOOLS_JSON_MAX_ENTRIES:
             entry: Dict[str, Any] = {"n": name, "ok": err is None, "ms": ms}
             if err:
@@ -404,7 +436,6 @@ class TurnRecord:
             "model": self.model,
             "provider": self.provider,
             "fast_context": bool(self.fast_context),
-            "is_worker": bool(self.is_worker),
             "started_at": self.started_at,
             "ended_at": self.ended_at,
             "ttft_ms": self.ttft_ms,
@@ -445,6 +476,16 @@ def current_turn() -> Optional[TurnRecord]:
     return _current.get()
 
 
+# Every turn running in this process, for ``self_knowledge.now_line``.
+# Weak: a stream nobody closed (``thread_turns``) goes when it is collected.
+_running: "weakref.WeakValueDictionary[str, TurnRecord]" = weakref.WeakValueDictionary()
+
+
+def running_turns() -> List[TurnRecord]:
+    """The turns running in this process now, oldest first."""
+    return sorted((r for r in list(_running.values()) if r.outcome == "running"), key=lambda r: r.started_at)
+
+
 def last_finished_turn() -> Optional[TurnRecord]:
     """The turn this task most recently finished — so a caller that awaited
     ``chat_with_memory`` (the pulse, the scheduler) can see what it did."""
@@ -465,17 +506,19 @@ def begin_turn(
     conversation_id: Optional[str],
     source: str,
     model: Optional[str],
-    provider: Optional[str],
     message: Any = "",
     fast_context: bool = False,
-    is_worker: bool = False,
     first_turn: bool = False,
 ) -> TurnRecord:
     rec = TurnRecord.start(
-        conversation_id=conversation_id, source=source, model=model, provider=provider,
-        message=message, fast_context=fast_context, is_worker=is_worker, first_turn=first_turn,
+        conversation_id=conversation_id, source=source, model=model,
+        message=message, fast_context=fast_context, first_turn=first_turn,
     )
     _current.set(rec)
+    from services import one_edward
+
+    one_edward.begun(rec)
+    _running[rec.id] = rec
     rec._persist_task = _schedule(_insert(rec))
     _screen("begin", rec)
     return rec
@@ -483,15 +526,35 @@ def begin_turn(
 
 def _screen(hook: str, rec: Optional[TurnRecord], *args: Any) -> None:
     """Feed the thinking stream on the host Mac's screen (``screen_thoughts``).
-    Any turn but a wake or the pulse returns here; never raises."""
+    Any turn but a wake, the pulse or the owner's turn asked on the stage returns
+    here (``screen_thoughts.follows``); never raises."""
+    _live(hook, rec, *args)   # the lock screen's Live Activity follows the same four moments
     try:
-        if rec is None or rec.source not in SCREEN_THOUGHT_SOURCES:
+        if rec is None:
             return
         from services import screen_thoughts
 
+        if not screen_thoughts.follows(rec):
+            return
         getattr(screen_thoughts, hook)(rec, *args)
     except Exception as exc:  # noqa: BLE001 — the screen never breaks a turn
         logger.debug("screen thoughts %s hook failed: %s", hook, exc)
+
+
+def _live(hook: str, rec: Optional[TurnRecord], *args: Any) -> None:
+    """Tell ``live_activity`` a turn began, a tool started or finished, or
+    the turn ended — every source; it decides which turns show (a long wake,
+    the owner's own chat turn once he has left the app) and reads a tool's name
+    and nothing else. A no-op while ``EDWARD_LIVE_ACTIVITIES`` is off;
+    never raises."""
+    try:
+        if rec is None or hook == "note_reasoning":
+            return
+        from services import live_activity
+
+        live_activity.on_turn(hook, rec, *args[:1])
+    except Exception as exc:  # noqa: BLE001 — the lock screen never breaks a turn
+        logger.debug("live activity %s hook failed: %s", hook, exc)
 
 
 def end_turn(rec: TurnRecord, outcome: str, error: Optional[BaseException] = None) -> None:
@@ -503,13 +566,20 @@ def end_turn(rec: TurnRecord, outcome: str, error: Optional[BaseException] = Non
         if _current.get() is rec:
             _current.set(None)
         _last_finished.set(rec)
+        from services import one_edward
+
+        one_edward.ended(rec)
         _screen("end", rec)
         rec._persist_task = _schedule(_update(rec, after=rec._persist_task))
         # A turn that is not a wake and ran code on the host Mac on its own
-        # (Codex, an MCP server) leaves a journal entry (review 2026-09-27).
+        # (an MCP server) leaves a journal entry.
         from services import thought_journal
 
         thought_journal.schedule_unattended_entry(rec)
+        if outcome == "completed" and rec.told_release:  # last: a disk that is full costs only this
+            from services import self_knowledge
+
+            self_knowledge.note_told(*rec.told_release)
     except Exception as exc:  # pragma: no cover - belt and braces
         logger.debug("end_turn failed: %s", exc)
 
@@ -518,7 +588,7 @@ def note_tool_result(name: str, result: Any, ms: Optional[int] = None) -> None:
     """Non-streaming loop hook: record one tool call on the current turn
     and turn a failure into a self-observation."""
     rec = current_turn()
-    err = rec.note_tool(name, result, ms=ms) if rec is not None else classify_tool_result(result)
+    err = rec.note_tool(name, result, ms=ms) if rec is not None else classify_tool_result(result, name=name)
     _screen("tool_finished", rec, name, err is None)
     if err and err != "blocked":
         _emit_tool_failure(name, err, result)
@@ -552,7 +622,9 @@ def note_response_reasoning(message: Any) -> None:
     try:
         rec = current_turn()
         if rec is not None:
-            before = list(rec.reasoning) if rec.source in SCREEN_THOUGHT_SOURCES else None
+            from services import screen_thoughts
+
+            before = list(rec.reasoning) if screen_thoughts.follows(rec) else None
             rec.note_reasoning(message)
             if before is not None:
                 _screen("note_reasoning", rec, [t for t in reasoning_texts(message) if t not in before])
@@ -588,7 +660,7 @@ async def observe_events(rec: TurnRecord, stream: AsyncIterator[Dict[str, Any]])
     A consumer that stops reading once it has ``done`` is not a stop: the
     voice socket breaks out of its loop on ``done``, which closes this
     generator with ``GeneratorExit`` at that yield, and every voice turn in
-    ``turn_log`` read ``stopped`` (8 of 8, 9/16–9/21; followups M1).
+    ``turn_log`` read ``stopped``.
     ``done`` is the turn's last event — post-turn work runs before it — so
     once it has passed, the turn finished.
     """
@@ -722,12 +794,39 @@ async def note_extraction(turn_id: Optional[str], count: int) -> None:
         logger.debug("turn ledger extraction note failed: %s", exc)
 
 
+async def note_memories_cited(turn_id: Optional[str], count: int) -> None:
+    """Post-turn citation credit reports how many memories the answer drew
+    on: ``memories_used`` (2026-10-31: it counted every memory in the
+    prompt, so used ran above retrieved). Like ``note_extraction``: onto the
+    record when it is still this task's turn, and onto the row."""
+    if not turn_id:
+        return
+    rec = current_turn()
+    if rec is not None and rec.id == turn_id:
+        rec.memories_used = int(count)
+    await _write_memories_used(turn_id, int(count))
+
+
+async def _write_memories_used(turn_id: str, count: int) -> None:
+    try:
+        from sqlalchemy import update
+        from services.database import async_session, TurnLogModel
+
+        async with async_session() as session:
+            await session.execute(
+                update(TurnLogModel).where(TurnLogModel.id == turn_id).values(memories_used=count)
+            )
+            await session.commit()
+    except Exception as exc:
+        logger.debug("turn ledger memories-used note failed: %s", exc)
+
+
 async def prune(days: int = RETENTION_DAYS) -> Dict[str, int]:
     """Delete ledger rows older than ``days``. Returns counts per table."""
     from sqlalchemy import delete
     from services.database import (
         async_session, TurnLogModel, SelfObservationHitModel, UserSignalModel, LedgerEventModel,
-        CodexCallModel, LLMMeterSampleModel, PendingApprovalModel,
+        PendingApprovalModel, WakeRecordModel,
     )
 
     cutoff = datetime.utcnow() - timedelta(days=days)
@@ -738,16 +837,14 @@ async def prune(days: int = RETENTION_DAYS) -> Dict[str, int]:
             ("self_observation_hits", SelfObservationHitModel, SelfObservationHitModel.seen_at),
             ("user_signals", UserSignalModel, UserSignalModel.created_at),
             ("ledger_events", LedgerEventModel, LedgerEventModel.created_at),
-            # The spend ledger (codex_call_ledger, 2026-09-24).
-            ("codex_calls", CodexCallModel, CodexCallModel.created_at),
-            ("llm_meter_samples", LLMMeterSampleModel, LLMMeterSampleModel.sampled_at),
-            # Approvals (taint and approvals, 2026-09-24): a pending one
+            ("wake_records", WakeRecordModel, WakeRecordModel.created_at),
+            # Approvals (taint and approvals): a pending one
             # expires after 24 h, so a month-old row is long decided.
             ("pending_approvals", PendingApprovalModel, PendingApprovalModel.created_at),
         ):
             result = await session.execute(delete(model).where(col < cutoff))
             deleted[name] = int(result.rowcount or 0)
-        # The pay-per-token ledger (llm_spend, 2026-10-10) is kept far longer:
+        # The pay-per-token ledger (llm_spend) is kept far longer:
         # the credits remaining are a sum since the purchase date.
         from services import llm_spend
         from services.database import LLMCallModel

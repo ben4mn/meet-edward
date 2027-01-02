@@ -1,7 +1,7 @@
-// The presence context object on its own (2026-09-26), so a light module —
-// EdwardAvatar, which /login, /screen and the hub also draw — can ask "is a
-// presence provider feeding me?" without pulling in the provider (and
-// ChatContext with it). lib/presence.tsx owns the provider and the hooks.
+// The presence context object on its own, so a light module — EdwardAvatar,
+// which /login, /screen and the hub also draw — can ask "is a presence provider
+// feeding me?" without pulling in the provider (and ChatContext with it).
+// lib/presence.tsx owns the provider and the hooks.
 
 import { createContext, useContext } from "react";
 import type { EdwardPresence } from "./presence";
@@ -18,3 +18,4 @@ export function usePresenceProvided(): boolean {
 export function usePresenceHandsDown(): boolean {
   return useContext(PresenceContext)?.signals.handsDown === true;
 }
+

@@ -1,11 +1,4 @@
-"""D4: deadlines where the loop waits (docs/muse-and-beyond-plan-2026-09-24.md).
-
-Nothing in the tool loop had a deadline: a tool call was awaited unbounded
-(an apple-mcp call that hangs holds the wake lock forever), an LLM call had
-only httpx's 120 s *per-read* limit, and streaming chat had no turn
-deadline at all. A hung call now becomes a ``Tool error:`` the model can
-read, or a ``LLMCallTimeout`` the loop turns into an honest sentence.
-"""
+"""D4: deadlines where the loop waits."""
 
 from __future__ import annotations
 
@@ -19,7 +12,7 @@ pytestmark = pytest.mark.unit
 
 
 class TestToolTimeouts:
-    """Per-tool ``metadata["timeout_s"]`` (tools-spec §5.3.4) — the 60 s
+    """Per-tool ``metadata["timeout_s"]`` — the 60 s
     exec deadline used to cut the shell's own 120 s limit."""
 
     def test_the_default(self):
@@ -31,11 +24,6 @@ class TestToolTimeouts:
         assert td.tool_timeout_for(SimpleNamespace(name="bash", metadata={"timeout_s": 195})) == 195
         assert td.tool_timeout_for(SimpleNamespace(name="x", metadata={"timeout_s": None})) is None
         assert td.tool_timeout_for(SimpleNamespace(name="x", metadata=None)) == 120
-
-    def test_the_old_names_keep_their_deadlines(self):
-        assert td.tool_timeout_for("browser_open") == 90
-        assert td.tool_timeout_for("web_search") == 45
-        assert td.tool_timeout_for("fetch_page_content") == 45
 
     def test_a_turn_deadline_clamps_the_tool(self):
         assert td.clamp_to_turn(120, remaining=300) == 120
@@ -109,4 +97,5 @@ class TestLLMDeadline:
 
     def test_defaults(self):
         assert td.LLM_CALL_TIMEOUT_SECONDS == 300
-        assert td.STREAM_TURN_MAX_SECONDS == 600
+        # Raised 600 -> 3600 so Edward can do long, watched work.
+        assert td.STREAM_TURN_MAX_SECONDS == 3600

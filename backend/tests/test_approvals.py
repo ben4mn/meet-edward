@@ -1,4 +1,4 @@
-"""Approvals out of band (plan Phase 6.1, 2026-09-24).
+"""Approvals out of band.
 
 With ``EDWARD_TAINT_APPROVALS=on`` a gated send is stored in
 ``pending_approvals`` and Ellis is asked through a push with Approve / Deny
@@ -69,8 +69,7 @@ class TestPure:
         assert by_id["open"]["url"] == "/chat?c=edward-mind"
 
     def test_today_needs_carry_the_send_itself_untruncated(self):
-        """Today shows what Edward wants to send, whole (review follow-up
-        2026-09-26): the summary is cut at 300 characters and names the
+        """Today shows what Edward wants to send, whole: the summary is cut at 300 characters and names the
         tool, which is not what Ellis is deciding on."""
         long = "Saturday's still on. " * 30
         rows = [{"id": 7, "tool_name": "send_imessage", "args": {"contact": "Parker", "message": long},

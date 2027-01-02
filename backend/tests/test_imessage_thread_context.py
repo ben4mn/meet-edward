@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import plistlib
 import sqlite3
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -249,47 +248,6 @@ class _FakeConfig:
             self.imessage_thread_limit_group = group
         if direct is not None:
             self.imessage_thread_limit_direct = direct
-
-
-def test_thread_limit_helper_returns_group_value_for_group_chat():
-    from services.heartbeat.listener_imessage import _thread_limit_for
-
-    cfg = _FakeConfig(group=75, direct=30)
-    assert _thread_limit_for(is_group=True, config=cfg) == 75
-
-
-def test_thread_limit_helper_returns_direct_value_for_one_on_one():
-    from services.heartbeat.listener_imessage import _thread_limit_for
-
-    cfg = _FakeConfig(group=75, direct=30)
-    assert _thread_limit_for(is_group=False, config=cfg) == 30
-
-
-def test_thread_limit_helper_picks_up_config_override():
-    """Tuning the limits live via PATCH config must flow through."""
-    from services.heartbeat.listener_imessage import _thread_limit_for
-
-    cfg = _FakeConfig(group=120, direct=8)
-    assert _thread_limit_for(is_group=True, config=cfg) == 120
-    assert _thread_limit_for(is_group=False, config=cfg) == 8
-
-
-def test_thread_limit_helper_falls_back_to_defaults_when_config_missing():
-    """No config row yet → use the new defaults (group 75, direct 30),
-    not the legacy hardcoded 15."""
-    from services.heartbeat.listener_imessage import _thread_limit_for
-
-    assert _thread_limit_for(is_group=True, config=None) == 75
-    assert _thread_limit_for(is_group=False, config=None) == 30
-
-
-def test_thread_limit_helper_falls_back_when_config_has_no_thread_limit_fields():
-    """Old config rows from before the migration ran shouldn't crash."""
-    from services.heartbeat.listener_imessage import _thread_limit_for
-
-    cfg = _FakeConfig()  # neither attribute set
-    assert _thread_limit_for(is_group=True, config=cfg) == 75
-    assert _thread_limit_for(is_group=False, config=cfg) == 30
 
 
 def test_heartbeat_config_model_carries_thread_limit_columns():

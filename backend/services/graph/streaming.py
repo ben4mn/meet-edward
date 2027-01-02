@@ -1,36 +1,31 @@
+"""What a turn is handed, then its run: ``stream_with_memory_events`` (chat, voice), ``chat_with_memory`` (the rest)."""
+
 import asyncio
 import time
-import hashlib
 import json as _json
 import re
 import uuid
 from datetime import datetime
 from typing import AsyncGenerator, List, Any, Dict, Iterable, Optional, Tuple
-from langchain_core.messages import HumanMessage, AIMessage, SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, AIMessage
 import logging
 
-from services.llm_utils import build_chat_llm, provider_for, turn_model_for
+from services import answer_ui, listening_log, reactions
+from services.llm_utils import build_chat_llm, turn_model_for
 from services.tool_registry import get_available_tools, get_tool_descriptions
 from services.graph.history_window import (
     scaffolding_ids, stale_message_ids, strip_media_blocks, strip_scaffolding,
 )
-from services.graph import tool_deadlines, tool_loop, tool_policy, turn_trace, turn_window
-# The executor lives in ``tool_loop`` (2026-10-11); these names stay importable here.
+from services.graph import tool_deadlines, tool_loop, turn_trace, turn_window
+# The executor lives in ``tool_loop``; these names stay importable here.
 from services.graph.tool_loop import (  # noqa: F401
     _boundary_check, _boundary_note, _journal_note, execute_tool_call, execute_tool_call_with_events,
 )
 from services.toolset import policy as policy_mod
-from services.timezone_utils import now_local, current_tz_name
-from services.owner import owner_text
+from services.timezone_utils import now_local, now_words
+from services.owner import owner_name, owner_text
 
 logger = logging.getLogger(__name__)
-
-
-def _make_system_message(content: str, provider: str) -> SystemMessage:
-    """Build a SystemMessage. ``provider`` kept for call-site compatibility;
-    no ``cache_control`` here — ``ChatClaude`` places its own breakpoints
-    (at ``STATIC_DYNAMIC_SPLIT``) and Codex caches by prefix."""
-    return SystemMessage(content=content)
 
 
 # Context budget constants
@@ -38,15 +33,6 @@ MAX_NORMAL_MEMORIES = 10
 MAX_ENRICHED_MEMORIES = 5
 MAX_DOCUMENTS = 3
 MAX_MEMORY_CONTEXT_CHARS = 12000
-MAX_GROUNDING_SOURCE_CHARS = 1200
-MAX_GROUNDING_SOURCES = 12
-# Tool rounds per turn: ``EDWARD_MAX_TOOL_ROUNDS`` (60) unless the caller
-# asks for a number (``max_tool_iterations``). A plan no longer raises it;
-# the per-turn dollar cap is the real bound (2026-10-11).
-DEFAULT_MAX_TOOL_ITERATIONS = tool_loop.DEFAULT_MAX_ROUNDS
-
-# Session briefing cache: {conversation_id: (briefing_text, generated_at)}
-_session_briefing_cache: Dict[str, tuple] = {}
 
 
 def _resolve_turn_settings(existing_values, system_prompt: str, model: str, temperature: float):
@@ -54,9 +40,8 @@ def _resolve_turn_settings(existing_values, system_prompt: str, model: str, temp
 
     Until 2026-09-05 both chat paths did the opposite — the thread's
     checkpoint won — so a model or prompt change in settings never reached
-    an existing conversation. When Codex retired gpt-5.4, every long-lived
-    thread (heartbeat contact threads, ``edward-surfaces``) kept asking for
-    it and failed with HTTP 400 while settings.model said gpt-6-astra.
+    an existing conversation, and a retired model failed every long-lived
+    thread (heartbeat contact threads, ``edward-surfaces``).
     ``existing_values`` is accepted only so the call sites read naturally;
     nothing in it overrides the live settings.
     """
@@ -69,8 +54,7 @@ def post_turn_extraction_enabled(skip_memory: bool, skip_extraction: bool) -> bo
     ``skip_extraction`` is for turns that are not conversations — the
     expression pulse consumes a signal pack (pet board, presence, calendar)
     and extracting from it produced rows like "no medications were scheduled
-    at the time shown" that then contradicted Biscuit's real schedule
-    (2026-09-05). ``skip_memory`` (workers) gates retrieval only; it is
+    at the time shown" that then contradicted a pet's real schedule. ``skip_memory`` gates retrieval only; it is
     accepted here so the call site reads as one decision.
     """
     return not skip_extraction
@@ -80,43 +64,41 @@ TURN_PURPOSE_PREFIX = "turn:"
 
 
 def turn_purpose(turn_source: Optional[str], current: Optional[str]) -> Optional[str]:
-    """The spend label for a turn's own Codex calls when no job scope is
-    around it, else None (the outer ``mind:*``, ``surplus:*`` or ``pulse``
-    wins).
+    """The spend label for a turn's own calls when no job scope is around
+    it, else None (the outer ``mind:*`` or ``pulse`` wins).
 
-    Scheduled-event and heartbeat turns reached ``codex_calls`` as
-    ``unknown`` (4 calls, 263K tokens since 9/26; followups L5): nothing
-    named their job, and the stack walk sees only LLM plumbing. Pure.
+    Scheduled-event and heartbeat turns reached the ledger as ``unknown``
+   : nothing named their job, and the stack walk sees only
+    LLM plumbing. Pure.
     """
     if current:
         return None
     return f"{TURN_PURPOSE_PREFIX}{turn_source or 'background'}"
 
 
-def _build_llm(model: str, temperature: float, max_tokens: int = 16384, provider: str = "openai",
-               reasoning_effort: Optional[str] = None, turn_source: Optional[str] = None):
-    """Build a chat LLM instance. ``provider`` kept for call-site
-    compatibility; ``build_chat_llm`` decides the provider
-    (``EDWARD_LLM_PROVIDER``: ``ChatClaude`` by default, the Codex
-    fallback when ``codex``).
+def _note_backup_turn(trace: Any, model: Optional[str], turn_source: Optional[str]) -> None:
+    """A turn on the backup model says so once in its trace."""
+    try:
+        from services import llm_spend
+        from services.llm_utils import on_backup
 
-    ``reasoning_effort`` and ``turn_source`` reach ``build_chat_llm``: an
-    explicit effort (a wake's per-reason level) wins over
-    ``EDWARD_CHAT_REASONING_EFFORT``, and a ``voice`` turn keeps the model
-    default (Phase 2, 2026-09-24).
+        if on_backup(model, turn_source):
+            trace.note_fallback(model, credit_out=llm_spend.credit_out())
+    except Exception:  # noqa: BLE001 — bookkeeping never breaks a turn
+        pass
 
-    The model is the turn's own, so it carries the turn's spend label
-    (``turn_purpose``) when no job scope is around the turn. The label goes
-    on this model, never into a scope around the turn: a scope beats every
-    model's own label (``codex_chat_model._call_context``), and the first
-    version of L5 (2026-09-27) relabelled the extraction, entity, query and
-    search-tag calls inside a turn ``turn:<source>`` too — the per-job split
-    the spend report and the memory audit read.
+
+def _build_llm(model: str, turn_source: Optional[str] = None, takeover: bool = False):
+    """The turn's LLM, carrying the turn's spend label (``turn_purpose``) when
+    no job scope is around the turn. The label goes on this model, never into
+    a scope around the turn: a scope beats every model's own label, and the
+    first version relabelled the extraction, entity, query
+    and search-tag calls inside a turn ``turn:<source>`` too — the per-job
+    split the spend report and the memory audit read.
     """
     from services.call_purpose import current_purpose, stamp
 
-    llm = build_chat_llm(model=model, temperature=temperature, max_tokens=max_tokens,
-                         reasoning_effort=reasoning_effort, turn_source=turn_source)
+    llm = build_chat_llm(model=model, turn_source=turn_source, **({"takeover": True} if takeover else {}))
     label = turn_purpose(turn_source, current_purpose())
     return stamp(llm, label) if label else llm
 
@@ -129,7 +111,7 @@ def _build_llm(model: str, temperature: float, max_tokens: int = 16384, provider
 
 # Threads whose turns are Edward's own judgment over a signal pack, not a
 # conversation. Search tags and reflection describe conversations; on these
-# threads they spent background quota tagging packs (2026-09-24).
+# threads they spent background quota tagging packs.
 MIND_THREADS = frozenset({"edward-mind", "edward-surfaces"})
 LEARNERLESS_SOURCES = frozenset({"mind", "pulse"})
 
@@ -143,34 +125,32 @@ def post_turn_learners_enabled(turn_source: Optional[str], conversation_id: Opti
 def usage_numbers(response: Any) -> Optional[Dict[str, int]]:
     """Token counts for ``usage_events`` from one model response.
 
-    The LangChain-standard ``usage_metadata`` first (the Codex adapter fills
-    it: ``input_token_details.cache_read``), then the raw usage dict in
-    ``response_metadata`` — Codex field names (``input_tokens_details.
-    cached_tokens``) or the old Anthropic ones. Until 2026-09-24 only the
-    Anthropic names were read, so cached tokens were always 0.
+    The LangChain-standard ``usage_metadata`` first (``ChatClaude`` fills it:
+    ``input_token_details.cache_read``), then the raw usage dict in
+    ``response_metadata``.
     """
     um = getattr(response, "usage_metadata", None) or {}
     raw = (getattr(response, "response_metadata", None) or {}).get("usage") or {}
     if not um and not raw:
         return None
     details = um.get("input_token_details") or {}
-    raw_details = raw.get("input_tokens_details") or {}
     return {
         "input_tokens": int(um.get("input_tokens") or raw.get("input_tokens") or 0),
         "output_tokens": int(um.get("output_tokens") or raw.get("output_tokens") or 0),
-        "cache_read_tokens": int(details.get("cache_read") or raw.get("cache_read_input_tokens")
-                                 or raw_details.get("cached_tokens") or 0),
+        "cache_read_tokens": int(details.get("cache_read") or raw.get("cache_read_input_tokens") or 0),
         "cache_creation_tokens": int(details.get("cache_creation") or raw.get("cache_creation_input_tokens") or 0),
     }
 
 
-async def _record_turn_usage(response: Any, *, provider: str, model: str, conversation_id: str,
+async def _record_turn_usage(response: Any, *, model: str, conversation_id: str,
                              turn_source: Optional[str]) -> None:
     try:
         numbers = usage_numbers(response)
         if numbers:
+            from services import open_models
             from services.usage_service import record_usage
-            await record_usage(provider=provider, model=model, conversation_id=conversation_id,
+            await record_usage(provider=open_models.PROVIDER if open_models.is_open_model(model) else "anthropic",
+                               model=model, conversation_id=conversation_id,
                                source=turn_source or "chat", **numbers)
     except Exception as e:
         logger.debug(f"Usage tracking failed: {e}")
@@ -180,18 +160,6 @@ def _text_of(content: Any) -> str:
     if isinstance(content, list):
         return "".join(block.get("text", "") if isinstance(block, dict) else str(block) for block in content)
     return content if isinstance(content, str) else ("" if content is None else str(content))
-
-
-def _bind(llm: Any, tools: List[Any], provider: Optional[str] = None) -> Any:
-    """``llm`` with ``tools`` bound — never a forced choice
-    (``tool_loop.bind_for_turn``: Claude gets native/server tools as their
-    Anthropic dicts and parallel calls on)."""
-    return tool_loop.bind_for_turn(llm, tools, provider)
-
-
-def _closing_call_llm(llm: Any, tools: List[Any], provider: Optional[str]) -> Any:
-    """The model for a turn's closing call (``tool_loop.closing_llm``)."""
-    return tool_loop.closing_llm(llm, tools, provider)
 
 
 def _ensure_ids(messages: Iterable[Any]) -> None:
@@ -209,63 +177,43 @@ def _checkpoint_messages(messages: List[Any]) -> List[Any]:
     """What a turn writes to the checkpoint: the loop's nudges and dead
     turns removed (they are scaffolding, and a thread that reads them back
     learns that silence is wrong), and reasoning kept only for the
-    latest turn — the Codex adapter's ``strip_reasoning_items`` and the
-    Claude adapter's ``strip_claude_thinking`` (thinking signatures), when
-    they exist. Images and PDFs leave a line with their ref and description
+    latest turn (``strip_claude_thinking``). Images and PDFs leave a line with their ref and description
     instead of their bytes — once, through ``history_window.strip_media_blocks``
-    (which calls ``media.dehydrate``; 2026-10-11)."""
+    (which calls ``media.dehydrate``)."""
     _ensure_ids(messages)
     # Images and PDFs become a line naming their ref: a
     # later turn re-pays for no base64; ``look`` sees it again.
-    out = strip_media_blocks(strip_scaffolding(messages))
-    for name, strip in (("strip_reasoning_items", _strip_reasoning_items()),
-                        ("strip_claude_thinking", _strip_claude_thinking())):
-        if strip is None:
-            continue
-        try:
-            out = list(strip(out))
-        except Exception as e:  # noqa: BLE001
-            logger.warning("%s failed; checkpointing as is: %s", name, e)
-    return out
+    from services.claude_chat_model import strip_claude_thinking
 
-
-def _strip_reasoning_items():
-    try:
-        from services.codex_chat_model import strip_reasoning_items  # type: ignore[attr-defined]
-        return strip_reasoning_items
-    except Exception:  # noqa: BLE001 — not built yet, or renamed
-        return None
-
-
-def _strip_claude_thinking():
-    try:
-        from services.claude_chat_model import strip_claude_thinking  # type: ignore[attr-defined]
-        return strip_claude_thinking
-    except Exception:  # noqa: BLE001
-        return None
-
-
-def _dynamic_split_for(provider: Optional[str]) -> str:
-    """The seam between the frozen prompt and the per-turn context: only a
-    Claude turn has one (``ChatClaude`` caches what is before it and sends
-    what is after it next to the owner's message). Codex prompts are unchanged."""
-    if provider != "anthropic":
-        return ""
-    try:
-        from services.claude_chat_model import STATIC_DYNAMIC_SPLIT
-        return STATIC_DYNAMIC_SPLIT
-    except Exception:  # noqa: BLE001
-        return ""
+    return strip_claude_thinking(strip_media_blocks(strip_scaffolding(messages)))
 
 
 def _extraction_view(messages: List[Any]) -> List[dict]:
     """The last ten conversation messages for the post-turn learners —
-    never the loop's nudges."""
-    return [
-        {"role": "human" if isinstance(m, HumanMessage) else "assistant", "content": m.content}
-        for m in strip_scaffolding(messages)[-10:]
-        if isinstance(m, (HumanMessage, AIMessage))
-    ]
+    never the loop's nudges, nor what he did lately on a ping's trigger (it
+    is read as what its sender said). An assistant message that looked
+    something up carries ``lookups`` (``turn_trace.lookup_keys``), so
+    extraction can say where a fact it keeps was found."""
+    from services.graph.turn_trace import lookup_keys
+    from services.recent_self import without_block
+
+    def said(content: Any) -> Any:
+        if isinstance(content, str):
+            return without_block(content)
+        return [{**b, "text": without_block(b["text"])} if isinstance(b, dict) and isinstance(b.get("text"), str)
+                else b for b in content or []]
+
+    out = []
+    for m in strip_scaffolding(messages)[-10:]:
+        if not isinstance(m, (HumanMessage, AIMessage)):
+            continue
+        view = {"role": "human", "content": said(m.content)} if isinstance(m, HumanMessage) else \
+            {"role": "assistant", "content": m.content}
+        keys = lookup_keys(getattr(m, "tool_calls", None)) if isinstance(m, AIMessage) else []
+        if keys:
+            view["lookups"] = keys
+        out.append(view)
+    return out
 
 
 class _TurnProgress:
@@ -289,60 +237,121 @@ class _TurnProgress:
         self.saved = False
         self.stop_reason: Optional[str] = None
         self.exhausted = False
+        # What the answer is saved under, known before it is written: the app
+        # can hang a reaction on it the moment it ends.
+        self.answer_id = str(uuid.uuid4())
 
-    async def save_interrupted(self, require_progress: bool = False) -> bool:
+    async def save_interrupted(self, require_progress: bool = False, said: Optional[str] = None) -> bool:
         """``require_progress``: save only when a tool call finished. A turn
         that failed before doing anything keeps the old behaviour (nothing
-        written), so a caller's retry does not find a half-turn first."""
+        written), so a caller's retry does not find a half-turn first.
+
+        ``said`` (a spoken turn): what he had answered so far. With no tool
+        finished there is then no note, only that answer, if any."""
         if self.saved or self.graph is None or self.messages is None or self.turn_start is None:
             return False
         if require_progress and not self.completed:
             return False
         self.saved = True
         msgs = turn_window.close_open_tool_calls(list(self.messages), self.turn_start)
-        msgs.append(AIMessage(content=f"[interrupted after {self.completed} tool calls]"))
+        if said is None or self.completed:
+            msgs.append(AIMessage(content=f"[interrupted after {self.completed} tool calls]", id=self.answer_id))
+        elif said.strip():
+            msgs.append(AIMessage(content=f"{said.strip()} [cut off here]", id=self.answer_id))
         ok = await _safe_update_state(self.graph, self.config, {"messages": _checkpoint_messages(msgs)},
                                       as_node="extract_memory")
         print(f"[TOOL LOOP] turn interrupted after {self.completed} tool calls; progress saved={ok}")
         return ok
 
 
-SPECULATIVE_RETRIEVAL_TIMEOUT_S = 0.8
-
-
-class _SkipSpeculative(Exception):
-    """Internal: the fast plan asked to skip speculative retrieval."""
-
-
 def _context_plan(fast_context: bool) -> dict:
-    """Which pre-LLM extras a turn waits for.
+    """Which pre-LLM extras a turn runs.
 
-    Spoken turns (voice mode) take the fast plan: no speculative deep
-    retrieval wait and no session briefing. Measured 2026-09-05, those
-    two accounted for ~2 s of silence before Edward said anything.
+    Spoken turns (voice mode) take the fast plan: no deep retrieval, and the
+    session briefing already made while the owner was talking rather than one made
+    now. Measured 2026-09-05, those two accounted for ~2 s of silence before
+    Edward said anything. A typed turn launches deep
+    retrieval in the background and never waits for it (speed audit
+    2026-11-23: the old 0.8 s speculative wait was almost never beaten);
+    its memories reach the next turn as enrichments.
     """
     if fast_context:
-        return {"speculative_timeout": 0.0, "include_session_briefing": False}
-    return {
-        "speculative_timeout": SPECULATIVE_RETRIEVAL_TIMEOUT_S,
-        "include_session_briefing": True,
-    }
+        return {"deep_retrieval": False, "include_session_briefing": False}
+    return {"deep_retrieval": True, "include_session_briefing": True}
+
+
+async def _session_briefing(conversation_id: str, turn_source: Optional[str], make: bool = True) -> str:
+    """What he did lately, for a turn that is the owner's (``session_briefing_
+    service.READERS``) and for no other: a friend's ping, the household's panel
+    and another agent run these same loops. On every turn, since the per-turn
+    text is not kept in the thread. ``make=False`` takes the one already made
+    (voice)."""
+    from services import session_briefing_service
+
+    if turn_source not in session_briefing_service.READERS:
+        return ""
+    try:
+        text = await session_briefing_service.generate_briefing(conversation_id) if make else \
+            session_briefing_service.ready(conversation_id)
+        return f"\n\n{text}" if text else ""
+    except Exception as e:
+        print(f"Session briefing failed: {e}")
+        return ""
+
+
+_OWN_WAKES = ("mind", "pulse")
+
+
+def _reads_owners_post(turn_source: Optional[str]) -> bool:
+    """The owner in one of his threads or his own Messages chat, and Edward's own
+    wakes. Not a speaker in the house, whoever it says it is."""
+    from services.recent_self import OWNERS_THREADS
+
+    return turn_source in (*OWNERS_THREADS, "ping_owner", *_OWN_WAKES)
+
+
+async def _came_in_for_owner(turn_source: Optional[str]) -> Optional[str]:
+    """What came in for the owner (his mail, messages, calendar), for a turn of his
+    and for Edward's own wakes. Until 2026-12-21 every caller of these loops
+    got it: a friend who wrote @Edward had up to ten lines of the owner's post in
+    front of the reply to them, and that also marked them read."""
+    if not _reads_owners_post(turn_source):
+        return None
+    try:
+        from services.heartbeat.heartbeat_service import get_pending_briefing
+        return await get_pending_briefing(drain=turn_source in _OWN_WAKES)
+    except Exception as e:
+        import traceback
+        print(f"Heartbeat briefing failed: {e}\n{traceback.format_exc()}")
+        return None
+
+
+def _just_in(turn_source: Optional[str], conversation_id: str) -> List[str]:
+    """Notes that came in while a chat was open, for the same turns only."""
+    if not _reads_owners_post(turn_source):
+        return []
+    try:
+        from services.heartbeat.heartbeat_service import consume_ambient_notes
+        return consume_ambient_notes(conversation_id)
+    except Exception as e:
+        print(f"Ambient-note consume failed: {e}")
+        return []
 
 
 async def _collect_llm_context(
     message: str,
     conversation_id: str,
-    turn_count: int,
+    turn_source: Optional[str] = None,
     include_session_briefing: bool = True,
 ) -> dict:
     """Parallel fan-out for pre-LLM context assembly.
 
-    Seven independent reads: entity-linked memories, reflection
-    enrichments, documents, the heartbeat briefing, the session briefing,
-    open loops and the tool set. Each branch isolates its own exceptions
+    Six independent reads: entity-linked memories, reflection
+    enrichments, documents, the heartbeat briefing, the session briefing
+    and the tool set. Each branch isolates its own exceptions
     so one slow or broken subsystem doesn't poison the bundle.
 
-    Until the mind rebuild (Phase 8, 2026-09-18) another twenty-six
+    Until the mind rebuild another twenty-six
     "engine" reads ran here and became a ``## Recent Awareness`` block of
     regex-extracted commitments, stakeholders, risks and the like. They
     are gone: what a person would remember is in ``memories``.
@@ -377,38 +386,10 @@ async def _collect_llm_context(
             return [], []
 
     async def _fetch_briefing():
-        try:
-            from services.heartbeat.heartbeat_service import get_pending_briefing
-            return await get_pending_briefing()
-        except Exception as e:
-            import traceback
-            print(f"Heartbeat briefing failed: {e}\n{traceback.format_exc()}")
-            return None
+        return await _came_in_for_owner(turn_source)
 
     async def _fetch_session_briefing():
-        if turn_count > 1 or not include_session_briefing:
-            return ""
-        try:
-            cached = _session_briefing_cache.get(conversation_id)
-            if cached and (datetime.now() - cached[1]).total_seconds() < 3600:
-                return f"\n\n{cached[0]}"
-            from services.session_briefing_service import generate_briefing as gen_session_briefing
-            sb = await gen_session_briefing(conversation_id)
-            if sb:
-                _session_briefing_cache[conversation_id] = (sb, datetime.now())
-                return f"\n\n{sb}"
-            return ""
-        except Exception as e:
-            print(f"Session briefing failed: {e}")
-            return ""
-
-    async def _fetch_open_loops():
-        try:
-            from services.open_loop_service import get_active_open_loops
-            return await get_active_open_loops(limit=5)
-        except Exception as e:
-            print(f"Open loops loading failed: {e}")
-            return []
+        return await _session_briefing(conversation_id, turn_source, make=include_session_briefing)
 
     async def _fetch_tools():
         try:
@@ -424,7 +405,6 @@ async def _collect_llm_context(
         docs_pair,
         briefing,
         session_briefing_context,
-        open_loops,
         tools,
     ) = await asyncio.gather(
         _fetch_entity_memories(),
@@ -432,7 +412,6 @@ async def _collect_llm_context(
         _fetch_documents(),
         _fetch_briefing(),
         _fetch_session_briefing(),
-        _fetch_open_loops(),
         _fetch_tools(),
     )
 
@@ -444,7 +423,6 @@ async def _collect_llm_context(
         "state_documents": state_documents,
         "briefing": briefing,
         "session_briefing_context": session_briefing_context,
-        "open_loops": open_loops,
         "tools": tools,
     }
 
@@ -461,9 +439,7 @@ async def _spawn_post_turn_work(
     """Spawn memory extraction + downstream enrichment tasks as background work.
 
     All tasks are fire-and-forget — this helper returns once they are scheduled
-    so `stream_with_memory_events` can emit the DONE event immediately. The
-    implication task depends on extraction's output, so it is chained inside
-    the extraction task's continuation to preserve that dependency.
+    so `stream_with_memory_events` can emit the DONE event immediately.
 
     Extraction, search tags and reflection are the post-turn learners. The
     engine learners (decisions, stakeholder positions, experiments, fact
@@ -472,7 +448,7 @@ async def _spawn_post_turn_work(
     (``post_turn_learners_enabled``).
     """
 
-    async def _extract_and_chain():
+    async def _extract():
         from services.memory_service import extract_and_store_memories
 
         try:
@@ -498,16 +474,8 @@ async def _spawn_post_turn_work(
             await note_extraction(turn_id, len(stored_ids))
         except Exception:
             pass
-        if stored_ids:
-            try:
-                from services.implication_service import run_implication_safe
-                await run_implication_safe(
-                    conversation_id, messages_for_extraction, stored_ids
-                )
-            except Exception as e:
-                print(f"Implication analysis failed: {e}")
 
-    asyncio.create_task(_extract_and_chain())
+    asyncio.create_task(_extract())
 
     if not post_turn_learners_enabled(turn_source, conversation_id):
         return
@@ -529,64 +497,19 @@ async def _spawn_post_turn_work(
         print(f"Reflection fire-and-forget failed: {e}")
 
 
-def _auth_refresh_warranted(exc: BaseException) -> bool:
-    """A 401-looking error that no layer below has refreshed for. Pure.
-
-    ``ChatCodexResponses`` refreshes and retries a 401 itself and marks
-    what still fails ``refresh_attempted`` (``CodexAuthError``); refreshing
-    again here stacked up to four requests and three refreshes per call
-    (2026-09-25 audit). A raw 401 (the API-key ``ChatOpenAI`` path) still
-    gets the loop's one refresh."""
-    if getattr(exc, "refresh_attempted", False):
-        return False
-    err_str = str(exc)
-    return "401" in err_str or "Unauthorized" in err_str
-
-
-async def _invoke_with_retry(llm_with_tools, messages, provider: str, model: str, temperature: float, tools,
-                             *, reasoning_effort: Optional[str] = None, turn_source: Optional[str] = None):
-    """One non-streaming model call under ``LLM_CALL_TIMEOUT_SECONDS``
-    (``LLMCallTimeout`` past it), with one token refresh for a raw 401 on
-    the Codex path. ``ChatCodexResponses`` refreshes itself and marks what
-    still fails ``refresh_attempted``; a Claude key does not refresh, so an
-    Anthropic auth error ends the turn (``LLMProviderError`` carries
-    ``refresh_attempted``)."""
-    try:
-        return await tool_deadlines.invoke_with_deadline(llm_with_tools.ainvoke(messages))
-    except tool_deadlines.LLMCallTimeout:
-        raise
-    except Exception as e:
-        if provider == "openai" and _auth_refresh_warranted(e):
-            logger.warning("OpenAI 401 — refreshing Codex token and retrying")
-            from services.codex_auth_service import get_codex_auth_manager
-            manager = get_codex_auth_manager()
-            refreshed = await manager.force_refresh()
-            if refreshed:
-                new_llm = _build_llm(model, temperature, provider=provider,
-                                     reasoning_effort=reasoning_effort, turn_source=turn_source)
-                new_llm_with_tools = _bind(new_llm, tools, provider)
-                return await tool_deadlines.invoke_with_deadline(new_llm_with_tools.ainvoke(messages))
-            else:
-                raise ValueError(
-                    "OpenAI token expired and refresh failed. Run `codex login` to re-authenticate."
-                ) from e
-        raise
-
-
 async def _stream_llm_with_events(llm_with_tools, messages):
     """Drive an LLM via .astream() and emit typed events.
 
     Yields:
         {"type": "content_delta", "text": "..."}   # one per nonempty text chunk
-        {"type": "reasoning_delta", "text": "..."} # N4: Codex reasoning summary deltas
+        {"type": "reasoning_delta", "text": "..."} # reasoning summary deltas
         {"type": "final", "message": AIMessage}    # exactly one, last
 
     The chat loop turns content_delta into EventType.CONTENT and
     reasoning_delta into EventType.REASONING SSE events. The final
     AIMessage carries assembled text + tool_calls + metadata for the
     tool-loop branch logic, the call's ``usage_metadata``, and any
-    ``reasoning_items`` the Codex adapter captured (so the next iteration
-    can replay them).
+    ``reasoning_items`` (the thinking summaries the trace and the journal read).
 
     The whole call runs under ``tool_deadlines.LLM_CALL_TIMEOUT_SECONDS``
     of time spent waiting on the model (``LLMCallTimeout`` past it).
@@ -599,14 +522,14 @@ async def _stream_llm_with_events(llm_with_tools, messages):
     seen_reasoning: set = set()
     # The Claude adapter's raw content blocks (thinking signatures, tool_use)
     # ride its final chunk; the next tool round replays them verbatim
-    # (``claude_chat_model``). Codex chunks never carry the key.
+    # (``claude_chat_model``).
     carried: Dict[str, Any] = {}
 
     async for chunk in tool_deadlines.aiter_with_deadline(llm_with_tools.astream(messages)):
         # langchain BaseChatModel.astream yields BaseMessageChunk objects directly
         msg = chunk
 
-        # N4: Codex reasoning summary deltas come through additional_kwargs
+        # Reasoning summary deltas come through additional_kwargs
         ak = getattr(msg, "additional_kwargs", None) or {}
         rd = ak.get("reasoning_delta")
         if rd:
@@ -620,7 +543,7 @@ async def _stream_llm_with_events(llm_with_tools, messages):
         if ak.get("claude_content"):
             carried["claude_content"] = ak["claude_content"]
         if ak.get("incomplete_reason"):
-            # A max_tokens / pause_turn ending: the loop reads it (review 2026-10-11).
+            # A max_tokens / pause_turn ending: the loop reads it.
             carried["incomplete_reason"] = ak["incomplete_reason"]
 
         um = getattr(msg, "usage_metadata", None)
@@ -723,73 +646,39 @@ async def _run_deep_retrieval_safe(
         print(f"[DEEP RETRIEVAL] Failed safely: {e}")
 
 
-# Assumption awareness instructions - helps the agent recognize when it's making
-# unverified inferences and either verify or state assumptions explicitly
-# The "call create_plan first for 3+ step work" rule lives in the plan-tool
-# manual (tools.get_plan_tools_description), which is in every turn that has
-# the plan tools. Shipping it twice bought nothing; kept as an empty name so
-# nothing that imports it breaks.
-PLANNING_DIRECTIVE = ""
+async def _where_owner_line(turn_source: Optional[str] = None,
+                          policy: Optional["policy_mod.TurnPolicy"] = None) -> str:
+    """Which of their surfaces the owner is on (presence beacons), who is
+    signed in there and where each is. Per-turn; ``""`` when unknown. With the switch on, a turn
+    ``devices`` refuses isn't told the places either."""
+    from services import device_service
+    from services.presence_service import where_owner_is
 
-ASSUMPTION_AWARENESS_CONTEXT = """
-
-## Assumption Awareness
-
-When you infer something a tool result or the user did not state, check it:
-
-- Name matching: a search for "Parker" returns messages — CHECK the `chat_name` / contact name in the result before treating it as him. Phone numbers, emails and usernames do not automatically map to the name asked about.
-- Ambiguous references ("the meeting", "that file", "my friend") need the context to resolve them.
-- If identifying fields (chat_name, contact_name, sender_name) are present, COMPARE them to what was asked; if they mismatch or are missing, verify with one cheap call or state the assumption plainly ("messages from X, assuming that is the Y you meant"). Never report Person A's information when you only verified it came from Person B.
-- An exact name match, clear context from the user, or an assumption that does not change the answer is fine. When uncertain, ask rather than guess wrong.
-"""
-
-TOOL_USAGE_DIRECTIVE = """
-
-## Tool Usage & Decision-Making
-
-You have full autonomy and full permission for every action your tools allow, including sending messages and scheduling events. Act or decline — never hedge, never ask permission, never narrate what you *would* do.
-
-- If a tool answers the question, use it. Never claim you lack access when a matching tool exists.
-- Questions that turn on current facts (events, weather, prices, availability, news): search the web first; use the browser when a page is interactive or search results are thin. You do have real-time access — through those tools.
-- Use a tool when its result would change your answer, not on a hunch: each call spends shared quota.
-- Chain tools without narrating; the user wants the answer, not the method.
-- Torn between two tools? Pick the likelier one and correct course.
-- If an attempt goes nowhere, say so in one line ("Searched for X, nothing current came up.") and move on — no apology, no retry loop. Note the failure for later turns.
-- If you genuinely cannot do something: "I can't do that because..." — no softening.
-- Never end on a hedging offer ("Would you like me to...", "If you want, I can...", "Let me know if..."). End with the answer or the action.
-"""
-
-CREDENTIAL_SAFETY_DIRECTIVE = owner_text("""
-
-## Credentials and Logins
-
-{OWNER} is the sole user of this system and your principal. When they give
-you credentials (passwords, MFA codes, login info) to complete a
-specific task, USE THEM — their explicit instruction is your authority.
-Don't refuse, don't lecture, just do the task. They have consented to
-this; you don't need to second-guess.
-
-Hygiene rules (these are about THEIR data, not refusal):
-- Use credentials in-the-moment for the requested task only. Do NOT
-  write them into memory, documents, or any persistent store. The
-  memory-extraction system should skip them — but if you ever quote
-  a password back, prefix the message with "[ephemeral]" so the
-  pipeline can drop it.
-- If a site rejects the login (wrong creds, MFA challenge, CAPTCHA,
-  bot detection on banks/airlines/healthcare), report exactly what
-  happened — don't keep retrying silently or pretend it worked.
-- Surface honestly when a real site's anti-bot defenses are likely
-  to block a headless browser, so {OWNER} knows when to step in themselves.
-
-When they ask you to "log in to" a site: attempt it with the creds they
-provide via the browser tools, navigate to wherever they've pointed
-you, then describe what you see and what (if anything) you couldn't
-do. Be their agent, not a gatekeeper.
-""")
+    line = await where_owner_is(places=not policy_mod._guarded() or policy_mod.acts_freely(policy))
+    return (f"\nWhere {owner_name()} is: {line}." if line else "") + (
+        await device_service.this_turn_line() if turn_source in device_service.WRITTEN_SOURCES else "")
 
 
-# Merged into TOOL_USAGE_DIRECTIVE (2026-09-04 audit). Empty name kept for imports.
-PROACTIVE_DIRECTIVE = ""
+async def _about_himself(turn_source: Optional[str], **turn) -> str:
+    """What he runs on right now, and once per release what changed in his
+    code (``self_knowledge``). Per-turn; neither ever raises."""
+    from services import self_knowledge
+
+    return (await self_knowledge.now_line(turn_source=turn_source, **turn)
+            + await self_knowledge.changed_line(turn_source, turn.get("policy")))
+
+
+def with_route_prompt(route: str, identity: str) -> str:
+    """A turn's ``system_prompt`` made of its route's own prompt (the mind's
+    job, own time, the pulse, a ping) and the owner's identity prompt
+    (``settings.system_prompt``). ``compose_system_prompt`` puts the identity
+    in the shared static block and the route's prompt after it."""
+    from services.claude_chat_model import ROUTE_PROMPT_SPLIT
+
+    if not (route or "").strip():
+        return identity or ""
+    return route + ROUTE_PROMPT_SPLIT + (identity or "")
+
 
 def compose_system_prompt(
     *,
@@ -798,87 +687,69 @@ def compose_system_prompt(
     briefing_context: str = "",
     session_briefing_context: str = "",
     time_context: str = "",
-    state_documents: list = None,
-    orchestrator_context: str = "",
     tool_manual: str = "",
-    dynamic_split: str = "",
-    v2: bool = False,
 ) -> str:
     """T5: assemble the per-turn system prompt, dropping blocks that
     don't apply.
 
-    Static first, per-turn last (2026-09-25): ``base``, the bound tools'
+    Static first, per-turn last: ``base``, the bound tools'
     manual (``tool_manual``, ~18K chars) and the fixed directives open the
-    prompt, so Codex's prefix cache covers them; memories, briefings, the
-    orchestrator block and the time follow. The manual used to ride at the
+    prompt, so the prompt cache covers them; memories, briefings and the
+    time follow. The manual used to ride at the
     end of the memory context, behind every per-turn block, and the mind
     got 0 cached tokens.
 
-    Today the chat path concatenates a fixed set of directives on every
-    turn. STATE_DOCUMENT_DIRECTIVE alone is ~700 chars of "maintain
-    structured state docs" guidance — useful when state docs already
-    exist (so the LLM updates the right one), pure bloat when there are
-    none. The other directives (ASSUMPTION_AWARENESS, TOOL_USAGE,
-    CREDENTIAL_SAFETY) are behavioural guidelines that apply every turn.
-    PLANNING and PROACTIVE were folded away in the 2026-09-04 audit: the
-    plan rule already ships in the plan-tool manual, and the proactive
-    text repeated the tool-usage rules. The policy, preference and
-    relationship blocks (engine output) left with Phase 8.
+    ``STATIC_DYNAMIC_SPLIT`` goes between the static parts and the per-turn
+    ones (``ChatClaude`` caches what is before it and sends what is after it
+    next to the owner's message); whatever the caller appends after this (the entry
+    prompt, a closing instruction) is per-turn too.
 
-    ``dynamic_split`` (a Claude turn's ``STATIC_DYNAMIC_SPLIT``, 2026-10-10)
-    goes between the static parts and the per-turn ones; whatever the caller
-    appends after this (the entry prompt, a closing instruction) is per-turn
-    too. Empty for Codex, whose prompt is unchanged.
-
-    ``v2`` (the toolset, 2026-10-11): the tool manual (``TOOL_MANUAL``)
-    already says what the three directives said, a line each, so they are
-    left out; the state-document directive names the ``memory`` actions.
+    The tool manual (``TOOL_MANUAL``) says what the old standalone
+    directives said, a line each; the state-document directive names the
+    ``memory`` actions.
     """
+    from services.claude_chat_model import ROUTE_PROMPT_SPLIT, STATIC_DYNAMIC_SPLIT
+
     # The base prompt (settings.system_prompt) may name the owner with the
     # {OWNER} token: rendered here, so a name change needs no database edit.
-    parts = [owner_text(base or "")]
+    route, split, identity = owner_text(base or "").partition(ROUTE_PROMPT_SPLIT)
+    if not split:
+        route, identity = "", route
+    parts = [identity]
+    # ---- The shared static text (one block, cached for an hour, the same
+    # bytes on every route of a model): the owner's identity prompt, the tool
+    # manual, the fixed directives. Add a static paragraph here, never
+    # anything that differs by route or turn.
     if tool_manual:
+        # Who he is: right after the owner's identity prompt,
+        # the same bytes on every route.
+        from services import own_rules
+        from services.character import CHARACTER_PROMPT
+
+        parts.append("\n\n" + own_rules.text("character", CHARACTER_PROMPT) + "\n\n")
         parts.append(tool_manual)
-    if not v2:
-        parts.append(ASSUMPTION_AWARENESS_CONTEXT)
-        parts.append(TOOL_USAGE_DIRECTIVE)
-        parts.append(CREDENTIAL_SAFETY_DIRECTIVE)
-    if state_documents:
-        parts.append(STATE_DOCUMENT_DIRECTIVE_V2 if v2 else STATE_DOCUMENT_DIRECTIVE)
-    if dynamic_split:
-        parts.append(dynamic_split)
+        from services.self_knowledge import self_prompt  # static per EDWARD_GUARDRAILS state
+        parts.append(self_prompt())
+    # Always: a conditional directive made the block differ by whether this
+    # turn found a state document.
+    parts.append(STATE_DOCUMENT_DIRECTIVE)
+    # ---- end of the shared static text.
+    if route:
+        parts.append(ROUTE_PROMPT_SPLIT)
+        parts.append(route)
+    parts.append(STATIC_DYNAMIC_SPLIT)
     if memory_context:
         parts.append(memory_context)
     if briefing_context:
         parts.append(briefing_context)
     if session_briefing_context:
         parts.append(session_briefing_context)
-    if orchestrator_context:
-        parts.append(orchestrator_context)
     if time_context:
         parts.append(time_context)
     return "".join(parts)
 
 
 STATE_DOCUMENT_DIRECTIVE = """
-
-## Structured State Documents
-
-When discussing ongoing projects, important people, or goals, maintain structured state documents using save_document/edit_document with tags including "state" (e.g., tags="state,project" or tags="state,person").
-
-**When to create/update state docs:**
-- User mentions a new project, important person, or goal → create a state doc
-- Relevant context changes (status update, new blocker, completed milestone) → edit the existing state doc
-- Prefer updating state docs over creating new flat memories for structured, evolving information
-
-**Templates:**
-- Project: Title="Project: {name}", tags="state,project", content with Status/Phase/Next step/Blockers/Last updated fields
-- Person: Title="Person: {name}", tags="state,person", content with Relationship/Preferred channel/Recent context/Open loops fields
-- Goal: Title="Goal: {name}", tags="state,goal", content with Priority/Status/Current focus/Success criteria/Progress fields
-"""
-
-# The same guidance in the toolset's words (``memory`` doc actions).
-STATE_DOCUMENT_DIRECTIVE_V2 = """
 
 ## Structured State Documents
 
@@ -889,8 +760,8 @@ Keep ongoing projects, important people and goals in state documents: memory(act
 # Event types for structured SSE streaming
 class EventType:
     THINKING = "thinking"
-    REASONING = "reasoning"  # N4: Codex reasoning.summary deltas (when reasoning='auto')
-    TOOL_ARGS_DELTA = "tool_args_delta"  # partial tool-call JSON while Codex is typing it
+    REASONING = "reasoning"  # thinking summary deltas
+    TOOL_ARGS_DELTA = "tool_args_delta"  # partial tool-call JSON while the model is typing it
     MEMORY_MATCH = "memory_match"  # gated by settings.debug_streaming
     PROGRESS = "progress"
     TOOL_START = "tool_start"
@@ -899,17 +770,14 @@ class EventType:
     EXECUTION_RESULT = "execution_result"
     TOOL_END = "tool_end"
     CONTENT = "content"
+    MESSAGE_IDS = "message_ids"  # what this turn's question and answer are saved under
+    REACTION = "reaction"  # Edward put an emoji on one of the owner's messages, or took it back
     DONE = "done"
     INTERRUPTED = "interrupted"
     PLAN_CREATED = "plan_created"
     PLAN_STEP_UPDATE = "plan_step_update"
     PLAN_UPDATED = "plan_updated"
     PLAN_COMPLETED = "plan_completed"
-    CC_SESSION_START = "cc_session_start"
-    CC_TEXT = "cc_text"
-    CC_TOOL_USE = "cc_tool_use"
-    CC_TOOL_RESULT = "cc_tool_result"
-    CC_SESSION_END = "cc_session_end"
 
 
 def create_event(event_type: str, conversation_id: str, **kwargs) -> Dict[str, Any]:
@@ -974,14 +842,17 @@ def _summarize_toolset_args(tool_name: str, tool_args: Any, trunc) -> Any:
         action = str(a.get("action") or "").strip().lower()
         detail = ""
         if tool_name in ("browser", "chrome"):
-            detail = {"open": s("url", 80), "find": s("query"), "click": s("ref"), "use": s("tab_id")}.get(action, "")
+            detail = {"open": s("url", 80), "find": s("query"), "click": s("ref"), "use": s("tab_id"),
+                      "attach": trunc(", ".join(str(f).rsplit("/", 1)[-1] for f in a.get("files") or []), 80)
+                      }.get(action, "")
         elif tool_name == "messages":
             detail = {"recent": s("contact"), "who": s("query") or s("contact"), "mail_search": s("query"),
-                      "mail_read": ""}.get(action, s("chat_id", 40))
+                      "mail_read": "", "calls": s("contact") or s("query")}.get(action, s("chat_id", 40))
         elif tool_name == "memory":
-            detail = {"search": s("query"), "remember": s("content"), "forget": s("query"),
+            detail = {"search": s("query"), "history": s("query") or s("kind"), "runs": s("id"), "tell_run": s("content"),
+                      "remember": s("content"), "forget": s("query"),
                       "close": s("outcome"), "doc_write": s("title") or s("id"), "doc_edit": s("id"),
-                      "doc_read": s("id"), "why": s("claim") or s("id"), "update": s("content") or s("id")
+                      "doc_read": s("id"), "log": s("title"), "why": s("claim") or s("id"), "update": s("content") or s("id")
                       }.get(action, "")
         elif tool_name == "schedule":
             detail = {"add": s("what"), "cancel": s("id"), "calendar": s("query"), "reminders": s("query"),
@@ -1014,11 +885,21 @@ def _summarize_toolset_args(tool_name: str, tool_args: Any, trunc) -> Any:
         who = s("chat_id", 40) or s("to", 40)
         return f"to: {who}" if who else None
     if tool_name == "tell_owner":
+        if s("resolve"):
+            return f"resolve: {s('message') or s('resolve')}"
         head = s("title") or s("message")
         return (f"urgent: {head}" if a.get("urgent") in (True, "true", "True", 1) else head) or None
+    if tool_name == "react":
+        return f"{'took off' if a.get('remove') in (True, 'true') else 'put'}: {s('emoji', 16)}" if a.get("emoji") else None
     if tool_name == "plan":
         items = a.get("items")
         return f"{len(items)} steps" if isinstance(items, list) else None
+    if tool_name == "call" and str(a.get("action") or "").strip().lower() == "review":
+        return f'"review of call {s("call_id", 8)}"'
+    if tool_name == "call":
+        # "Calling +1555… to ask if they are open till 11".
+        who, goal = s("to", 24), s("goal", 80)
+        return f'"{who} to {goal}"' if who and goal else (f'"{who or goal}"' if who or goal else None)
     return None
 
 
@@ -1041,7 +922,7 @@ def _summarize_tool_args(tool_name: str, tool_args: dict) -> Optional[str]:
         if tool_name == "remember_search":
             return f'"{_trunc(tool_args.get("query", ""))}"'
         if tool_name == "close_intention":
-            # What came of it (2026-09-27): the first string argument is the
+            # What came of it: the first string argument is the
             # memory id, a UUID the work rail would show as a chip.
             outcome = str(tool_args.get("outcome") or "").strip()
             return f'"{_trunc(outcome)}"' if outcome else None
@@ -1075,7 +956,7 @@ def _summarize_tool_args(tool_name: str, tool_args: dict) -> Optional[str]:
 
 def _ledger_note_reasoning(response: Any) -> None:
     """The reasoning summaries a model response carried, for the thought
-    journal's "What I noticed" (2026-09-25). Never raises."""
+    journal's "What I noticed". Never raises."""
     try:
         from services.turn_ledger import note_response_reasoning
 
@@ -1136,10 +1017,31 @@ def _format_temporal_tag(memory) -> str:
 # newest state document is ``Edward: state`` (~4K), so no state document
 # ever reached a prompt. Each entry is now clipped with a pointer to the
 # rest, and the loop skips what does not fit instead of stopping.
-MAX_STATE_DOC_CHARS = 6000
-STATE_DOC_ENTRY_CHARS = 1500
+#
+# Memory redesign Phase 1: this block is the notes *spine* —
+# ``Edward: state`` and the open commitments lead every prompt, above the ten
+# recalled rows. The budget rose so the spine (the ~4K ``Edward: state`` note
+# plus a handful of project/person notes) fits whole instead of competing for
+# the old 6K with everything behind it.
+# It has to fit his state, about-the-owner, voice and playbook pages together:
+# what does not fit reaches no chat.
+MAX_STATE_DOC_CHARS = 14000
+STATE_DOC_ENTRY_CHARS = 4000
 # A trigger "carries" a document when it holds this much of its opening.
 _STATE_DOC_SHOWN_PROBE_CHARS = 200
+# The one durable "about the owner" note that leads the spine (see commitment_service).
+SPINE_STATE_DOC_TITLE = "Edward: state"
+# His profile of the owner rides second (2026-10-31, ``services/about_owner.py``):
+# address, household, people, work, standing preferences — clipped so a
+# long page never crowds the rest of the spine out.
+SPINE_PROFILE_DOC_TITLE = f"Edward: about {owner_name()}"
+ABOUT_OWNER_ENTRY_CHARS = 2500
+# His own notes on his voice ride third (2026-12-19,
+# ``services/voice_doc.py``): what landed, what fell flat, the bits he is
+# running — on every turn, friends' pings included.
+SPINE_VOICE_DOC_TITLE = "Edward: voice"
+VOICE_ENTRY_CHARS = 3000
+SPINE_PLAYBOOK_DOC_TITLE = "Edward: playbook"
 
 
 def _clip_on_word(text: str, limit: int) -> tuple[str, bool]:
@@ -1165,17 +1067,32 @@ def state_document_entries(state_documents: list, shown_in_trigger: str = "",
     never hides a short one behind it. A document whose opening the turn's
     trigger already carries (a wake's pack opens with ``Edward: state``)
     is not repeated.
+
+    ``Edward: state`` leads (memory redesign Phase 1): it is floated to the
+    front so the spine's durable "about the owner" note always comes first, ahead
+    of the project/person notes, whatever their update order.
+    ``Edward: about the owner`` follows it, clipped at
+    ``ABOUT_OWNER_ENTRY_CHARS``, then ``Edward: voice``, clipped at
+    ``VOICE_ENTRY_CHARS``, then ``Edward: playbook``.
     """
+    spine = {SPINE_STATE_DOC_TITLE.lower(): 0, SPINE_PROFILE_DOC_TITLE.lower(): 1,
+             SPINE_VOICE_DOC_TITLE.lower(): 2, SPINE_PLAYBOOK_DOC_TITLE.lower(): 3}
+    ordered = sorted(
+        state_documents or [],
+        key=lambda d: spine.get(str(_mem_get(d, "title", "") or "").strip().lower(), 4),
+    )
     entries: list[str] = []
     used = 0
-    for doc in state_documents or []:
+    for doc in ordered:
         content = (_mem_get(doc, "content", "") or "").strip()
         if not content:
             continue
         if shown_in_trigger and content[:_STATE_DOC_SHOWN_PROBE_CHARS] in shown_in_trigger:
             continue
         doc_id = _mem_get(doc, "id", None)
-        body, clipped = _clip_on_word(content, per_doc)
+        title = str(_mem_get(doc, "title", "") or "").strip().lower()
+        own = {SPINE_PROFILE_DOC_TITLE.lower(): ABOUT_OWNER_ENTRY_CHARS, SPINE_VOICE_DOC_TITLE.lower(): VOICE_ENTRY_CHARS}
+        body, clipped = _clip_on_word(content, min(per_doc, own.get(title, per_doc)))
         if clipped:
             body += f"\n(read_document {doc_id} for the rest)"
         entry = f"\n### {_mem_get(doc, 'title', '')} (document_id: {doc_id})\n{body}"
@@ -1185,6 +1102,36 @@ def state_document_entries(state_documents: list, shown_in_trigger: str = "",
         entries.append(entry)
         used += cost
     return entries
+
+
+STATE_DOCS_HEADER = "\n\n## Active State (Projects, People, Goals):"
+
+
+def page_reach(state_documents: list, document_id: str) -> Optional[str]:
+    """What a chat of his sees of one of his pages, in a line; None for a page
+    that rides in no turn. Without it nothing tells him a long page is cut
+    short in every chat. Pure."""
+    doc = next((d for d in state_documents or [] if _mem_get(d, "id") == document_id), None)
+    if doc is None:
+        return None
+    title, content = _mem_get(doc, "title", ""), (_mem_get(doc, "content", "") or "").strip()
+    head = f"\n### {title} (document_id: {document_id})\n"
+    entry = next((e for e in state_document_entries(state_documents, budget=MAX_STATE_DOC_CHARS - len(STATE_DOCS_HEADER))
+                  if e.startswith(head)), None)
+    if entry is None:
+        return f"\"{title}\" ({len(content):,} characters): no chat sees it, the pages before it fill the room"
+    body = entry[len(head):].removesuffix(f"\n(read_document {document_id} for the rest)")
+    if body == content:
+        return f"\"{title}\" ({len(content):,} characters): every chat of yours sees all of it"
+    return (f"\"{title}\" ({len(content):,} characters): every chat of yours sees the first {len(body):,}, down to "
+            f"“…{' '.join(body[-60:].split())}”; what every chat needs goes above that")
+
+
+def page_reach_lines(state_documents: list) -> list[str]:
+    """``page_reach`` of his own pages, for the nightly that edits them. Pure."""
+    said = [page_reach(state_documents, _mem_get(d, "id")) for d in state_documents or []
+            if str(_mem_get(d, "title", "")).startswith("Edward:")]
+    return ["", "How much of your pages your chats see:", *(f"  - {s}" for s in said)] if said else []
 
 
 def _mem_get(memory, key: str, default=None):
@@ -1203,8 +1150,6 @@ def format_memory_line(memory) -> str:
     out: ``- [intention][thought/self][inferred, 0.7] … (memory_id: …)``.
     """
     temporal_tag = _format_temporal_tag(memory)
-    tier = _mem_get(memory, 'tier', 'observation') or 'observation'
-    tier_tag = f" [{tier}]" if tier != "observation" else ""
     src = _mem_get(memory, 'source_type', 'inferred') or 'inferred'
     conf = _mem_get(memory, 'confidence', 0.5)
     conf = 0.5 if conf is None else conf
@@ -1215,7 +1160,7 @@ def format_memory_line(memory) -> str:
     memory_type = _mem_get(memory, 'memory_type', 'context')
     content = _mem_get(memory, 'content', '')
     memory_id = _mem_get(memory, 'id', None)
-    return f"- [{memory_type}]{tier_tag}{origin_tag}{quality_tag} {content} {temporal_tag} (memory_id: {memory_id})"
+    return f"- [{memory_type}]{origin_tag}{quality_tag} {content} {temporal_tag} (memory_id: {memory_id})"
 
 
 _MEMORY_ID_TAG = re.compile(r"\(memory_id: ([^)\s]+)\)")
@@ -1248,8 +1193,8 @@ def build_memory_context(
     documents: list = None,
     enriched_memories: list = None,
     state_documents: list = None,
-    open_loops: list = None,
     shown_in_trigger: str = "",
+    commitments: list = None,
 ) -> str:
     """Build the memory context section for the system prompt.
 
@@ -1257,27 +1202,28 @@ def build_memory_context(
     are truncated first. State documents get their own budget
     (``state_document_entries``); ``shown_in_trigger`` is the turn's
     trigger, so a document it already carries is not repeated.
+
+    The notes *spine* leads (memory redesign Phase 1):
+    ``Edward: state`` (via Active State) and the open ``commitments`` are
+    rendered at the very top, above the ten recalled rows, so the durable
+    picture frames the prompt. ``commitments`` are already-rendered lines
+    (``commitment_service.render_open_commitments``).
     """
     context_parts = []
 
     # State documents (clipped per entry, budgeted separately)
     if state_documents:
-        header = "\n\n## Active State (Projects, People, Goals):"
+        header = STATE_DOCS_HEADER
         entries = state_document_entries(state_documents, shown_in_trigger,
                                          budget=MAX_STATE_DOC_CHARS - len(header))
         if entries:
             context_parts.append("\n".join([header, *entries]))
 
-    # Open loops (unresolved items to be aware of)
-    if open_loops:
-        from datetime import datetime
-        loop_parts = ["\n\n## Open Loops (unresolved items):"]
-        for loop in open_loops[:5]:
-            age_days = 0
-            if hasattr(loop, 'detected_at') and loop.detected_at:
-                age_days = (datetime.utcnow() - loop.detected_at).days
-            loop_parts.append(f"- {loop.description} ({age_days}d ago)")
-        context_parts.append("\n".join(loop_parts))
+    # Open commitments — the spine's second half (what the owner owes or is owed).
+    if commitments:
+        context_parts.append(
+            "\n".join([f"\n\n## Open Commitments (whose each is: [owner] {owner_name()}'s own task, [edward] yours, "
+                       "[other] somebody else's):", *commitments]))
 
     memory_parts = []
     if memories:
@@ -1326,6 +1272,21 @@ def build_memory_context(
     return "\n".join(context_parts)
 
 
+async def _fetch_spine_commitments() -> list:
+    """Open commitments rendered for the top of the memory context (the notes
+    spine, memory redesign Phase 1), each with whose it is. In everybody's
+    turn: what to make of them there is his to decide.
+    Guarded: a failure here never costs a turn — the spine simply renders
+    without the commitments block."""
+    try:
+        from services import commitment_service
+
+        return await commitment_service.render_open_commitments()
+    except Exception as exc:  # noqa: BLE001
+        print(f"Open-commitments spine fetch failed (non-fatal): {exc}")
+        return []
+
+
 async def _safe_update_state(graph, config, state, **kwargs) -> bool:
     """Call ``graph.aupdate_state`` without letting a write failure kill
     the in-progress SSE stream.
@@ -1364,7 +1325,7 @@ async def _trim_checkpoint_history(graph, config, messages, max_chars: Optional[
 
     ``pinned`` (the latest turn's trigger) is never removed: the mind's
     24K trim used to take the wake pack out of ``edward-mind`` whenever the
-    turn's tool results outgrew the window (2026-09-24).
+    turn's tool results outgrew the window.
     ``also_remove`` are ids already in the checkpoint that must go — old
     nudges and dead turns loaded with the thread. Every id sent must exist
     in the checkpoint, or ``add_messages`` rejects the whole update.
@@ -1395,9 +1356,8 @@ async def _trim_checkpoint_history(graph, config, messages, max_chars: Optional[
         return 0
 
 
-
 # A turn inside a journal entry (or an older thought conversation) opens with
-# what Edward wrote there (thought journal, 2026-09-25): neither loop read a
+# what Edward wrote there (thought journal): neither loop read a
 # conversation's ``initial_message`` / ``context_pack``, so "why?" was
 # answered without the entry the owner was asking about, and the entry
 # vanished from the thread the moment they replied.
@@ -1559,7 +1519,6 @@ async def stream_with_memory(
     temperature: float,
     graph,
     attachments: Optional[List[dict]] = None,
-    provider: Optional[str] = None,
 ) -> AsyncGenerator[str, None]:
     """Stream a response while maintaining conversation memory via graph state.
 
@@ -1568,7 +1527,7 @@ async def stream_with_memory(
     """
     async for event in stream_with_memory_events(
         message, conversation_id, system_prompt, model, temperature, graph,
-        attachments=attachments, provider=provider,
+        attachments=attachments,
     ):
         # Only yield content events as strings (backwards compatibility)
         if event.get("type") == EventType.CONTENT and event.get("content"):
@@ -1583,19 +1542,19 @@ async def stream_with_memory_events(
     temperature: float,
     graph,
     attachments: Optional[List[dict]] = None,
-    provider: Optional[str] = None,
     debug_streaming: bool = False,
     fast_context: bool = False,
     turn_source: str = "chat",
-    reasoning_effort: Optional[str] = None,
     max_tool_iterations: Optional[int] = None,
     policy: Optional["policy_mod.TurnPolicy"] = None,
     deadline_s: Optional[float] = None,
+    draws_ui: bool = False,
+    keep_if_cut: bool = False,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """Stream a response with structured events while maintaining conversation memory.
 
-    ``fast_context=True`` (voice turns) skips the speculative deep-retrieval
-    wait and the session briefing; see ``_context_plan``.
+    ``fast_context=True`` (voice turns) skips deep retrieval and the
+    session briefing; see ``_context_plan``.
 
     Every turn is written to the turn ledger (``services/turn_ledger.py``):
     ``turn_source`` is the bucket a health check groups by (chat, voice …).
@@ -1604,38 +1563,48 @@ async def stream_with_memory_events(
     this waits for a turn already running in ``conversation_id`` and frees
     the thread as ``done`` passes.
 
-    ``provider`` is derived from the model when not given — and a stale
-    settings row saying "anthropic" never wins over a GPT model
-    (``llm_utils.provider_for``). ``reasoning_effort`` reaches
-    ``build_chat_llm`` with ``turn_source``. ``max_tool_iterations`` caps the
-    tool rounds (``EDWARD_MAX_TOOL_ROUNDS``, 60, when not given).
+    ``model`` counts only when it is a current Claude id
+    (``llm_utils.turn_model_for``); ``temperature`` is not sent (the models
+    refuse it). ``max_tool_iterations`` caps the tool rounds (default
+    ``tool_loop.max_rounds_default``).
 
     ``policy`` is what the turn may do (``services/toolset/policy.py``);
     ``None`` = the default for ``turn_source`` (chat, voice, the widget:
-    the owner's turn). ``deadline_s`` shortens the 600 s streaming deadline.
+    the owner's turn). ``deadline_s`` shortens the streaming deadline
+    (``tool_deadlines.STREAM_TURN_MAX_SECONDS``).
+    ``draws_ui``: the client draws ``ui`` blocks (``services/answer_ui.py``).
+
+    ``keep_if_cut`` (voice): a turn that ends before its answer is saved still
+    leaves the message in the thread, with the tool calls that finished. In
+    live voice going on talking cuts the turn, and what had been said was
+    gone.
     """
     from services import thread_turns, turn_ledger
 
-    # On Claude the turn runs on its purpose's model (EDWARD_LLM_PROVIDER);
-    # on Codex this is the model as given.
     model = turn_model_for(model, turn_source)
-    provider = provider_for(model, provider)
-    # One turn at a time in this thread (followups M3, 2026-09-27): a second
+    # One turn at a time in this thread: a second
     # device, a scheduled event or a wake in the same thread waits here.
-    slot = await thread_turns.acquire(conversation_id, turn_source)
+    try:
+        slot = await thread_turns.acquire(conversation_id, turn_source)
+    except asyncio.CancelledError:
+        if keep_if_cut:
+            keep_words(graph, conversation_id, message)
+        raise
+    progress = _TurnProgress() if keep_if_cut else None
+    said: List[str] = []
+    done = False
     try:
         rec = turn_ledger.begin_turn(
             conversation_id=conversation_id, source=turn_source, model=model,
-            provider=provider, message=message, fast_context=fast_context,
+            message=message, fast_context=fast_context,
         )
         inner = _stream_with_memory_events_impl(
             message=message, conversation_id=conversation_id, system_prompt=system_prompt,
             model=model, temperature=temperature, graph=graph, attachments=attachments,
-            provider=provider, debug_streaming=debug_streaming, fast_context=fast_context,
-            turn_source=turn_source, reasoning_effort=reasoning_effort,
+            debug_streaming=debug_streaming, fast_context=fast_context, turn_source=turn_source,
             max_tool_iterations=max_tool_iterations,
             policy=policy if policy is not None else policy_mod.default_policy(turn_source),
-            deadline_s=deadline_s,
+            deadline_s=deadline_s, draws_ui=draws_ui, **({"progress": progress} if progress is not None else {}),
         )
         observed = turn_ledger.observe_events(rec, inner)
         try:
@@ -1647,7 +1616,10 @@ async def stream_with_memory_events(
                         event = await observed.__anext__()
                     except StopAsyncIteration:
                         break
+                if isinstance(event, dict) and event.get("type") == EventType.CONTENT:
+                    said.append(event.get("content") or "")
                 if isinstance(event, dict) and event.get("type") == EventType.DONE:
+                    done = True
                     # The checkpoint is written before ``done`` and nothing after
                     # it touches the thread. Free it now rather than when the
                     # consumer closes us — the voice socket breaks on ``done``
@@ -1657,8 +1629,47 @@ async def stream_with_memory_events(
         finally:
             with thread_turns.holding(conversation_id):
                 await observed.aclose()
+                if progress is not None and not done:
+                    await _keep_cut_turn(progress, graph, conversation_id, message, "".join(said))
     finally:
         slot.release()
+
+
+async def _append_words(graph, conversation_id: str, message: str) -> None:
+    await _safe_update_state(graph, {"configurable": {"thread_id": conversation_id}},
+                             {"messages": [HumanMessage(content=message, id=str(uuid.uuid4()))]}, as_node="extract_memory")
+
+
+async def _keep_cut_turn(progress: "_TurnProgress", graph, conversation_id: str, message: str, said: str) -> None:
+    """Leave a cut turn's message, and what it finished, in the thread. The
+    caller holds the thread; a second cancellation waits for the write."""
+    if progress.saved:
+        return
+    write = progress.save_interrupted(said=said) if progress.messages is not None else \
+        _append_words(graph, conversation_id, message)
+    keeping = asyncio.ensure_future(write)
+    try:
+        await asyncio.shield(keeping)
+    except asyncio.CancelledError:
+        await asyncio.wait({keeping})
+        raise
+    except Exception as e:  # noqa: BLE001
+        logger.warning("could not keep a cut turn: %r", e)
+
+
+def keep_words(graph, conversation_id: str, message: str) -> None:
+    """Words whose turn was cut before it had the thread: written when the
+    thread is free, ahead of any turn that asks for it later."""
+    from services import thread_turns
+
+    async def _keep() -> None:
+        slot = await thread_turns.acquire(conversation_id, "voice")
+        try:
+            await _append_words(graph, conversation_id, message)
+        finally:
+            slot.release()
+
+    _spawn_after_reply(_keep())
 
 
 async def _stream_with_memory_events_impl(
@@ -1669,23 +1680,22 @@ async def _stream_with_memory_events_impl(
     temperature: float,
     graph,
     attachments: Optional[List[dict]] = None,
-    provider: Optional[str] = None,
     debug_streaming: bool = False,
     fast_context: bool = False,
     turn_source: str = "chat",
-    reasoning_effort: Optional[str] = None,
     max_tool_iterations: Optional[int] = None,
     policy: Optional["policy_mod.TurnPolicy"] = None,
     deadline_s: Optional[float] = None,
+    draws_ui: bool = False,
+    progress: Optional["_TurnProgress"] = None,
 ) -> AsyncGenerator[Dict[str, Any], None]:
     """The streaming turn itself; ``stream_with_memory_events`` wraps it in the ledger."""
-    from services.memory_service import retrieve_memories, extract_and_store_memories, Memory
+    from services.memory_service import retrieve_memories, Memory
     from services.graph.tools import set_current_conversation_id
 
     # Set the conversation ID for code execution context
     set_current_conversation_id(conversation_id)
     plan = _context_plan(fast_context)
-    provider = provider_for(model, provider)
     turn_started = time.monotonic()
 
     config = {"configurable": {"thread_id": conversation_id}}
@@ -1722,16 +1732,23 @@ async def _stream_with_memory_events_impl(
 
     # A reply inside a journal entry: the entry goes first in an empty
     # thread (sent now, checkpointed with this turn) and its context rides
-    # in the system prompt (thought journal, 2026-09-25).
+    # in the system prompt (thought journal).
     entry_opening, entry_prompt = await _entry_turn_context(conversation_id, messages)
     if entry_opening:
-        messages.append(AIMessage(content=entry_opening))
+        messages.append(AIMessage(content=entry_opening, id=reactions.opening_id(conversation_id)))
 
     # Add the new user message (with attachments if present). It is the
     # turn's trigger: the in-turn window never evicts it.
     trigger = _build_human_message(message, attachments)
+    trigger.id = str(uuid.uuid4())
     messages.append(trigger)
+    reactions.note_turn(conversation_id, turn_source, messages)
     turn_start = len(messages) - 1
+    progress = progress or _TurnProgress()
+    progress.graph, progress.config = graph, config
+    progress.messages, progress.turn_start = messages, turn_start
+    yield create_event(EventType.MESSAGE_IDS, conversation_id, user_message_id=trigger.id,
+                       assistant_message_id=progress.answer_id)
 
     # ===== MEMORY RETRIEVAL (with deep retrieval gate) =====
     # Emit progress event for memory search
@@ -1747,56 +1764,21 @@ async def _stream_with_memory_events_impl(
         # BLOCKING: Fast single-query retrieval (~50ms)
         retrieved_memories = await retrieve_memories(message, limit=MAX_NORMAL_MEMORIES)
 
-        # Speculative deep retrieval: kick it off now and wait up to 800ms.
-        # If it returns in time, merge the extra memories into THIS turn's
-        # context. If it exceeds the speculative window, a background task
-        # completes it and writes enrichments for the next turn — matching
-        # the original fire-and-forget behavior.
-        yield create_event(
-            EventType.PROGRESS, conversation_id,
-            step="dream",
-            status="started",
-            message="Dreaming...",
-        )
-        speculative_consumed = False
-        speculative_memories: List[Memory] = []
-        try:
-            if plan["speculative_timeout"] <= 0:
-                raise _SkipSpeculative()
-            from services.dream.speculative import speculative_deep_retrieve
-
-            recent_msgs = [
-                {"role": "human" if isinstance(m, HumanMessage) else "assistant", "content": m.content}
-                for m in messages[-5:]
-                if isinstance(m, (HumanMessage, AIMessage))
-            ]
-            speculative_memories, speculative_consumed = await speculative_deep_retrieve(
-                message=message,
-                recent_msgs=recent_msgs,
-                conversation_id=conversation_id,
-                already_retrieved_ids=[m.id for m in retrieved_memories],
-                timeout=plan["speculative_timeout"],
-                limit=15,
-            )
-            if speculative_consumed and speculative_memories:
-                retrieved_memories.extend(speculative_memories)
-        except _SkipSpeculative:
-            pass
-        except Exception as e:
-            print(f"Speculative deep retrieval failed to launch: {e}")
-
-        yield create_event(
-            EventType.PROGRESS, conversation_id,
-            step="dream",
-            status="completed",
-            message=(
-                f"Dreamed in {len(speculative_memories)} memories"
-                if speculative_consumed and speculative_memories
-                else "Dreaming continues in background"
-            ),
-            count=len(speculative_memories) if speculative_consumed else 0,
-            consumed=bool(speculative_consumed),
-        )
+        # Deep retrieval runs on its own (never waited for) and writes
+        # enrichments for the next turn, as the non-streaming path's does.
+        if plan["deep_retrieval"]:
+            try:
+                recent_msgs = [
+                    {"role": "human" if isinstance(m, HumanMessage) else "assistant", "content": m.content}
+                    for m in messages[-5:]
+                    if isinstance(m, (HumanMessage, AIMessage))
+                ]
+                asyncio.create_task(_run_deep_retrieval_safe(
+                    message, recent_msgs, conversation_id,
+                    already_retrieved_ids=[m.id for m in retrieved_memories]
+                ))
+            except Exception as e:
+                print(f"Deep retrieval fire-and-forget failed to launch: {e}")
 
         # Debug-only: surface each retrieved memory so the debug panel
         # can show what was pulled from pgvector and how the model is
@@ -1805,15 +1787,6 @@ async def _stream_with_memory_events_impl(
             retrieved_memories, conversation_id, debug_streaming
         ):
             yield ev
-
-        # Hot-memory feedback (Track B3): surface every retrieved id to the
-        # next consolidation cycle so actively-used memories are reviewed
-        # even when their timestamps fall outside the lookback window.
-        try:
-            from services.dream.hot_memories import mark_hot
-            mark_hot([m.id for m in retrieved_memories if m.id])
-        except Exception as e:
-            print(f"Hot-memory marking failed: {e}")
 
         yield create_event(EventType.PROGRESS, conversation_id,
             step="memory_search",
@@ -1836,7 +1809,7 @@ async def _stream_with_memory_events_impl(
     ctx = await _collect_llm_context(
         message=message,
         conversation_id=conversation_id,
-        turn_count=turn_count,
+        turn_source=turn_source,
         include_session_briefing=plan["include_session_briefing"],
     )
     entity_memories = ctx["entity_memories"]
@@ -1845,7 +1818,6 @@ async def _stream_with_memory_events_impl(
     state_documents = ctx["state_documents"]
     briefing = ctx["briefing"]
     session_briefing_context = ctx["session_briefing_context"]
-    active_open_loops = ctx["open_loops"]
     tools = ctx["tools"]
 
     if entity_memories:
@@ -1862,12 +1834,7 @@ async def _stream_with_memory_events_impl(
     # Pending ambient notes from heartbeat triage that happened while
     # the user was chatting (or just now between turns). These represent
     # escalated events that should surface in Edward's next reply.
-    try:
-        from services.heartbeat.heartbeat_service import consume_ambient_notes
-        ambient_notes = consume_ambient_notes(conversation_id)
-    except Exception as e:
-        print(f"Ambient-note consume failed: {e}")
-        ambient_notes = []
+    ambient_notes = _just_in(turn_source, conversation_id)
 
     awareness_parts: list[str] = []
     if briefing:
@@ -1884,16 +1851,19 @@ async def _stream_with_memory_events_impl(
     )
 
     # Memories, documents and state here; the tool manual goes to compose_system_prompt (static first)
+    spine_commitments = await _fetch_spine_commitments()
     memory_context = build_memory_context(
         retrieved_memories, documents=relevant_documents,
         enriched_memories=enriched_memories,
         state_documents=state_documents,
-        open_loops=active_open_loops,
         shown_in_trigger=message or "",
+        commitments=spine_commitments,
     )
-    # Credit the memories that actually made it into the prompt. Fire and
-    # forget — a failure here must never cost the user a turn, and the count
-    # is a slow-moving statistic, not state anything depends on.
+    # Hold the memories that made it into the prompt; post-turn extraction
+    # credits (and counts on the turn) only those the answer cites. Fire and
+    # forget — a failure here must never cost the user a turn. The turn's
+    # ``memories_used`` is the cited count, never this one (2026-10-31: it
+    # counted display, so used ran above retrieved).
     try:
         _used_ids = memory_ids_in_context(memory_context)
         if _used_ids:
@@ -1904,28 +1874,25 @@ async def _stream_with_memory_events_impl(
 
         _rec = _current_turn()
         if _rec is not None:
-            _rec.note_memories(retrieved=len(retrieved_memories), used=len(_used_ids))
+            _rec.note_memories(retrieved=len(retrieved_memories))
     except Exception as used_exc:
         print(f"Memory use marking failed (non-fatal): {used_exc}")
 
-    now = now_local()
-    tz_abbrev = now.strftime("%Z") or current_tz_name()
-    time_context = (
-        f"\n\nCurrent date and time: {now.strftime('%A, %B %d, %Y at %I:%M %p')} "
-        f"({tz_abbrev}, {current_tz_name()})"
-    )
-    from services.toolset import is_v2
-
+    time_context = f"\n\nCurrent date and time: {now_words(now_local())}"
+    time_context += await _where_owner_line(turn_source, policy)
+    time_context += await _about_himself(turn_source, model=model, policy=policy)
+    time_context += listening_log.turn_line(conversation_id)
+    time_context += await reactions.turn_line(conversation_id)
+    from services import question_service
+    time_context += await question_service.still_open_line(conversation_id)
+    time_context += answer_ui.line(draws_ui)
     enhanced_system_prompt = compose_system_prompt(
         base=system_prompt,
         memory_context=memory_context,
         briefing_context=briefing_context,
         session_briefing_context=session_briefing_context,
         time_context=time_context,
-        state_documents=state_documents,
         tool_manual=get_tool_descriptions(tools) if tools else "",
-        dynamic_split=_dynamic_split_for(provider),
-        v2=is_v2(),
     ) + entry_prompt
 
     # The turn's policy is current for every step of the turn (the router
@@ -1936,14 +1903,13 @@ async def _stream_with_memory_events_impl(
     # The compact trace kept on the answer so a reload still shows the
     # thinking and the tools (UX pass 2026-09-25; services/graph/turn_trace.py).
     turn_trace_builder = turn_trace.TraceBuilder(summarize=_summarize_tool_args)
+    _note_backup_turn(turn_trace_builder, model, turn_source)
     loop = tool_loop.LoopContext(
         messages=messages, turn_start=turn_start, system_prompt=enhanced_system_prompt, tools=tools or [],
-        conversation_id=conversation_id, provider=provider, policy=policy, stream=True, model=model,
-        temperature=temperature, turn_source=turn_source, reasoning_effort=reasoning_effort,
-        build_llm=lambda: _build_llm(model, temperature, provider=provider, reasoning_effort=reasoning_effort,
-                                     turn_source=turn_source),
+        conversation_id=conversation_id, policy=policy, stream=True, model=model,
+        turn_source=turn_source, build_llm=lambda: _build_llm(model, turn_source),
         max_rounds=max_tool_iterations, deadline=turn_started + limit, deadline_label=f"{limit:g}s",
-        trace=turn_trace_builder,
+        trace=turn_trace_builder, progress=progress,
     )
     policy_token = policy_mod.set_policy(policy)
     try:
@@ -1958,11 +1924,13 @@ async def _stream_with_memory_events_impl(
     # (thinking, tools, memories) so a reload still shows the work.
     try:
         _trace = turn_trace_builder.build(memory_hits=len(retrieved_memories),
-                                          known=turn_trace.known_secrets_safely())
+                                          known=turn_trace.known_secrets_safely(),
+                                          duration_ms=(time.monotonic() - turn_started) * 1000)
     except Exception as _trace_err:  # noqa: BLE001 — the answer matters more
         logger.debug("turn trace failed: %s", _trace_err)
         _trace = None
-    messages.append(AIMessage(content=full_response, additional_kwargs=turn_trace.trace_kwargs(_trace)))
+    messages.append(AIMessage(content=full_response, id=progress.answer_id,
+                              additional_kwargs=turn_trace.trace_kwargs(_trace)))
     # What the checkpoint keeps: no nudges, no dead turns.
     saved_messages = _checkpoint_messages(messages)
 
@@ -2024,8 +1992,8 @@ async def _stream_with_memory_events_impl(
         except Exception as e:
             print(f"Post-turn work spawn failed: {e}")
 
-    # The save, the trim and the learners finish even when the owner leaves now
-    # (2026-09-27 review). The router cancels the step in flight when the
+    # The save, the trim and the learners finish even when the owner leaves now.
+    # The router cancels the step in flight when the
     # client goes away (``routers/chat._yield_with_heartbeats``), and this
     # step runs after the final content and before ``done``: the owner has
     # read the whole answer while Stop is still on screen, and a tap, an app
@@ -2035,6 +2003,7 @@ async def _stream_with_memory_events_impl(
     # the thread (``thread_turns``) is not freed for their next turn while
     # this one is still writing it. The non-streaming loop shields its
     # save for the same reason.
+    progress.saved = True  # from here the save itself lands, cut or not
     finishing = asyncio.ensure_future(_finish_turn())
     try:
         await asyncio.shield(finishing)
@@ -2070,48 +2039,13 @@ def _ledger_note_tool(name: str, result, ms) -> None:
 
 def _ledger_note_tool_started(name: str) -> None:
     """A tool is about to run: the host Mac's screen shows it while a wake or
-    the pulse works (the stage, 2026-09-28). Records nothing on the turn."""
+    the pulse works (the stage). Records nothing on the turn."""
     try:
         from services.turn_ledger import note_tool_started
 
         note_tool_started(name)
     except Exception:
         pass
-
-
-_IGNORED_LEGACY_LOGGED: set = set()
-
-
-def _note_ignored_legacy_args(turn_source, allowed_tools, excluded_tools, nudge_for_tools) -> None:
-    """v2 gives every turn the same tools: a caller still passing the old
-    arguments is told once per source."""
-    given = [n for n, v in (("allowed_tools", allowed_tools), ("excluded_tools", excluded_tools),
-                            ("nudge_for_tools", nudge_for_tools)) if v is not None]
-    key = (turn_source, tuple(given))
-    if given and key not in _IGNORED_LEGACY_LOGGED:
-        _IGNORED_LEGACY_LOGGED.add(key)
-        logger.info("toolset v2: %s ignored for %s turns (TurnPolicy decides what a turn may do)",
-                    ", ".join(given), turn_source)
-
-
-def _apply_tool_allowlist(tools, allowed_tools):
-    """Keep only the named tools. A turn that binds all 107 tools pays for
-    every schema and every manual section on every call; the expression
-    pulse needs about thirty (2026-09-14: 166K input tokens per pulse)."""
-    if allowed_tools is None:
-        return tools
-    allowed = set(allowed_tools)
-    return [t for t in tools if getattr(t, "name", None) in allowed]
-
-
-def _apply_tool_exclusions(tools, excluded_tools):
-    """Deterministically strip named tools from a turn's tool set. Prompt
-    guidance alone is not enforcement — a heartbeat ACT turn auto-replied
-    as the owner despite the trigger saying replies were rarely warranted."""
-    if not excluded_tools:
-        return tools
-    excluded = set(excluded_tools)
-    return [t for t in tools if getattr(t, "name", None) not in excluded]
 
 
 async def chat_with_memory(
@@ -2123,40 +2057,31 @@ async def chat_with_memory(
     graph,
     attachments: Optional[List[dict]] = None,
     skip_memory: bool = False,
-    is_worker: bool = False,
-    provider: Optional[str] = None,
     memory_query: Optional[str] = None,
     required_tools: Optional[List[str]] = None,
-    excluded_tools: Optional[List[str]] = None,
     skip_extraction: bool = False,
     extraction_profile: str = "chat",
     turn_source: str = "background",
-    allowed_tools: Optional[List[str]] = None,
     max_history_chars: Optional[int] = None,
-    reasoning_effort: Optional[str] = None,
-    nudge_for_tools: Optional[bool] = None,
     max_tool_iterations: Optional[int] = None,
     policy: Optional["policy_mod.TurnPolicy"] = None,
     deadline_s: Optional[float] = None,
+    extraction_after_reply: bool = False,
 ) -> str:
     """Non-streaming turn, written to the turn ledger under ``turn_source``
-    (heartbeat, scheduled_event, worker, pulse …). See ``_chat_with_memory_impl``.
+    (heartbeat, scheduled_event, pulse …). See ``_chat_with_memory_impl``.
 
-    ``provider`` is derived from the model when not given, and a stale
-    settings row saying "anthropic" never wins over a GPT model.
-    ``reasoning_effort`` reaches ``build_chat_llm`` with ``turn_source``.
-    ``max_tool_iterations`` caps the tool rounds (``EDWARD_MAX_TOOL_ROUNDS``,
-    60, when not given).
+    ``max_tool_iterations`` caps the tool rounds (default
+    ``tool_loop.max_rounds_default``).
 
     ``policy`` is what the turn may do (``services/toolset/policy.py``):
-    every caller should pass one; ``None`` derives it from the old
-    arguments (``allowed_tools`` naming a send → may reach people,
-    ``required_tools`` naming a send → the reply check) on top of
-    ``turn_source``'s fail-closed default. ``deadline_s`` (a wake's own
+    every caller should pass one; ``None`` is ``turn_source``'s fail-closed
+    default. ``required_tools`` (a mention wake's) turns on the reply check. ``deadline_s`` (a wake's own
     timeout minus 30 s) stops the turn gracefully, with a closing call,
     before the caller's ``wait_for`` would cancel it mid-tool.
-    ``allowed_tools`` / ``excluded_tools`` / ``nudge_for_tools`` are honoured
-    only under ``EDWARD_TOOLSET=legacy``; v2 gives every turn the same tools.
+    ``extraction_after_reply`` returns the answer before the post-turn memory
+    extraction, which then runs on its own (a caller is waiting on the
+    HTTP request).
 
     A turn that is cancelled (a wake's ``wait_for``) or fails part-way still
     leaves its trigger and finished tool calls in the thread, closed by an
@@ -2170,29 +2095,28 @@ async def chat_with_memory(
     from services import thread_turns, turn_ledger
 
     model = turn_model_for(model, turn_source)
-    provider = provider_for(model, provider)
-    # One turn at a time in this thread (followups M3, 2026-09-27). A wake
+    # One turn at a time in this thread. A wake
     # (``mind``/``pulse``) already holds the lock and does not wait again.
     slot = await thread_turns.acquire(conversation_id, turn_source)
     try:
         with thread_turns.holding(conversation_id):
             rec = turn_ledger.begin_turn(
                 conversation_id=conversation_id, source=turn_source, model=model,
-                provider=provider, message=message, is_worker=is_worker,
+                message=message,
             )
             progress = _TurnProgress()
             try:
                 result = await _chat_with_memory_impl(
                     message=message, conversation_id=conversation_id, system_prompt=system_prompt,
                     model=model, temperature=temperature, graph=graph, attachments=attachments,
-                    skip_memory=skip_memory, is_worker=is_worker, provider=provider,
+                    skip_memory=skip_memory,
                     memory_query=memory_query, required_tools=required_tools,
-                    excluded_tools=excluded_tools, skip_extraction=skip_extraction,
-                    extraction_profile=extraction_profile, allowed_tools=allowed_tools,
+                    skip_extraction=skip_extraction,
+                    extraction_profile=extraction_profile,
                     max_history_chars=max_history_chars, turn_source=turn_source,
-                    reasoning_effort=reasoning_effort, nudge_for_tools=nudge_for_tools,
                     max_tool_iterations=max_tool_iterations, progress=progress,
                     policy=policy, deadline_s=deadline_s,
+                    extraction_after_reply=extraction_after_reply,
                 )
             except asyncio.CancelledError:
                 turn_ledger.end_turn(rec, "stopped")
@@ -2207,6 +2131,18 @@ async def chat_with_memory(
             return result
     finally:
         slot.release()
+
+
+_after_reply_tasks: "set[asyncio.Task]" = set()
+
+
+def _spawn_after_reply(coro) -> None:
+    """Run a turn's post-reply work on its own (holding a reference so the
+    task is not collected mid-run). It inherits the turn's context: the
+    purpose, the spend scope and the provenance its memories record."""
+    task = asyncio.create_task(coro)
+    _after_reply_tasks.add(task)
+    task.add_done_callback(_after_reply_tasks.discard)
 
 
 async def _save_progress_quietly(progress: "_TurnProgress", require_progress: bool = False) -> None:
@@ -2227,36 +2163,29 @@ async def _chat_with_memory_impl(
     graph,
     attachments: Optional[List[dict]] = None,
     skip_memory: bool = False,
-    is_worker: bool = False,
-    provider: Optional[str] = None,
     memory_query: Optional[str] = None,
     required_tools: Optional[List[str]] = None,
-    excluded_tools: Optional[List[str]] = None,
     skip_extraction: bool = False,
     extraction_profile: str = "chat",
-    allowed_tools: Optional[List[str]] = None,
     max_history_chars: Optional[int] = None,
     turn_source: Optional[str] = None,
-    reasoning_effort: Optional[str] = None,
-    nudge_for_tools: Optional[bool] = None,
     max_tool_iterations: Optional[int] = None,
     progress: Optional["_TurnProgress"] = None,
     policy: Optional["policy_mod.TurnPolicy"] = None,
     deadline_s: Optional[float] = None,
+    extraction_after_reply: bool = False,
 ) -> str:
     """Get a non-streaming response while maintaining conversation memory.
 
     Args:
-        skip_memory: Skip memory retrieval, enrichment, and document retrieval (for workers)
-        is_worker: Use worker-filtered tools (no orchestrator tools)
-        excluded_tools: Tool names to strip from this turn's tool set
+        skip_memory: Skip memory retrieval, enrichment, and document retrieval
         skip_extraction: Run the turn with memory retrieval but no post-turn
             extraction (the expression pulse — its input is a signal pack,
             not a conversation)
         extraction_profile: "chat" or "heartbeat"; the heartbeat profile keeps
             durable facts only (see memory_service.HEARTBEAT_EXTRACTION_ADDENDUM)
         max_history_chars: bounds the history *before* this turn's trigger;
-            the turn itself has ``turn_window.CURRENT_TURN_MAX_CHARS``
+            the turn itself goes whole
         progress: filled as the turn runs, so the wrapper can save it if the
             turn is cancelled
     """
@@ -2264,7 +2193,8 @@ async def _chat_with_memory_impl(
     from services.graph.tools import set_current_conversation_id
 
     progress = progress or _TurnProgress()
-    provider = provider_for(model, provider)
+    # For the stored trace's turn duration.
+    turn_started = time.monotonic()
 
     # Set the conversation ContextVar so browser/code-exec/SQL/shell
     # tools can identify their per-conversation sandbox. Without this,
@@ -2294,16 +2224,18 @@ async def _chat_with_memory_impl(
     )
 
     # A turn inside a journal entry (a scheduled event the owner set there, say)
-    # opens with the entry, as the streaming loop does (2026-09-25).
+    # opens with the entry, as the streaming loop does.
     entry_opening, entry_prompt = await _entry_turn_context(conversation_id, messages)
     if entry_opening:
-        messages.append(AIMessage(content=entry_opening))
+        messages.append(AIMessage(content=entry_opening, id=reactions.opening_id(conversation_id)))
 
     # Add the new user message (with attachments if present). It is the
     # turn's trigger — for a wake, the pack — and the in-turn window never
     # evicts it.
     trigger = _build_human_message(message, attachments)
+    trigger.id = str(uuid.uuid4())
     messages.append(trigger)
+    reactions.note_turn(conversation_id, turn_source, messages)
     turn_start = len(messages) - 1
     progress.graph, progress.config = graph, config
     progress.messages, progress.turn_start = messages, turn_start
@@ -2356,88 +2288,40 @@ async def _chat_with_memory_impl(
 
     # ===== HEARTBEAT BRIEFING (non-streaming) =====
     briefing_context_sync = ""
-    try:
-        from services.heartbeat.heartbeat_service import (
-            get_pending_briefing,
-            consume_ambient_notes,
-        )
-        briefing_sync = await get_pending_briefing()
-        ambient_notes_sync = consume_ambient_notes(conversation_id)
-        awareness_parts_sync: list[str] = []
-        if briefing_sync:
-            awareness_parts_sync.append(briefing_sync)
-        if ambient_notes_sync:
-            awareness_parts_sync.append(
-                "Surfacing now (just in):\n"
-                + "\n".join(f"- {n}" for n in ambient_notes_sync)
-            )
-        if awareness_parts_sync:
-            briefing_context_sync = (
-                "\n\n## Recent Awareness\nWhile you were away, you noticed:\n"
-                + "\n\n".join(awareness_parts_sync)
-            )
-    except Exception as e:
-        import traceback
-        print(f"Heartbeat briefing failed: {e}\n{traceback.format_exc()}")
+    awareness_parts_sync = [part for part in [await _came_in_for_owner(turn_source)] if part]
+    ambient_notes_sync = _just_in(turn_source, conversation_id)
+    if ambient_notes_sync:
+        awareness_parts_sync.append("Surfacing now (just in):\n" + "\n".join(f"- {n}" for n in ambient_notes_sync))
+    if awareness_parts_sync:
+        briefing_context_sync = ("\n\n## Recent Awareness\nWhile you were away, you noticed:\n"
+                                 + "\n\n".join(awareness_parts_sync))
 
     # ===== SESSION CONTINUITY BRIEFING (non-streaming) =====
-    session_briefing_sync = ""
-    if turn_count <= 1:
-        try:
-            cached = _session_briefing_cache.get(conversation_id)
-            if cached and (datetime.now() - cached[1]).total_seconds() < 3600:
-                session_briefing_sync = f"\n\n{cached[0]}"
-            else:
-                from services.session_briefing_service import generate_briefing as gen_session_briefing
-                sb = await gen_session_briefing(conversation_id)
-                if sb:
-                    _session_briefing_cache[conversation_id] = (sb, datetime.now())
-                    session_briefing_sync = f"\n\n{sb}"
-        except Exception as e:
-            print(f"Session briefing failed: {e}")
-
-    # ===== ORCHESTRATOR BRIEFING =====
-    orchestrator_context = ""
-    if not is_worker:
-        try:
-            from services.orchestrator_service import get_active_tasks_briefing
-            orch_briefing = await get_active_tasks_briefing(conversation_id)
-            if orch_briefing:
-                orchestrator_context = f"\n\n{orch_briefing}"
-        except Exception as e:
-            print(f"Orchestrator briefing failed: {e}")
+    session_briefing_sync = await _session_briefing(conversation_id, turn_source)
 
     # ===== DYNAMIC TOOL BINDING =====
-    # Get tools based on enabled skills (workers get filtered set)
-    if is_worker:
-        from services.tool_registry import get_worker_tools
-        tools = await get_worker_tools()
-    else:
-        tools = await get_available_tools()
-    from services.toolset import is_v2
-
-    if is_v2():
-        _note_ignored_legacy_args(turn_source, allowed_tools, excluded_tools, nudge_for_tools)
-    else:
-        tools = _apply_tool_exclusions(tools, excluded_tools)
-        tools = _apply_tool_allowlist(tools, allowed_tools)
+    tools = await get_available_tools()
     if policy is None:
-        policy = policy_mod.legacy_policy(turn_source, allowed_tools=allowed_tools, required_tools=required_tools)
+        policy = policy_mod.policy_for(turn_source, must_answer=bool(required_tools))
     elif required_tools and not policy.wants_reply():
         from dataclasses import replace as _replace
 
         policy = _replace(policy, any_reply=True)
 
     # Memories, documents and state here; the tool manual goes to compose_system_prompt (static first)
+    spine_commitments = await _fetch_spine_commitments()
     memory_context = build_memory_context(
         retrieved_memories, documents=relevant_documents,
         enriched_memories=enriched_memories,
         state_documents=state_documents,
         shown_in_trigger=message or "",
+        commitments=spine_commitments,
     )
-    # Credit the memories that actually made it into the prompt. Fire and
-    # forget — a failure here must never cost the user a turn, and the count
-    # is a slow-moving statistic, not state anything depends on.
+    # Hold the memories that made it into the prompt; post-turn extraction
+    # credits (and counts on the turn) only those the answer cites. Fire and
+    # forget — a failure here must never cost the user a turn. The turn's
+    # ``memories_used`` is the cited count, never this one (2026-10-31: it
+    # counted display, so used ran above retrieved).
     try:
         _used_ids = memory_ids_in_context(memory_context)
         if _used_ids:
@@ -2448,37 +2332,31 @@ async def _chat_with_memory_impl(
 
         _rec = _current_turn()
         if _rec is not None:
-            _rec.note_memories(retrieved=len(retrieved_memories), used=len(_used_ids))
+            _rec.note_memories(retrieved=len(retrieved_memories))
     except Exception as used_exc:
         print(f"Memory use marking failed (non-fatal): {used_exc}")
 
-    now = now_local()
-    tz_abbrev = now.strftime("%Z") or current_tz_name()
-    time_context = (
-        f"\n\nCurrent date and time: {now.strftime('%A, %B %d, %Y at %I:%M %p')} "
-        f"({tz_abbrev}, {current_tz_name()})"
-    )
+    time_context = f"\n\nCurrent date and time: {now_words(now_local())}"
+    time_context += await _where_owner_line(turn_source, policy)
+    time_context += await _about_himself(turn_source, model=model, policy=policy)
+    time_context += listening_log.turn_line(conversation_id)
+    time_context += await reactions.turn_line(conversation_id)
     enhanced_system_prompt = compose_system_prompt(
         base=system_prompt,
         memory_context=memory_context,
         briefing_context=briefing_context_sync,
         session_briefing_context=session_briefing_sync,
-        orchestrator_context=orchestrator_context,
         time_context=time_context,
-        state_documents=state_documents,
         tool_manual=get_tool_descriptions(tools) if tools else "",
-        dynamic_split=_dynamic_split_for(provider),
-        v2=is_v2(),
     ) + entry_prompt
 
     limit = deadline_s or policy.deadline_s
     turn_trace_builder = turn_trace.TraceBuilder(summarize=_summarize_tool_args)
+    _note_backup_turn(turn_trace_builder, model, turn_source)
     loop = tool_loop.LoopContext(
         messages=messages, turn_start=turn_start, system_prompt=enhanced_system_prompt, tools=tools or [],
-        conversation_id=conversation_id, provider=provider, policy=policy, stream=False, model=model,
-        temperature=temperature, turn_source=turn_source, reasoning_effort=reasoning_effort,
-        build_llm=lambda: _build_llm(model, temperature, provider=provider, reasoning_effort=reasoning_effort,
-                                     turn_source=turn_source),
+        conversation_id=conversation_id, policy=policy, stream=False, model=model,
+        turn_source=turn_source, build_llm=lambda: _build_llm(model, turn_source),
         max_rounds=max_tool_iterations, max_history_chars=max_history_chars,
         deadline=(time.monotonic() + float(limit)) if limit else None,
         deadline_label=f"{float(limit):g}s" if limit else "", trace=turn_trace_builder, progress=progress,
@@ -2494,11 +2372,13 @@ async def _chat_with_memory_impl(
     # (thinking, tools, memories) so a reloaded conversation shows the work.
     try:
         _trace = turn_trace_builder.build(memory_hits=len(retrieved_memories),
-                                          known=turn_trace.known_secrets_safely())
+                                          known=turn_trace.known_secrets_safely(),
+                                          duration_ms=(time.monotonic() - turn_started) * 1000)
     except Exception as _trace_err:  # noqa: BLE001 — the answer matters more
         logger.debug("turn trace failed: %s", _trace_err)
         _trace = None
-    messages.append(AIMessage(content=full_response, additional_kwargs=turn_trace.trace_kwargs(_trace)))
+    messages.append(AIMessage(content=full_response, id=progress.answer_id,
+                              additional_kwargs=turn_trace.trace_kwargs(_trace)))
 
     # What the checkpoint keeps: no nudges, no dead turns.
     saved_messages = _checkpoint_messages(messages)
@@ -2545,42 +2425,48 @@ async def _chat_with_memory_impl(
                                        pinned=[trigger], also_remove=loaded_scaffolding)
 
     # ===== MEMORY EXTRACTION =====
-    try:
-        messages_for_extraction = _extraction_view(messages)
-        if post_turn_extraction_enabled(skip_memory, skip_extraction):
-            _stored = await extract_and_store_memories(
-                messages=messages_for_extraction,
-                conversation_id=conversation_id,
-                existing_memories=retrieved_memories,
-                extraction_profile=extraction_profile,
-            )
-            try:
-                from services.turn_ledger import current_turn as _current_turn, note_extraction
+    async def _post_turn_memory():
+        try:
+            messages_for_extraction = _extraction_view(messages)
+            if post_turn_extraction_enabled(skip_memory, skip_extraction):
+                _stored = await extract_and_store_memories(
+                    messages=messages_for_extraction,
+                    conversation_id=conversation_id,
+                    existing_memories=retrieved_memories,
+                    extraction_profile=extraction_profile,
+                )
+                try:
+                    from services.turn_ledger import current_turn as _current_turn, note_extraction
 
-                _rec = _current_turn()
-                if _rec is not None:
-                    await note_extraction(_rec.id, len([m for m in (_stored or []) if m]))
-            except Exception:
-                pass
+                    _rec = _current_turn()
+                    if _rec is not None:
+                        await note_extraction(_rec.id, len([m for m in (_stored or []) if m]))
+                except Exception:
+                    pass
 
-        # Search tags and reflection describe conversations; the mind's and
-        # the pulse's threads are packs (2026-09-24).
-        if post_turn_learners_enabled(turn_source, conversation_id):
-            # Fire-and-forget search tag generation
-            from services.search_tag_service import generate_search_tags_safe
-            asyncio.create_task(generate_search_tags_safe(conversation_id, messages_for_extraction))
+            # Search tags and reflection describe conversations; the mind's and
+            # the pulse's threads are packs.
+            if post_turn_learners_enabled(turn_source, conversation_id):
+                # Fire-and-forget search tag generation
+                from services.search_tag_service import generate_search_tags_safe
+                asyncio.create_task(generate_search_tags_safe(conversation_id, messages_for_extraction))
 
-            # Fire-and-forget reflection for next turn's enrichment
-            try:
-                from services.reflection_service import should_reflect, run_reflection_safe
-                if should_reflect(messages_for_extraction, turn_count):
-                    asyncio.create_task(run_reflection_safe(
-                        conversation_id, messages_for_extraction,
-                        [m.id for m in retrieved_memories]
-                    ))
-            except Exception as e:
-                print(f"Reflection fire-and-forget failed: {e}")
-    except Exception as e:
-        print(f"Memory extraction failed: {e}")
+                # Fire-and-forget reflection for next turn's enrichment
+                try:
+                    from services.reflection_service import should_reflect, run_reflection_safe
+                    if should_reflect(messages_for_extraction, turn_count):
+                        asyncio.create_task(run_reflection_safe(
+                            conversation_id, messages_for_extraction,
+                            [m.id for m in retrieved_memories]
+                        ))
+                except Exception as e:
+                    print(f"Reflection fire-and-forget failed: {e}")
+        except Exception as e:
+            print(f"Memory extraction failed: {e}")
+
+    if extraction_after_reply:
+        _spawn_after_reply(_post_turn_memory())
+    else:
+        await _post_turn_memory()
 
     return full_response

@@ -1,19 +1,4 @@
-"""What an iMessage attachment is, read from chat.db (AREA 3 P1, 2026-10-11).
-
-The media audit (docs/research-2026-10-10/media-audit.md) found link
-previews and audio messages labelled ``file``: both have a NULL mime type.
-A link preview read ``[file: 3F2A….pluginPayloadAttachment #n]`` although
-Messages already holds the page's title and URL in ``payload_data``
-(LPLinkMetadata), offline. Now:
-
-- an attachment carries ``uti``, ``transfer_state`` and ``total_bytes``
-  when chat.db has them, and its kind falls back to the UTI and the
-  extension (CAF audio is ``audio``);
-- a URL balloon's preview reads ``[link: "<title>" (<site>) attachment:<rowid>]``,
-  parsed from ``payload_data`` (``services/media/linkmeta.py``), never
-  fetched; the message carries ``link`` for the store and the ping turn;
-- the describer never sends a link preview or an audio file to vision.
-"""
+"""What an iMessage attachment is, read from chat.db."""
 
 from __future__ import annotations
 

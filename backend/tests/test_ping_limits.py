@@ -1,6 +1,5 @@
 """services/pings/limits.py — the loop breaker and the per-chat rate limit
-for friends' pings (pings-media-spec §2.11; Ellis's 2026-10-11 ruling keeps
-only these for friends: no allowlist)."""
+for friends' pings."""
 
 import pytest
 
@@ -11,7 +10,7 @@ pytestmark = pytest.mark.unit
 
 class TestLoop:
     """``pings_in_chat_5m`` counts the pings of this ping's own party (friends'
-    for a friend's, Ellis's for Ellis's), this one included (review 2026-10-11)."""
+    for a friend's, Ellis's for Ellis's), this one included."""
 
     def test_three_friends_pings_in_five_minutes_is_fine(self):
         assert limits.decide(pings_in_chat_5m=3, third_party=True, third_party_turns_in_chat_1h=0) is None

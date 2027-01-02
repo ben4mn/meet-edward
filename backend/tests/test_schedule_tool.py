@@ -1,10 +1,8 @@
-"""``schedule`` — reminders, tasks, self-wakes and Ellis's calendar
-(tools-spec §3.12; the writes Ellis asks for are in
-test_schedule_calendar_writes.py).
+"""``schedule`` — reminders, tasks, self-wakes and Ellis's calendar.
 
 ``add`` stamps ``requested_by_owner`` from the turn's policy, so a task Ellis
 asked for fires with his authority and one Edward set for himself does
-not; ``kind=wake`` is the mind's own wake (AREA 1 owns what it does); the
+not; ``kind=wake`` is the mind's own wake; the
 calendar is read through ``calendar_service`` when it exists and changes
 only through the write actions.
 """
@@ -75,7 +73,7 @@ class TestAdd:
     async def test_a_turn_that_may_not_schedule_is_refused(self, created):
         """A surplus job (reflect_lite, research, free time) or the pulse:
         an event would fire later with a fired event's reach, so a 3 am
-        reflection could text someone at 9 (review 2026-10-11)."""
+        reflection could text someone at 9."""
         quiet = P.TurnPolicy(source="mind", may_schedule=False, may_wake_later=False)
         with pytest.raises(ToolFailure, match="can't schedule"):
             await run(quiet, action="add", when=_future(), what="Text Parker about the trip")
@@ -144,7 +142,7 @@ class TestListAndCancel:
         monkeypatch.setattr(legacy, "cancel_scheduled_event", R("cancel", "Event ev1 cancelled."))
         assert (await run(WAKE, action="list")).startswith("Found")
         assert (await run(WAKE, action="cancel", id="ev1")) == "Event ev1 cancelled."
-        assert calls == [("list", {"status": None}), ("cancel", {"event_id": "ev1"})]
+        assert calls == [("list", {"status": None, "query": None}), ("cancel", {"event_id": "ev1"})]
         monkeypatch.setattr(legacy, "cancel_scheduled_event",
                             R("cancel", "Could not cancel event ev2. It may already be completed or cancelled."))
         with pytest.raises(ToolFailure, match="Could not cancel"):
@@ -184,6 +182,46 @@ class TestTheCalendarRead:
         monkeypatch.setitem(sys.modules, "services.calendar_service", fake)
         with pytest.raises(ToolFailure, match="schema changed"):
             await run(WAKE, action="calendar")
+
+    # B7: a wake on a Nov 24 scenario asked ``calendar`` and got "end must be after start".
+    async def _window(self, monkeypatch, **kw):
+        seen = {}
+
+        async def events_between(start, end, query=None):
+            seen.update(start=start, end=end, query=query)
+            return []
+
+        fake = types.ModuleType("services.calendar_service")
+        fake.events_between = events_between
+        fake.CalendarUnavailable = type("CalendarUnavailable", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "services.calendar_service", fake)
+        out = await run(WAKE, action="calendar", **kw)
+        return seen, out
+
+    async def test_today_is_the_clock_the_turn_reads(self, monkeypatch):
+        from services import timezone_utils
+
+        monkeypatch.setattr(timezone_utils, "now_utc", lambda: datetime(2026, 11, 24, 15, 0, tzinfo=timezone.utc))
+        seen, _ = await self._window(monkeypatch, query="Lupa", end="2026-12-10")
+        tz = timezone_utils.get_user_tz()
+        assert seen["start"] == datetime(2026, 11, 24, tzinfo=tz)
+
+    async def test_a_date_alone_as_end_reads_through_that_day(self, monkeypatch):
+        from services import timezone_utils
+
+        tz = timezone_utils.get_user_tz()
+        seen, _ = await self._window(monkeypatch, start="2026-12-04", end="2026-12-04")
+        assert seen["start"].astimezone(tz) == datetime(2026, 12, 4, tzinfo=tz)
+        assert seen["end"].astimezone(tz) == datetime(2026, 12, 5, tzinfo=tz)
+
+    async def test_an_end_before_today_says_where_the_window_started(self, monkeypatch):
+        from services import timezone_utils
+
+        monkeypatch.setattr(timezone_utils, "now_utc", lambda: datetime(2026, 12, 20, 15, 0, tzinfo=timezone.utc))
+        with pytest.raises(ToolFailure) as err:
+            await self._window(monkeypatch, end="2026-12-10")
+        msg = str(err.value)
+        assert "2026-12-10" in msg and "today" in msg and "start" in msg
 
     def test_the_calendar_changes_only_through_the_write_actions(self):
         assert set(S.SCHEDULE_ACTIONS) - set(S.WRITE_ACTIONS) == {"add", "list", "cancel", "calendar", "reminders"}

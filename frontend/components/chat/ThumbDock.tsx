@@ -9,9 +9,10 @@
 //   place under reduced motion). Tapping
 //   the tab you are on does what iOS does: Today scrolls to the top
 //   (window "edward:scroll-top"), Edward pops a sub-page to its root, Chat
-//   starts a new chat (SquarePen). The Edward tab is his still bust with an
-//   emerald pip while he wants the owner. The dock folds away while the
-//   owner types on chat, and tells the toasts its height through --dock-h.
+//   starts a new chat (SquarePen). Today carries an emerald pip while
+//   something there waits on the owner; the Edward tab is his still bust. The dock
+//   folds away while the owner types on chat, and tells the toasts its height
+//   through --dock-h.
 
 import React, { useEffect } from "react";
 import Link from "next/link";
@@ -26,7 +27,9 @@ import {
   SCROLL_TOP_EVENT,
   chatTabAction,
   dockTapAction,
-  edwardTabBadge,
+  todayTabBadge,
+  edwardTabBreathes,
+  dockChatLabel,
   isNavActive,
 } from "@/components/layout/navItems";
 import { useChatList } from "@/lib/ChatContext";
@@ -66,7 +69,8 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
 
   if (hidden) return null;
 
-  const badge = edwardTabBadge(presence.signals);
+  const badge = todayTabBadge(presence.signals);
+  const breathes = !reduced && edwardTabBreathes({ pathname, waking: Boolean(presence.mindNow?.waking), online: presence.online });
 
   const newChat = () => {
     if (onNewChat) onNewChat();
@@ -104,11 +108,19 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
           {NAV_ITEMS.map((item) => {
             const active = isNavActive(pathname, item.href);
             const isNewChat = item.href === "/chat" && chatTabAction(pathname) === "new";
-            const label = isNewChat ? "New chat" : item.label;
+            const label = item.href === "/chat" ? dockChatLabel(pathname).label : item.label;
 
             const icon =
               item.href === "/today" ? (
-                <Sun className="h-[22px] w-[22px]" strokeWidth={active ? 2.1 : 1.8} aria-hidden />
+                <span className="relative inline-flex" aria-hidden>
+                  <Sun className="h-[22px] w-[22px]" strokeWidth={active ? 2.1 : 1.8} />
+                  {badge.show ? (
+                    <span
+                      data-pip=""
+                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-terminal ring-2 ring-primary-bg"
+                    />
+                  ) : null}
+                </span>
               ) : item.href === "/chat" ? (
                 isNewChat ? (
                   <SquarePen className="h-[21px] w-[21px]" strokeWidth={2} aria-hidden />
@@ -117,6 +129,14 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
                 )
               ) : (
                 <span className="relative inline-flex" aria-hidden>
+                  {breathes ? (
+                    // He is working (a wake runs): a slow emerald ring, the
+                    // screen's one loop. Reduced motion: none.
+                    <span
+                      data-breathing=""
+                      className="absolute -inset-1 animate-breathe rounded-full ring-2 ring-terminal/60"
+                    />
+                  ) : null}
                   <span
                     className={cn(
                       "inline-flex transition-[filter,opacity] duration-fast",
@@ -125,12 +145,6 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
                   >
                     <EdwardAvatar size={26} variant="bust" animated={false} />
                   </span>
-                  {badge.show ? (
-                    <span
-                      data-pip=""
-                      className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-terminal ring-2 ring-primary-bg"
-                    />
-                  ) : null}
                 </span>
               );
 
@@ -175,7 +189,7 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
                   type="button"
                   data-tab={item.href}
                   onClick={newChat}
-                  aria-label="New chat"
+                  aria-label={dockChatLabel(pathname).aria}
                   aria-current="page"
                   className={cls}
                 >
@@ -189,7 +203,7 @@ export function ThumbDock({ onNewChat }: ThumbDockProps) {
                 href={item.href}
                 data-tab={item.href}
                 onClick={(e) => onTab(e, item.href)}
-                aria-label={item.href === "/settings" ? badge.label : item.label}
+                aria-label={item.href === "/today" ? badge.label : item.label}
                 aria-current={active ? "page" : undefined}
                 className={cls}
               >

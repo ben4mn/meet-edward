@@ -1,24 +1,4 @@
-"""
-Tests for the iMessage self-trigger dedup ledger.
-
-Bug: when Edward sends a reply via AppleScript, iCloud echoes the message
-back into chat.db with is_from_me=True. The listener's old in-memory deque
-(`_recent_edward_sends`) was unreliable (bounded to 20 entries, lost on
-restart, brittle text-equality) — when it missed, Edward's own reply
-containing the literal `@edward` string would fall through to the mention
-check and self-trigger another triage cycle, causing a duplicate reply.
-
-Fix: persist every outgoing send to `imessage_outgoing_sends` (chat_identifier,
-text_hash, sent_at). The listener consults the ledger within a 120s window
-before treating an is_from_me=True message as a user-device-initiated
-mention. This preserves the critical user-from-iPhone path (no ledger entry
-→ normal mention detection) while closing the self-trigger gap.
-
-2026-10-11 (AREA 3): the deque is gone; echoes are recognised structurally
-(``tests/test_imessage_echo.py``). A mention that is not an echo is now a
-ping: with EDWARD_PINGS on it is recorded for the ping runner (``pings``),
-with it off it asks for a triage cycle as before (``has_mentions``).
-"""
+"""Tests for the iMessage self-trigger dedup ledger."""
 
 import hashlib
 from datetime import datetime, timedelta, timezone

@@ -1,12 +1,4 @@
-"""Recovery of scheduled events orphaned in status='processing'.
-
-Regression: get_due_events() claims events by setting status='processing',
-but if the backend dies (restart.sh, launchctl kickstart, crash) before
-mark_event_completed/failed runs, the row stays 'processing' forever —
-the scheduler only ever selects 'pending'. As of 2026-07-03 the live DB
-had 17 such orphans, some dead since April (Pepper med reminders, USPS
-checks, internal wakeup ticks).
-"""
+"""Recovery of scheduled events orphaned in status='processing'."""
 
 from datetime import timedelta
 
@@ -132,3 +124,18 @@ async def test_scheduler_startup_runs_recovery(clean_db, monkeypatch):
         assert calls == [0], "startup must recover ALL processing orphans (age 0)"
     finally:
         await scheduler_service.stop_scheduler()
+
+
+@pytest.mark.asyncio
+async def test_booking_an_event_asks_for_a_look_at_its_time(clean_db, monkeypatch):
+    from services import scheduled_events_service, scheduler_service
+
+    asked = []
+    monkeypatch.setattr(scheduler_service, "look_by", asked.append)
+    at = _utcnow() + timedelta(seconds=1)
+    await scheduled_events_service.create_event(description="now, please", scheduled_at=at)
+    assert asked == [at]
+
+    monkeypatch.setattr(scheduler_service, "look_by", lambda when: 1 / 0)
+    event = await scheduled_events_service.create_event(description="and this", scheduled_at=at)
+    assert (await _get_event(event.id)).status == "pending", "an early look that fails never costs the event"

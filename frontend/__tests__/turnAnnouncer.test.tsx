@@ -1,4 +1,4 @@
-// One announcer per chat turn (review 2026-09-26: aria-live-turn-chatter —
+// One announcer per chat turn (aria-live-turn-chatter —
 // one turn fired 26 polite announcements in paired duplicates, and the
 // answer itself was never announced). The work rail's status is visual
 // only; the chat view owns a single sr-only polite region that says each

@@ -3,7 +3,7 @@
 // The app shell (docs/design-system-2026-09-25.md §1, §5).
 //
 //   phone:   presence bar (live Edward + his line)  ·  page  ·  dock (Today · Chat · Edward)
-//   desktop: header (Edward · Today|Chat|Edward · Search ⌘K · you)  ·  [chat sidebar] page
+//   desktop: one column (Edward · Home · Settings · the owner, then the flow of records)  ·  page
 //
 // Global overlays mount once here: the presence sheet (tap Edward anywhere),
 // the ⌘K command palette, the sign-out confirm, the keyboard layer and the
@@ -24,9 +24,11 @@ import { ServiceWorkerRegistration } from "@/components/ServiceWorkerRegistratio
 import { usePresenceBeacon } from "@/lib/usePresenceBeacon";
 import { useComposing } from "@/lib/useComposing";
 import { shellBottomInset, shouldHideChrome } from "@/lib/chrome";
-import { useIsDesktop } from "@/components/ui/motion";
+import { useIsDesktop, useMediaQuery } from "@/components/ui/motion";
+import { useFoldState } from "@/lib/useFoldState";
+import { isNavActive } from "./navItems";
 import { PresenceBar } from "./PresenceBar";
-import { DesktopHeader } from "./DesktopHeader";
+import { DesktopSide } from "./DesktopSide";
 import { KeyboardLayer } from "./KeyboardLayer";
 
 // Off every page's first load (2026-09-26 perf pass; lib/lazyComponent):
@@ -39,23 +41,7 @@ const CommandPalette = lazyComponent(() => overlays().then((mod) => mod.CommandP
 const SignOutSheet = lazyComponent(() => overlays().then((mod) => mod.SignOutSheet));
 const NotificationPrompt = lazyComponent(() => overlays().then((mod) => mod.NotificationPrompt));
 
-/** The sidebar's box (same width and border, empty) until its chunk lands: nothing shifts. */
-function SidebarPlaceholder() {
-  const { sidebarCollapsed } = useChatList();
-  return (
-    <aside
-      aria-hidden
-      className={cn(
-        "hidden flex-none overflow-hidden border-r bg-primary-bg md:flex",
-        sidebarCollapsed ? "w-0 border-transparent" : "w-[18.5rem] border-border",
-      )}
-    />
-  );
-}
-const ChatSidebar = lazyComponent(
-  () => import("@/components/chat/ChatSidebar").then((mod) => mod.ChatSidebar),
-  SidebarPlaceholder,
-);
+const ChatSidebar = lazyComponent(() => import("@/components/chat/ChatSidebar").then((mod) => mod.ChatSidebar));
 
 if (typeof window !== "undefined") {
   for (const part of [PresenceSheet, CommandPalette, SignOutSheet, NotificationPrompt, ChatSidebar]) {
@@ -77,10 +63,26 @@ interface ClientLayoutProps {
 export function ClientLayout({ children }: ClientLayoutProps) {
   usePresenceBeacon();
   const pathname = usePathname() ?? "/today";
-  const isChatPage = pathname === "/chat";
+  // The column needs room beside the page: chat reads fine from md, the home
+  // takes the flow into the page below lg, and settings has its own list of
+  // panels, so there it stays a rail.
+  const isLg = useMediaQuery("(min-width: 1024px)");
+  const roomy = isNavActive(pathname, "/chat") || (isLg && !isNavActive(pathname, "/settings"));
+  const { sidebarCollapsed } = useChatList();
   const composing = useComposing();
   const isDesktop = useIsDesktop();
   const dockShown = !isDesktop && !shouldHideChrome(pathname, composing);
+
+  // The iPhone Duo's circular status indicator and side Dynamic Island sit
+  // over the top-right / side of EVERY page, so detect the fold here in the
+  // shell (not only on Today) and tag the document; CSS then clears the shell
+  // headers on all pages. 0-cost on ordinary phones and desktop.
+  const fold = useFoldState();
+  React.useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (fold !== "normal") document.documentElement.dataset.foldable = "1";
+    else delete document.documentElement.dataset.foldable;
+  }, [fold]);
 
   return (
     <ThemeProvider>
@@ -100,13 +102,30 @@ export function ClientLayout({ children }: ClientLayoutProps) {
         className={cn("group/shell flex h-dvh flex-col overflow-hidden bg-primary-bg")}
       >
         {/* Only the chrome for this size is mounted: hidden with CSS, the
-            desktop header and the chat sidebar (30–50 rows on useChat) were
-            reconciled on every streamed token on the phone. */}
-        {isDesktop ? <DesktopHeader /> : <PresenceBar />}
+            desktop column (30–50 rows) was reconciled on every streamed token on the phone. */}
+        {/* The status strip: the top safe-area inset (on the iPhone Duo, the
+            room the corner status circle needs) in plain canvas, so neither
+            the bar's translucent material nor its blur reaches the status
+            indicators. Height is 0 on desktop. */}
+        <div aria-hidden className="app-top-inset flex-none bg-primary-bg" />
+        {isDesktop ? null : <PresenceBar />}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* The conversations sidebar: chat on md+ (the phone has the drawer) */}
-          {isChatPage && isDesktop && <ChatSidebar />}
-          <main id="main" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {isDesktop ? (
+            <DesktopSide rail={!roomy || sidebarCollapsed} canExpand={roomy}>
+              <ChatSidebar />
+            </DesktopSide>
+          ) : null}
+          {/* Left/right safe-area insets clear the iPhone Duo's side-mounted
+              vertical Dynamic Island / nav column on every app page. They are
+              0 on ordinary phones and desktop, so nothing else changes. */}
+          <main
+            id="main"
+            className="flex min-h-0 flex-1 flex-col overflow-hidden"
+            style={{
+              paddingLeft: "env(safe-area-inset-left)",
+              paddingRight: "env(safe-area-inset-right)",
+            }}
+          >
             {children}
           </main>
         </div>

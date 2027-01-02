@@ -1,13 +1,4 @@
-"""Cross-area checks the lead owns at the overnight merge (2026-10-11).
-
-pings-media-spec §4.1.6: a follow-through intention written in a ping turn
-(AREA 3's runner stamps ``turn_source="ping"`` and the chat on what the turn
-remembers) passes AREA 1's gate rule for the ``thread`` channel in that
-chat — ``open_ping_chats`` comes from AREA 3's ``addressed_recently`` over
-real ``pings`` rows — and in no other chat.
-
-Nothing here reaches a model, Messages or Chrome.
-"""
+"""Checks that span the pings, the gate and the mind."""
 
 from __future__ import annotations
 
@@ -51,12 +42,12 @@ async def _promise_from_ping(mid: str, pid: int, chat: str) -> None:
         await s.commit()
 
 
-def _follow_through(chat: str) -> speak_gate.Noticing:
-    now = datetime.now(timezone.utc)
+def _follow_through(chat: str, at: datetime) -> speak_gate.Noticing:
+    # The source is dated against the gate's own clock (``evening`` below), never the wall clock.
     return speak_gate.Noticing(
         id="n1", kind="follow_through", category="social",
         claim="You promised in Trivia crew: tell them when a used pair under $150 shows up.",
-        sources=(speak_gate.Source(ref="mem:i1", chat=chat, at=now, from_me=False),), chat=chat, who=(),
+        sources=(speak_gate.Source(ref="mem:i1", chat=chat, at=at, from_me=False),), chat=chat, who=(),
         closes_at=None, suggested="thread", dedupe_key="intention:i1", sensitive=False, origin="sweep")
 
 
@@ -66,16 +57,16 @@ async def test_a_ping_promise_passes_the_thread_rule_for_its_chat(clean_db, monk
     await _promise_from_ping("i1", pid, "chat-trivia")
 
     out = await noticing_service._sweep_intentions(datetime.now(timezone.utc))
-    assert out["intentions"] == 1, "AREA 1's sweep reads AREA 3's turn_source"
+    assert out["intentions"] == 1, "the sweep reads the ping's turn_source"
 
     open_chats = await noticing_service._open_ping_chats("chat-trivia")
-    assert open_chats == frozenset({"chat-trivia"}), "AREA 3's addressed_recently over the real pings row"
+    assert open_chats == frozenset({"chat-trivia"}), "addressed_recently over the real pings row"
     assert await noticing_service._open_ping_chats("chat-elsewhere") == frozenset()
 
     evening = datetime.now(ZoneInfo("America/Chicago")).replace(hour=19, minute=5, second=0, microsecond=0)
-    n = _follow_through("chat-trivia")
+    n = _follow_through("chat-trivia", evening - timedelta(hours=2))
     assert speak_gate.decide(n, speak_gate.GateContext(now=evening, open_ping_chats=open_chats)).channel == "thread"
-    elsewhere = _follow_through("chat-elsewhere")
+    elsewhere = _follow_through("chat-elsewhere", evening - timedelta(hours=2))
     gone = speak_gate.decide(elsewhere, speak_gate.GateContext(
         now=evening, open_ping_chats=await noticing_service._open_ping_chats("chat-elsewhere")))
     assert gone.channel != "thread", "never into a chat that did not ask"

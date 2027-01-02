@@ -6,7 +6,6 @@ is driven by a snapshot of these signals, polled every ~2s by the frontend.
 Where each signal comes from:
   - voice_state            : process-local hook (voice_ws.py calls mark_*)
   - active_chat_streams    : heartbeat_service._active_chats (existing set)
-  - active_orchestrator    : DB query against orchestrator_tasks
   - recent_alert_at        : DB query for triage_status IN (mention, escalated, calendar_urgent)
                              on heartbeat_events in the last 90s
   - calendar_near_fire_at  : display_service.get_calendar_nowait() (the cache,
@@ -17,11 +16,10 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 
 from services.database import (
     HeartbeatEventModel,
-    OrchestratorTaskModel,
     async_session,
 )
 
@@ -75,16 +73,10 @@ async def get_signals_summary() -> Dict[str, Any]:
     except Exception:
         active_streams = 0
 
-    # Orchestrator + recent alerts in one DB session
-    active_tasks = 0
+    # Recent alerts
     recent_alert_at: Optional[str] = None
     try:
         async with async_session() as session:
-            active_tasks = int((await session.execute(
-                select(func.count(OrchestratorTaskModel.id))
-                .where(OrchestratorTaskModel.status == "running")
-            )).scalar() or 0)
-
             cutoff = datetime.utcnow() - timedelta(seconds=90)
             row = (await session.execute(
                 select(HeartbeatEventModel.created_at)
@@ -131,7 +123,6 @@ async def get_signals_summary() -> Dict[str, Any]:
         "pending_interrupt": None,
         "voice_state": voice,                  # "idle" | "listening" | "speaking"
         "active_chat_streams": active_streams,  # int
-        "active_orchestrator_tasks": active_tasks,
         "recent_alert_at": recent_alert_at,    # iso or null
         "calendar_near_fire_at": calendar_near_fire_at,
         "fetched_at": datetime.utcnow().isoformat() + "Z",

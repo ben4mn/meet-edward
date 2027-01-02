@@ -1,4 +1,4 @@
-// Every action of the toolset's action tools has a written label (2026-10-11).
+// Every action of the toolset's action tools has a written label.
 //
 // The backend's action tuples (MESSAGES_ACTIONS, SCHEDULE_ACTIONS,
 // MEMORY_ACTIONS, SCREEN_ACTIONS in backend/services/toolset/*.py) are the

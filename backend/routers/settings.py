@@ -1,6 +1,10 @@
-import os
+"""Read and save the settings row, and what each kind of turn runs on."""
 
-from fastapi import APIRouter, HTTPException
+from typing import Any, Optional
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 
 from models import Settings, SettingsUpdate
 from services.settings_service import get_settings, update_settings
@@ -18,18 +22,8 @@ async def read_settings():
 
 @router.post("/settings", response_model=Settings)
 async def save_settings(settings_update: SettingsUpdate):
-    """Update Edward's settings.
-
-    A model id is checked before it is saved, against the provider that is
-    on: on the Claude API (the default) a current ``claude-*`` id
-    (``claude_routing.known_claude_model``); on the Codex fallback the Codex
-    catalog. A stale or mistyped id used to land in the database and fail
-    every turn with HTTP 400 until someone read the log (gpt-5.4, 2026-09-05).
-    """
-    if settings_update.model is not None:
-        problem = validate_model_for_provider(settings_update.model)
-        if problem:
-            raise HTTPException(status_code=400, detail=problem)
+    """Update Edward's settings. Any ``model`` is saved as sent: one that is
+    not a current Claude id changes nothing (``llm_utils.turn_model_for``)."""
     try:
         settings = await update_settings(settings_update)
         return settings
@@ -37,147 +31,119 @@ async def save_settings(settings_update: SettingsUpdate):
         raise HTTPException(status_code=500, detail=str(e))
 
 
-def validate_model_for_provider(model: str) -> "str | None":
-    """None when ``model`` may be saved under the provider that is on,
-    else a message naming what may be."""
-    from services.claude_routing import ANTHROPIC, known_claude_model, llm_provider
-
-    if llm_provider() == ANTHROPIC:
-        if known_claude_model(model):
-            return None
-        offered = ", ".join(e["id"] for e in claude_picker_entries())
-        return f"'{model or ''}' is not a current Claude model. Pick one of: {offered}."
-    from services.model_catalog import validate_model_choice
-
-    return validate_model_choice(model)
-
-
-def _claude_display_name(model_id: str) -> str:
-    """``claude-sonnet-5-5`` -> ``Claude Sonnet 5.5``."""
-    parts = model_id.split("-")
-    if len(parts) < 2 or parts[0] != "claude":
-        return model_id
-    family = parts[1].capitalize()
-    version = ".".join(p for p in parts[2:] if p.isdigit())
-    return f"Claude {family} {version}".strip()
-
-
-def claude_picker_entries() -> list:
-    """The Claude models the picker may offer: every route's model (with
-    its env overrides), the chat route's first and marked recommended, then
-    the other current ids. Each says which routes run on it."""
-    from services.claude_routing import KNOWN_CLAUDE_MODELS, PURPOSES, claude_route
-
-    chat = claude_route("chat")
-    used_by: dict = {}
-    for purpose in PURPOSES:
-        used_by.setdefault(claude_route(purpose).model, []).append(purpose)
-    order = [chat.model] + [m for m in used_by if m != chat.model] + sorted(
-        m for m in KNOWN_CLAUDE_MODELS if m not in used_by)
-    entries = []
-    for model_id in order:
-        routes = used_by.get(model_id, [])
-        name = _claude_display_name(model_id)
-        entries.append({
-            "id": model_id,
-            "name": f"{name} (Recommended)" if model_id == chat.model else name,
-            "description": ("Runs: " + ", ".join(routes)) if routes else "Not on a route",
-            "supports_images": True,
-            "default_effort": claude_route(routes[0]).effort if routes else None,
-            "context_window": None,
-        })
-    return entries
-
-
 @router.get("/settings/models")
 async def get_available_models():
-    """Models the picker may offer, for the provider that is on.
-
-    On the Claude API (``EDWARD_LLM_PROVIDER`` unset or ``anthropic``) the
-    Claude routes (``services/claude_routing``): the chat route's model is
-    the recommended one. On the Codex fallback (``codex``) the Codex
-    catalog, live from ``~/.codex/models_cache.json``
-    (``services/model_catalog``). The provider that is off is listed as
-    unavailable, so the picker never offers an id a turn would rewrite.
-    """
-    from services.claude_routing import ANTHROPIC, claude_route, llm_provider
+    """What each kind of turn runs on (``services/claude_routing.py``)."""
     from services.llm_utils import background_model, voice_model
+    from services.mind_service import routing_summary
 
-    if llm_provider() == ANTHROPIC:
-        entries = claude_picker_entries()
-        return {
-            "provider": ANTHROPIC,
-            "providers": {
-                # The provider that is on; a missing ANTHROPIC_API_KEY shows
-                # up as a failed turn and in the health report, not here.
-                "anthropic": {"available": True, "models": entries,
-                              "api_key_set": bool((os.getenv("ANTHROPIC_API_KEY") or "").strip())},
-                "openai": {"available": False, "models": []},
-            },
-            # Backwards-compatible flat list.
-            "models": [{"id": m["id"], "name": m["name"]} for m in entries],
-            "catalog": {
-                "live": True,
-                "path": None,
-                "recommended": claude_route("chat").model,
-            },
-            "background_model": background_model(),
-            "voice_model": voice_model(),
-            # What the mind, the pulse and chat actually run on (2026-09-26).
-            **(await _routing()),
-        }
-
-    from services.codex_auth_service import get_codex_auth_manager
-    from services import model_catalog
-
-    codex_manager = get_codex_auth_manager()
-    entries = model_catalog.picker_entries()
     return {
-        "provider": "codex",
-        "providers": {
-            "openai": {"available": codex_manager.is_available(), "models": entries},
-            "anthropic": {"available": False, "models": []},
-        },
-        # Backwards-compatible flat list.
-        "models": [{"id": m["id"], "name": m["name"]} for m in entries],
-        "catalog": {
-            "live": model_catalog.catalog_is_live(),
-            "path": model_catalog.CATALOG_PATH,
-            "recommended": model_catalog.recommended_model(),
-        },
+        "provider": "anthropic",
         "background_model": background_model(),
         "voice_model": voice_model(),
-        # What the mind, the pulse and chat actually run on (2026-09-26).
-        **(await _routing()),
+        **routing_summary(),
     }
 
 
-async def _routing() -> dict:
-    """``mind_model`` / ``mind_effort`` / ``mind_efforts`` / ``pulse_model`` /
-    ``pulse_effort`` / ``chat_model`` / ``chat_effort``, resolved as the
-    turns resolve them; empty when they cannot be (the picker still works)."""
+@router.get("/settings/fuel")
+async def fuel():
+    """What was spent today, what credit is left, and whether calls go out."""
+    from services.llm_spend import fuel_status
+
+    return await fuel_status()
+
+
+class SwitchChange(BaseModel):
+    id: str
+    value: Any = None  # null: back to the default
+
+
+async def _change(body: SwitchChange, by: str) -> dict:
+    from services import switches_service
+
     try:
-        from services.mind_service import routing_summary
-        from services import model_catalog
-
-        try:
-            settings_model = (await get_settings()).model
-        except Exception:  # noqa: BLE001 — no settings row: the chat default
-            from services.claude_routing import anthropic_enabled, claude_route
-
-            settings_model = (claude_route("chat").model if anthropic_enabled()
-                              else model_catalog.recommended_model())
-        return routing_summary(settings_model)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[settings] model routing unavailable: {exc}")
-        return {}
+        return await switches_service.change(body.id, body.value, by=by)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"there is no setting called {body.id}")
+    except switches_service.BadValue as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.get("/settings/codex-usage")
-async def codex_usage():
-    """The usage card's numbers: on the Codex fallback the account's quota
-    meter and the rate gate's pace decision, with the surplus queue's state
-    and the week's top spenders (2026-09-24); on the Claude API the day's
-    spend block (``codex_usage_service.get_usage_status``)."""
-    from services.codex_usage_service import get_usage_status
-    return await get_usage_status(with_surplus=True)
+@router.get("/settings/board")
+async def settings_board():
+    """The settings page: sections of switches and ways to each panel."""
+    from services import switches_service
+
+    return await switches_service.board()
+
+
+@router.patch("/settings/board")
+async def change_setting(body: SwitchChange):
+    """One switch, set for good; answers its row as it now stands."""
+    return await _change(body, "owner")
+
+
+def _his_shell(request: Request) -> None:
+    """Only a program on this Mac: a loopback peer with no proxy header, and
+    no page in a browser there (which would send an Origin)."""
+    from services import client_ip
+
+    if not client_ip.is_direct_loopback(request) or "origin" in request.headers or "sec-fetch-site" in request.headers:
+        raise HTTPException(status_code=403, detail="only Edward's own shell asks here")
+
+
+@router.get("/settings/own", response_class=PlainTextResponse)
+async def his_settings(request: Request, word: str = ""):
+    """``edward settings [WORD]``: the same switches as text, or those about it."""
+    _his_shell(request)
+    from services import switches_service
+
+    return switches_service.text(await switches_service.board(), word)
+
+
+class RuleChange(BaseModel):
+    rule: str
+    why: str = ""
+    text: Optional[str] = None  # the whole of it, or old and new
+    old: Optional[str] = None
+    new: Optional[str] = None
+    undo: bool = False
+    to: Optional[int] = None
+    default: bool = False
+    thread: Optional[str] = None
+    theirs: bool = False  # somebody else is behind the turn
+
+
+@router.get("/rules/own", response_class=PlainTextResponse)
+async def his_rules(request: Request, rule: Optional[str] = None, version: Optional[int] = None,
+                    default: bool = False, history: bool = False):
+    """``edward rules``: the words he runs on, one of them, or their history."""
+    _his_shell(request)
+    from services import own_rules
+
+    try:
+        if history:
+            return await own_rules.history(rule)
+        return await own_rules.show(rule, version=version, default=default) if rule else await own_rules.listing()
+    except own_rules.BadRule as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/rules/own")
+async def change_his_rule(body: RuleChange, request: Request):
+    """``edward rules edit | undo``: live at once, the old version kept."""
+    _his_shell(request)
+    from services import own_rules
+
+    try:
+        return await own_rules.change(body.rule, why=body.why, new_text=body.text, old=body.old, new=body.new,
+                                      undo=body.undo, to=body.to, reset=body.default, thread=body.thread, theirs=body.theirs)
+    except own_rules.BadRule as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/settings/own")
+async def change_his_setting(body: SwitchChange, request: Request):
+    """``edward set ID VALUE``."""
+    _his_shell(request)
+    return await _change(body, "edward")

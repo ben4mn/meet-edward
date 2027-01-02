@@ -1,83 +1,85 @@
-"""Which provider Edward's model calls use, and on Claude, which model for what.
-
-``EDWARD_LLM_PROVIDER`` (read per call, so no restart): ``anthropic`` — the
-default, also when unset — makes every builder in ``services/llm_utils``
-return ``ChatClaude`` (``services/claude_chat_model``) with the (model,
-effort) of the purpose it serves, from one table; ``codex`` switches every
-builder to the Codex fallback (``services/codex_chat_model``, off unless
-asked for):
+"""Which model serves what. Every builder in ``services/llm_utils`` returns
+``ChatClaude`` (``services/claude_chat_model``) with the (model, effort) of
+the purpose it serves, from one table, read per call (no restart):
 
 =========== ================== ======== ===== =====================================
-purpose     model              effort   cache used by
+purpose     model              effort   tail  used by
 =========== ================== ======== ===== =====================================
-chat        claude-sonnet-5-5  medium   5m    the owner's chat, ping replies, scheduled
-                                              events, heartbeat replies, workers —
+chat        claude-sonnet-5-6  medium   5m    the owner's chat, ping replies, scheduled
+                                              events, heartbeat replies —
                                               every chat-path turn not named below
-mind        claude-sonnet-5-5  medium   5m    wakes (``turn_source="mind"``): the
+mind        claude-sonnet-5-6  high     5m    wakes (``turn_source="mind"``): the
                                               speaker (``EDWARD_SPEAK_MODEL`` when
                                               set), the nightly, free time
-pulse       claude-sonnet-5-5  medium   5m    the surfaces pulse
+legwork     (the mind's)       (its)    (its) his own errands: free time, a look at a
+                                              pursuit, his scripts' wakes
+                                              (``mind_service.is_legwork``)
+pulse       claude-haiku-5-5   high     5m    the surfaces pulse (it composes screens)
 background  claude-haiku-5-5   high     5m    enrichment: extraction, entities,
-                                              consolidation, the noticer
+                                              the noticer
                                               (``EDWARD_NOTICE_MODEL`` when set),
                                               photo descriptions, tags
-voice       claude-sonnet-5-5  low      1h    spoken turns: the app's live voice
+voice       claude-sonnet-5-6  low      1h    spoken turns: the app's live voice
                                               and the household hub's
                                               (``VOICE_TURN_SOURCES``)
-judge       claude-opus-5-5    high     5m    ``build_background_llm(route="judge")``
+judge       claude-opus-5-6    high     5m    ``build_background_llm(route="judge")``
 =========== ================== ======== ===== =====================================
 
-The defaults are the routes a model benchmark measured on the original
-build (2026-10-11; the benchmark tooling is not part of this repo;
-``docs/architecture/llm-and-quota.md``): Sonnet
-5.5 at medium tied Opus 5.5 at medium on ping turns (judge 0.92 against
-0.94, 2 wins / 10 ties / 4 losses) at 46 % of the cost and 2.3× the speed,
-and agentic turns share that shape; Haiku 5.5 at high beat Sonnet at low on
-extraction, entities and consolidation and caught 4 of 4 must-notice cases
-with no false noticing. Never run an agentic route at Sonnet low (the
-weakest agent tested). Turns are hours apart, so a 1-hour cache write is
-rarely read again: every route but voice caches for 5 minutes.
-If the judgement check fails on Sonnet, ``EDWARD_CLAUDE_MIND_MODEL=
-claude-opus-5-5`` with ``_EFFORT=low`` is the measured fallback (set R-opus).
+**One prefix per model.** Every route's shared static block — the owner's
+prompt, the tool manual, the fixed directives — is the same bytes
+(``streaming.compose_system_prompt``) and caches for an hour
+(``static_ttl``); the route's own prompt and the conversation ride the
+5-minute tail (``cache_ttl``). Chat (the owner's chat, pings, events) runs at
+medium, since latency matters there, and the wakes at high. On one model they
+read each other's block all the same; a cache belongs to one model, so move
+the two together. Voice keeps low for latency.
+
+The efforts and tiers are a benchmark's measured routes (on the 5.5 models;
+the 5.6 ones have the same prices, limits and parameters): Sonnet at medium
+tied Opus at medium on ping turns at under half the cost and twice the speed;
+Haiku at high beat Sonnet at low on extraction and noticing. Never run an
+agentic route at Sonnet low (the weakest agent tested). If the judgement
+check fails on a route, ``EDWARD_CLAUDE_<PURPOSE>_MODEL=claude-sonnet-5-5``
+puts it back a model; ``EDWARD_CLAUDE_MIND_MODEL=claude-opus-5-5`` with
+``_EFFORT=low`` is the fallback after it.
+
+``legwork`` is the mind's row, its overrides included, until it has its own.
+On an open model (``services/open_models``) it does the reading and looking;
+the mind's Claude makes any step that reaches a person, spends or commits,
+inside the same turn (``graph/takeover.py``).
 
 Each row is overridable: ``EDWARD_CLAUDE_<PURPOSE>_MODEL`` (a ``claude-*``
 id), ``_EFFORT`` (low | medium | high | xhigh | max), ``_MAX_TOKENS``,
-``_THINKING_DISPLAY`` (summarized | omitted) and ``_CACHE_TTL`` (5m | 1h |
-off). A bad override is ignored with one WARNING.
+``_THINKING_DISPLAY`` (summarized | omitted), ``_CACHE_TTL`` (the tail: 5m |
+1h | off) and ``_STATIC_TTL`` (the shared block: 1h by default). A bad override is ignored with one WARNING.
 
-Model ids are fixed strings, never looked up in the Codex catalog. A Codex
-id (``settings.model``, a stale checkpoint) and a retired Claude id never
-reach Anthropic: only a current id (``KNOWN_CLAUDE_MODELS`` or one a route
-is configured with) is honoured when a caller names one, everything else
-gets the purpose's model.
+Model ids are fixed strings. A GPT id (an old ``settings.model``, a stale
+checkpoint) and a retired Claude id never reach the API: only a current id
+(``KNOWN_CLAUDE_MODELS`` or one a route is configured with) is honoured when
+a caller names one, everything else gets the purpose's model.
 
-The Codex effort knobs (``EDWARD_CHAT_REASONING_EFFORT``, the mind's
-per-reason map and the spare-quota raise, which reads the Codex meter) do
-not apply on Claude: the table's effort is what is sent. The surplus
-queue, which spent a prepaid Codex week, is retired (2026-10-11); its switch
-(``llm_rate_gate.surplus_enabled``) still reads off on Claude unless
-``EDWARD_SURPLUS`` asks, and the spend gate refuses every ``surplus`` call
-whatever it says (``services/llm_spend.py``).
-
-This module imports nothing heavy at load: ``llm_rate_gate`` asks it which
-provider is on.
+While Claude's credit is out, people's turns run on ``backup_model()``
+(``llm_utils.failover_for_turn``), when there is an ``OPENROUTER_API_KEY``.
 """
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import os
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from typing import Dict, Optional
+from typing import Dict, Iterator, Optional
+
+from services.open_models import is_open_model
 
 logger = logging.getLogger(__name__)
 
-PROVIDER_ENV = "EDWARD_LLM_PROVIDER"
-CODEX = "codex"
-ANTHROPIC = "anthropic"
-_ANTHROPIC_SPELLINGS = ("anthropic", "claude")
-_CODEX_SPELLINGS = ("codex", "openai", "gpt")
+# While Claude's credit is out, people's turns run on this open model
+# (``llm_utils.failover_for_turn``).
+BACKUP_ENV = "EDWARD_BACKUP_MODEL"
+DEFAULT_BACKUP_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 THINKING_DISPLAYS = ("summarized", "omitted")
@@ -87,7 +89,8 @@ MAX_MAX_TOKENS = 128_000
 
 # Current Claude models a caller may name. Anything else is mapped.
 KNOWN_CLAUDE_MODELS = frozenset({
-    "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5",
+    "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+    "claude-opus-5", "claude-sonnet-5",
 })
 _CLAUDE_ID = re.compile(r"^claude-[a-z0-9.-]+$")
 _DATE_SUFFIX = re.compile(r"-\d{8}$")
@@ -102,21 +105,6 @@ def _warn_once(key: str, text: str, *args) -> None:
     logger.warning(text, *args)
 
 
-def llm_provider() -> str:
-    """``anthropic`` (default, also when unset) or ``codex``, from
-    ``EDWARD_LLM_PROVIDER``."""
-    raw = (os.getenv(PROVIDER_ENV) or "").strip().lower()
-    if raw in _CODEX_SPELLINGS:
-        return CODEX
-    if raw and raw not in _ANTHROPIC_SPELLINGS:
-        _warn_once(f"provider:{raw}", "%s=%r is not codex or anthropic; staying on anthropic", PROVIDER_ENV, raw)
-    return ANTHROPIC
-
-
-def anthropic_enabled() -> bool:
-    return llm_provider() == ANTHROPIC
-
-
 @dataclass(frozen=True)
 class ClaudeRoute:
     purpose: str
@@ -124,21 +112,25 @@ class ClaudeRoute:
     effort: str
     max_tokens: int
     thinking_display: str = "summarized"
-    cache_ttl: Optional[str] = "1h"
+    # The tail's TTL (the conversation after the shared static block).
+    cache_ttl: Optional[str] = "5m"
+    # The shared static block's TTL (the owner's prompt, the tool manual, the
+    # fixed directives): turns are 15-180 min apart, so an hour.
+    static_ttl: Optional[str] = "1h"
 
 
-# The defaults (the benchmark's set R, 2026-10-11; see the table above).
-# Thinking counts against max_tokens, so every row leaves room for it (Codex
-# never sent a max at all, so callers' small values were reply sizes, not
-# caps). Background calls are short-lived single shots: no summaries (nobody
+# The defaults (see the table above).
+# Thinking counts against max_tokens, so every row leaves room for it (callers'
+# small values are reply sizes, not caps). Background calls are short-lived single shots: no summaries (nobody
 # reads their reasoning).
 DEFAULT_ROUTES: Dict[str, ClaudeRoute] = {
-    "chat": ClaudeRoute("chat", "claude-sonnet-5-5", "medium", 32000, "summarized", "5m"),
-    "mind": ClaudeRoute("mind", "claude-sonnet-5-5", "medium", 32000, "summarized", "5m"),
-    "pulse": ClaudeRoute("pulse", "claude-sonnet-5-5", "medium", 16000, "summarized", "5m"),
+    "chat": ClaudeRoute("chat", "claude-sonnet-5-6", "medium", 32000, "summarized", "5m"),
+    "mind": ClaudeRoute("mind", "claude-sonnet-5-6", "high", 32000, "summarized", "5m"),
+    "legwork": ClaudeRoute("legwork", "claude-sonnet-5-6", "high", 32000, "summarized", "5m"),
+    "pulse": ClaudeRoute("pulse", "claude-haiku-5-5", "high", 16000, "summarized", "5m"),
     "background": ClaudeRoute("background", "claude-haiku-5-5", "high", 16000, "omitted", "5m"),
-    "voice": ClaudeRoute("voice", "claude-sonnet-5-5", "low", 8000, "summarized", "1h"),
-    "judge": ClaudeRoute("judge", "claude-opus-5-5", "high", 16000, "omitted", "5m"),
+    "voice": ClaudeRoute("voice", "claude-sonnet-5-6", "low", 8000, "summarized", "1h", "1h"),
+    "judge": ClaudeRoute("judge", "claude-opus-5-6", "high", 16000, "omitted", "5m"),
 }
 PURPOSES = tuple(DEFAULT_ROUTES)
 
@@ -158,15 +150,18 @@ def claude_route(purpose: str) -> ClaudeRoute:
     overrides applied. Read per call."""
     key = (purpose or "chat").strip().lower()
     route = DEFAULT_ROUTES.get(key) or DEFAULT_ROUTES["chat"]
+    if key == "legwork":
+        route = replace(claude_route("mind"), purpose="legwork")
     prefix = f"EDWARD_CLAUDE_{route.purpose.upper()}_"
     updates: Dict[str, object] = {}
 
     model = (os.getenv(prefix + "MODEL") or "").strip().lower()
     if model:
-        if _CLAUDE_ID.match(model):
+        if _CLAUDE_ID.match(model) or is_open_model(model):  # vendor/model: OpenRouter's (services/open_models)
             updates["model"] = model
         else:
-            _warn_once(f"{prefix}MODEL:{model}", "%sMODEL=%r is not a claude-* id; ignored", prefix, model)
+            _warn_once(f"{prefix}MODEL:{model}", "%sMODEL=%r is not a claude-* or vendor/model id; ignored",
+                       prefix, model)
     effort = (os.getenv(prefix + "EFFORT") or "").strip().lower()
     if effort:
         if effort in EFFORTS:
@@ -189,15 +184,26 @@ def claude_route(purpose: str) -> ClaudeRoute:
             updates["thinking_display"] = display
         else:
             _warn_once(f"{prefix}DISPLAY:{display}", "%sTHINKING_DISPLAY=%r ignored", prefix, display)
-    ttl = (os.getenv(prefix + "CACHE_TTL") or "").strip().lower()
-    if ttl:
+    for knob, field in (("CACHE_TTL", "cache_ttl"), ("STATIC_TTL", "static_ttl")):
+        ttl = (os.getenv(prefix + knob) or "").strip().lower()
+        if not ttl:
+            continue
         if ttl in CACHE_TTLS:
-            updates["cache_ttl"] = ttl
+            updates[field] = ttl
         elif ttl in ("off", "none", "0"):
-            updates["cache_ttl"] = None
+            updates[field] = None
         else:
-            _warn_once(f"{prefix}TTL:{ttl}", "%sCACHE_TTL=%r ignored", prefix, ttl)
+            _warn_once(f"{prefix}{knob}:{ttl}", "%s%s=%r ignored", prefix, knob, ttl)
     return replace(route, **updates) if updates else route
+
+
+_SMALL_WINDOW = re.compile(r"-[34](-[0-5])?$")
+
+
+def context_window(model: Optional[str]) -> int:
+    """How many tokens one request to this Claude model can hold: 1M from
+    4.6 on, 200K before (platform.claude.com, models overview)."""
+    return 200_000 if _SMALL_WINDOW.search(model_family(model)) else 1_000_000
 
 
 def known_claude_model(model: Optional[str]) -> bool:
@@ -211,53 +217,76 @@ def known_claude_model(model: Optional[str]) -> bool:
     return any(model_family(claude_route(p).model) == family for p in PURPOSES)
 
 
-def _codex_voice_model() -> Optional[str]:
+_legwork: contextvars.ContextVar[bool] = contextvars.ContextVar("edward_legwork", default=False)
+
+
+@contextmanager
+def legwork_scope(on: bool = True) -> Iterator[None]:
+    """The ``mind`` turn made inside is legwork (``mind_service.is_legwork``)."""
+    token = _legwork.set(on)
     try:
-        from services.voice.prompt import VOICE_MODEL
-
-        return VOICE_MODEL
-    except Exception:  # noqa: BLE001
-        return None
+        yield
+    finally:
+        _legwork.reset(token)
 
 
-def purpose_for_turn(turn_source: Optional[str], model: Optional[str] = None) -> str:
-    """The table row a chat-path turn uses: voice (either spoken source),
-    mind and pulse by their turn source, everything else chat. A turn that
-    does not say what it is but asks for the voice model is a spoken one
-    (as ``chat_effort_for`` reads it)."""
+def claude_for_people() -> str:
+    """The Claude model that makes a step an open model may not: the mind's,
+    or the table's when that route is on an open model too."""
+    model = claude_route("mind").model
+    return DEFAULT_ROUTES["mind"].model if is_open_model(model) else model
+
+
+def backup_model() -> str:
+    """The open model that answers while Claude's credit is out. Read per call."""
+    raw = (os.getenv(BACKUP_ENV) or "").strip().lower()
+    if raw and not is_open_model(raw):
+        _warn_once(f"{BACKUP_ENV}:{raw}", "%s=%r is not a vendor/model id; using %s", BACKUP_ENV, raw,
+                   DEFAULT_BACKUP_MODEL)
+        raw = ""
+    return raw or DEFAULT_BACKUP_MODEL
+
+
+def purpose_for_turn(turn_source: Optional[str]) -> str:
+    """The table row a turn uses: voice (either spoken source), mind and pulse
+    by their turn source, everything else chat."""
     source = (turn_source or "").strip().lower()
     if source in VOICE_TURN_SOURCES:
         return "voice"
-    if source in ("mind", "pulse"):
-        return source
-    if not source and model and model in (_codex_voice_model(), claude_route("voice").model):
-        return "voice"
-    return "chat"
+    if source == "mind" and _legwork.get():
+        return "legwork"
+    return source if source in ("mind", "pulse") else "chat"
 
 
 def claude_model_for(purpose: str, requested: Optional[str] = None) -> str:
-    """``requested`` when it is a current Claude id, else the purpose's model."""
+    """``requested`` when it is a current Claude id, else the purpose's model.
+    A purpose routed to an open model runs on it whatever Claude the settings name."""
+    routed = claude_route(purpose).model
+    if is_open_model(routed):
+        return routed
     if requested and known_claude_model(requested):
         return requested.strip()
-    return claude_route(purpose).model
+    return routed
 
 
 def build_claude_llm(purpose: str, *, model: Optional[str] = None, max_tokens: Optional[int] = None,
-                     priority: str = "interactive"):
-    """A ``ChatClaude`` for ``purpose``. A caller's ``max_tokens`` larger than
-    the route's is kept; a smaller one is not (it was sized for a reply with
-    no thinking)."""
+                     priority: str = "interactive", as_named: bool = False):
+    """A ``ChatClaude`` for ``purpose``. ``as_named``: on ``model`` itself,
+    whatever the route's. A caller's ``max_tokens`` larger than the route's is
+    kept; a smaller one is not (it was sized for a reply with no thinking)."""
     from services.claude_chat_model import ChatClaude
 
     route = claude_route(purpose)
     cap = route.max_tokens
     if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > cap:
         cap = min(max_tokens, MAX_MAX_TOKENS)
+    chosen = model if as_named and model else claude_model_for(route.purpose, model)
     return ChatClaude(
-        model=claude_model_for(route.purpose, model),
+        model=chosen,
         effort=route.effort,
         max_tokens=cap,
         thinking_display=route.thinking_display,
-        cache_ttl=route.cache_ttl,
+        cache_ttl=route.static_ttl,
+        tail_cache_ttl=route.cache_ttl,
         priority=priority,
     )

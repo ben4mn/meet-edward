@@ -6,7 +6,6 @@
     which the app's delete endpoint leaves behind
   * scheduled_events rows finished/cancelled/failed more than 30 days ago
   * self_observations still 'open' after 21 days -> 'superseded'
-  * orchestrator_tasks cancelled/failed more than 30 days ago
   * ledger_events kind='mind' (the mind's wake rows) older than 30 days —
     turn_ledger.prune() does the same at RETENTION_DAYS; this makes the
     count visible in the same report
@@ -48,7 +47,7 @@ async def main(dry_run: bool, days: int, obs_days: int) -> None:
                           AND updated_at < now() - make_interval(days => :days)
                           AND coalesce(message_count, 0) <= 2
                           AND coalesce(notified_user, false) = false
-                          -- journal entries are the record of what he chose to do (2026-09-25)
+                          -- journal entries are the record of what he chose to do
                           AND coalesce(context_pack, '') NOT LIKE '%"kind": "mind_action"%'
                           AND coalesce(context_pack, '') NOT LIKE '%"kind":"mind_action"%'
                         """
@@ -72,15 +71,6 @@ async def main(dry_run: bool, days: int, obs_days: int) -> None:
                 {"d": obs_days},
             )
         ).scalar()
-        n_tasks = (
-            await session.execute(
-                text(
-                    "SELECT count(*) FROM orchestrator_tasks WHERE status IN ('cancelled','failed') "
-                    "AND created_at < now() - make_interval(days => :days)"
-                ),
-                {"days": days},
-            )
-        ).scalar()
         n_mind = (
             await session.execute(
                 text("SELECT count(*) FROM ledger_events WHERE kind='mind' AND created_at < now() - make_interval(days => :days)"),
@@ -97,7 +87,7 @@ async def main(dry_run: bool, days: int, obs_days: int) -> None:
 
         verb = "would remove" if dry_run else "removing"
         print(f"{verb} {len(conv_ids)} conversations ({n_ckpt} checkpoints), {n_events} finished event rows, "
-              f"{n_tasks} dead tasks, {n_mind} old mind wake rows; "
+              f"{n_mind} old mind wake rows; "
               f"{'would mark' if dry_run else 'marking'} {n_obs} stale observations superseded")
         if dry_run:
             return
@@ -116,13 +106,6 @@ async def main(dry_run: bool, days: int, obs_days: int) -> None:
         await session.execute(
             text("UPDATE self_observations SET status='superseded' WHERE status='open' AND created_at < now() - make_interval(days => :d)"),
             {"d": obs_days},
-        )
-        await session.execute(
-            text(
-                "DELETE FROM orchestrator_tasks WHERE status IN ('cancelled','failed') "
-                "AND created_at < now() - make_interval(days => :days)"
-            ),
-            {"days": days},
         )
         await session.execute(
             text("DELETE FROM ledger_events WHERE kind='mind' AND created_at < now() - make_interval(days => :days)"),

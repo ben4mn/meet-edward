@@ -1,6 +1,6 @@
 """``imessage_read_state`` — read state, tapbacks and inline replies from chat.db.
 
-Why (proactivity-spec §2.4, §2.8, 2026-10-11): the evidence's worst relays
+Why: the evidence's worst relays
 were texts Ellis had already read — the median read is 2.6 minutes. The
 noticer and the gate need "read after 3 min", and the outcome classifier
 needs Ellis's tapback or inline reply on Edward's message. chat.db is opened
@@ -37,7 +37,7 @@ def chat_db(tmp_path):
     rows = [
         (100, "G-100", "check-in closes at 10", 0, apple_ns(sent), apple_ns(read), 1, None, 0, None),
         (101, "G-101", "unread one", 0, apple_ns(sent), 0, 0, None, 0, None),
-        (102, "G-EDWARD", "UA958: want me to check in? - Edward", 1, apple_ns(sent), 0, 1, None, 0, None),
+        (102, "G-EDWARD", "XY123: want me to check in? - Edward", 1, apple_ns(sent), 0, 1, None, 0, None),
         (103, "G-103", None, 1, apple_ns(read), 0, 1, "p:0/G-EDWARD", 2001, None),          # Ellis liked it
         (104, "G-104", None, 0, apple_ns(read), 0, 0, "bp:G-EDWARD", 2003, None),           # someone laughed
         (105, "G-105", None, 1, apple_ns(read), 0, 1, "p:0/G-EDWARD", 3001, None),          # removed the like

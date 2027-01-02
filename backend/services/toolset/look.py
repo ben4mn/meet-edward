@@ -1,11 +1,11 @@
-"""``look``: Edward sees for himself (2026-10-11).
+"""``look``: Edward sees for himself.
 
 A ping once failed because the agent answering could not see the photo it
-was asked about; ``look_at_screen`` and ``get_imessage_attachment`` handed
-the model a second model's description. ``look`` returns the picture itself
-as content blocks: up to six image blocks (JPEG/PNG/GIF/WebP, long edge
-≤ 1600 px, never upscaled), a PDF document block, and a short text block
-that says what it is.
+was asked about; the older tools handed the model a second model's
+description. ``look`` returns the picture itself as content blocks: up to six
+image blocks (JPEG/PNG/GIF/WebP, long edge ≤ 1600 px, a screen or a file by
+path ≤ 2576, never upscaled; one drawn smaller says so), a PDF document
+block, and a short text block that says what it is.
 
 Targets:
 
@@ -26,8 +26,6 @@ media (the API rejects bodies over 32 MB), counted here because only look
 sees every target; a ping turn's count starts from what its trigger
 carried (``pings.hooks.current_ping()["media"]``).
 
-Under the Codex provider the Responses converter drops images in tool
-output, so look answers with ``attachment_vision.describe_image``'s words.
 Tests never capture the display or the owner's Chrome (conftest).
 """
 
@@ -40,7 +38,6 @@ import os
 import re
 import shutil
 import tempfile
-import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -49,11 +46,13 @@ import httpx
 from langchain_core.tools import tool
 
 from services.owner import owner_doc, owner_name
+from services.media.convert import shrunk_note
 from services.toolset import _compat
 from services.toolset._compat import ToolFailure
 
 LOOK_TIMEOUT_S = 60
 MAX_EDGE = 1600
+FULL_EDGE = 2576  # a screen or a file by its path (media.convert.FULL_EDGE)
 MAX_IMAGES_PER_LOOK = 6
 TURN_MAX_IMAGES = 40
 TURN_MAX_BYTES = 15 * 1024 * 1024
@@ -66,15 +65,6 @@ SCREEN_TARGETS = ("screen", "chrome", "browser")
 
 
 # ---- seams (tests patch these) --------------------------------------------------------------
-
-def _on_claude() -> bool:
-    try:
-        from services.llm_utils import anthropic_enabled
-
-        return anthropic_enabled()
-    except Exception:  # noqa: BLE001
-        return False
-
 
 async def _area3_view(ref: str, *, max_images: int = MAX_IMAGES_PER_LOOK) -> Any:
     """The media package's ``media.view``; None when media is not installed."""
@@ -134,15 +124,10 @@ def _read_local(real: str, raw: str) -> Tuple[bytes, str]:
 
 
 def _local_path(raw: str) -> Path:
-    path = Path(os.path.expanduser(raw))
-    if not path.is_absolute():
-        try:
-            from services.headless_browser import edward_home
+    """``~`` and a relative path are his home, as in his shell."""
+    from services.computer.home import resolve_path
 
-            path = edward_home() / path
-        except Exception:  # noqa: BLE001
-            path = Path.home() / path
-    return path
+    return Path(resolve_path(raw))
 
 
 def _http_client(**kw: Any) -> httpx.AsyncClient:
@@ -260,29 +245,29 @@ async def _pixel_size(path: Path) -> Tuple[int, int]:
     return int(m_w.group(1)), int(m_h.group(1))
 
 
-async def model_image(data: bytes) -> Tuple[bytes, str]:
-    """(bytes, media type) the model reads: as given when it is already a
-    type the API takes, ≤ 1600 px and small; else JPEG via sips, scaled
-    down only when larger than 1600 px (never up: ``-Z`` alone upscales)."""
+async def model_image(data: bytes, max_edge: int = MAX_EDGE) -> Tuple[bytes, str, str]:
+    """(bytes, media type, what shrinking it did) the model reads: as given when
+    it is already a type the API takes, ≤ ``max_edge`` px and small; else JPEG via sips,
+    scaled down only when larger (never up: ``-Z`` alone upscales)."""
     kind = sniff(data[:32])
     if shutil.which("sips") is None:
         if kind in NATIVE_IMAGE_TYPES and len(data) <= PASSTHROUGH_MAX_BYTES:
-            return data, NATIVE_IMAGE_TYPES[kind]
+            return data, NATIVE_IMAGE_TYPES[kind], ""
         raise RuntimeError("can't convert images on this machine (no sips)")
     with tempfile.TemporaryDirectory(prefix="edward-look-") as td:
         src = Path(td) / f"src.{kind if kind != 'other' else 'img'}"
         src.write_bytes(data)
         w, h = await _pixel_size(src)
-        if kind in NATIVE_IMAGE_TYPES and max(w, h) <= MAX_EDGE and len(data) <= PASSTHROUGH_MAX_BYTES:
-            return data, NATIVE_IMAGE_TYPES[kind]
+        if kind in NATIVE_IMAGE_TYPES and max(w, h) <= max_edge and len(data) <= PASSTHROUGH_MAX_BYTES:
+            return data, NATIVE_IMAGE_TYPES[kind], ""
         out = Path(td) / "out.jpg"
         argv = ["sips", "-s", "format", "jpeg", "-s", "formatOptions", "82"]
-        if max(w, h) > MAX_EDGE:
-            argv += ["--resampleHeightWidthMax", str(MAX_EDGE)]
+        if max(w, h) > max_edge:
+            argv += ["--resampleHeightWidthMax", str(max_edge)]
         rc, msg = await _run(argv + [str(src), "--out", str(out)])
         if rc != 0 or not out.exists():
             raise RuntimeError(f"couldn't convert the image ({msg.strip()[:120]})")
-        return out.read_bytes(), "image/jpeg"
+        return out.read_bytes(), "image/jpeg", shrunk_note(w, h, max_edge)
 
 
 # ---- blocks -------------------------------------------------------------------------------------
@@ -312,11 +297,12 @@ class _Seen:
     """What a target resolved to, before the blocks are built."""
 
     def __init__(self, label: str, images: Optional[List[bytes]] = None, pdf: Optional[bytes] = None,
-                 note: str = ""):
+                 note: str = "", max_edge: int = MAX_EDGE):
         self.label = label
         self.images = images or []
         self.pdf = pdf
         self.note = note
+        self.max_edge = max_edge
 
 
 async def _from_bytes(data: bytes, label: str) -> _Seen:
@@ -339,7 +325,9 @@ async def _from_path(raw: str) -> _Seen:
     if not _can_read(real):
         raise ToolFailure(f"can't read {raw} — that path is behind a rail")
     data, name = _read_local(real, raw)
-    return await _from_bytes(data, name)
+    seen = await _from_bytes(data, name)
+    seen.max_edge = FULL_EDGE
+    return seen
 
 
 async def _from_url(url: str) -> _Seen:
@@ -425,7 +413,7 @@ async def _from_screen(which: str) -> _Seen:
     try:
         if which == "screen":
             data, label = await bh.screenshot_display()
-            return _Seen(str(label or "this Mac's display"), images=[data])
+            return _Seen(str(label or "this Mac's display"), images=[data], max_edge=FULL_EDGE)
         if which == "chrome":
             if not bh.enabled():
                 raise ToolFailure(bx.HANDS_OFF)
@@ -435,18 +423,32 @@ async def _from_screen(which: str) -> _Seen:
                 raise ToolFailure(f"you are not holding a tab in {owner_name()}'s Chrome — "
                                   "chrome(open) or chrome(use) first")
             data, url = await bh.screenshot_target()
-            return _Seen(f"your tab in {owner_name()}'s Chrome ({url})", images=[data])
+            return _Seen(f"your tab in {owner_name()}'s Chrome ({url})", images=[data], max_edge=FULL_EDGE)
         from services import headless_browser as hb
 
         conv = _compat.conversation_id()
         if not hb.has_page(conv):
             raise ToolFailure("your browser has no page open — browser(open, url) first")
-        return _Seen("your own browser's page", images=[await hb.screenshot(conv)])
+        return _Seen("your own browser's page", images=[await hb.screenshot(conv)], max_edge=FULL_EDGE)
     except ToolFailure:
         raise
     except Exception as exc:  # noqa: BLE001
         _compat.record_failure("browser", f"look:{which}", exc)
         raise ToolFailure(f"couldn't capture the {which}: {exc}") from exc
+
+
+async def _path_line(low: str, ref: str) -> str:
+    """Where a file a chat gave him is on this Mac, for his shell; "" for the
+    rest and when it can't be found."""
+    if not low.startswith(("attachment:", "file:")):
+        return ""
+    try:
+        from services.media import viewer
+
+        path, _name, _error = await viewer.locate(ref)
+    except Exception:  # noqa: BLE001 — the picture is what he asked for
+        return ""
+    return f"\nIts path: {path}" if path else ""
 
 
 async def _resolve(target: str) -> _Seen:
@@ -465,8 +467,9 @@ async def _resolve(target: str) -> _Seen:
         if mv is not None:
             err = getattr(mv, "error", None)
             if not err:
-                return _Seen(str(getattr(mv, "text", "") or t), images=list(getattr(mv, "images", None) or []),
-                             pdf=getattr(mv, "pdf", None))
+                return _Seen(str(getattr(mv, "text", "") or t) + await _path_line(low, t),
+                             images=list(getattr(mv, "images", None) or []), pdf=getattr(mv, "pdf", None),
+                             max_edge=MAX_EDGE if is_ref or is_url else FULL_EDGE)
             if not str(err).startswith("unsupported:"):
                 raise ToolFailure(str(err))
     if low.startswith("attachment:"):
@@ -481,30 +484,6 @@ async def _resolve(target: str) -> _Seen:
         raise ToolFailure(f"{t.split(':', 1)[0]}: is not something look opens — a path, an http(s) URL, "
                           "attachment:<id>, media:<id>, file:<id>, screen, chrome or browser")
     return await _from_path(t)
-
-
-async def _describe(seen: _Seen) -> str:
-    """Codex: today's words for the first image (no images in tool output)."""
-    from services import attachment_vision
-
-    if seen.pdf is not None and not seen.images:
-        return (f"{seen.label}. On this model I can't read a PDF as a document — extract its text with bash "
-                "(pip install pypdf in your venv).")
-    if not seen.images:
-        return seen.label
-    data, _ = await model_image(seen.images[0])
-    fd, tmp = tempfile.mkstemp(prefix="edward-look-", suffix=".jpg")
-    try:
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(data)
-        words = await attachment_vision.describe_image(tmp, priority="interactive")
-    finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-    more = f" ({len(seen.images) - 1} more image(s) not described)" if len(seen.images) > 1 else ""
-    return f"Looking at {seen.label}: {words}{more}"
 
 
 @tool
@@ -527,17 +506,14 @@ async def look(target: str, question: Optional[str] = None) -> Union[str, List[D
     except Exception as exc:  # noqa: BLE001
         raise ToolFailure(f"couldn't look at {t}: {type(exc).__name__}: {exc}") from exc
 
-    if not _on_claude():
-        try:
-            return await _describe(seen)
-        except Exception as exc:  # noqa: BLE001
-            raise ToolFailure(f"couldn't describe {t}: {exc}") from exc
-
     blocks: List[Dict[str, Any]] = [_text(seen.label + (f"\n{seen.note}" if seen.note else ""), question)]
     converted: List[Tuple[bytes, str]] = []
     try:
         for raw in seen.images[:MAX_IMAGES_PER_LOOK]:
-            converted.append(await model_image(raw))
+            data, media_type, shrunk = await model_image(raw, seen.max_edge)
+            converted.append((data, media_type))
+            if shrunk:
+                blocks[0]["text"] += f"\n{shrunk}"
     except Exception as exc:  # noqa: BLE001
         raise ToolFailure(f"couldn't prepare the image from {t}: {exc}") from exc
     pdf = seen.pdf if seen.pdf is not None and len(seen.pdf) <= PDF_MAX_BYTES else None
@@ -554,5 +530,3 @@ async def look(target: str, question: Optional[str] = None) -> Union[str, List[D
 
 
 look.metadata = {"timeout_s": LOOK_TIMEOUT_S, "parallel_safe": True}
-
-LOOK_TOOLS = [look]

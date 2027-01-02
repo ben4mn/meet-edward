@@ -1,4 +1,4 @@
-"""The EventKit helper, from Python (2026-10-11; docs/architecture/computer.md).
+"""The EventKit helper, from Python (docs/architecture/computer.md).
 
 ``edward-eventkit`` is one small signed binary over Apple's EventKit — the
 one write path to the owner's calendar and Reminders (``schedule``'s event_*
@@ -55,7 +55,7 @@ class EventKitOutcomeUnknown(EventKitError):
     """The helper started and gave no answer — it timed out, crashed or
     printed nothing readable. A write may already have reached Calendar or
     Reminders, so this is "I don't know", never "it didn't happen" (a retry
-    on "didn't happen" duplicates the event; review 2026-10-11)."""
+    on "didn't happen" duplicates the event)."""
 
 
 class EventKitDenied(EventKitError):
@@ -95,8 +95,7 @@ def _python_name() -> str:
 #   To adapt: build the helper (backend/scripts/build_eventkit.sh), then run
 #   backend/scripts/eventkit_request_access.sh while sitting at the Mac and click Allow.
 def denied_sentence(entity: str, status: str = "denied") -> str:
-    """What the owner does about it. Measured 2026-10-11 under the backend's
-    python3.12: Calendar write-only, Reminders never asked — and an app
+    """What the owner does about it. An app
     macOS never asked isn't in System Settings' list, so that case names
     the one-time request from this Mac's screen instead."""
     what = "Reminders" if entity == "reminder" else "calendar"

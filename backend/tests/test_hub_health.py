@@ -1,12 +1,4 @@
-"""Hub health tile — reading the watchdog honestly.
-
-`scripts/health_check.sh` writes ~/.edward-health/status.json every 5
-minutes. The trap this module exists to avoid: a *stale* green file reads
-as "healthy" forever if you only look at the `status` field. That is
-exactly the shape of the 2026-08-12 incident, where a dead dependency sat
-unnoticed for 9 days while everything downstream looked fine — so an
-un-refreshed status file must degrade to "stale", never stay green.
-"""
+"""Hub health tile — reading the watchdog honestly."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -109,7 +101,7 @@ def test_low_free_bytes_is_a_problem():
 
 def test_nearly_full_is_a_problem_even_with_gigabytes_left():
     """16 GB free reads fine as a byte count, but at 93% used on a volume
-    taking daily pg_dumps it is not fine. Found live on 2026-08-22."""
+    taking daily pg_dumps it is not fine."""
     assert svc.disk_status(free_gb=16, pct=92.8) == "problem"
 
 

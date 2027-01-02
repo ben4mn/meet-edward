@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Claims partner</title><style>html { scroll-behavior: smooth }</style></head>
+<body>
+<p>The partner's page, with one more form inside it.</p>
+<iframe id="deep" title="Deep form" width="560" height="230"></iframe>
+<div style="height:700px"></div>
+<button type="button" id="low" onclick="document.getElementById('said').textContent='low button pressed'">Low button</button>
+<p id="said"></p>
+<script>
+  // Back to the first site: a frame inside a frame, on another site again.
+  document.getElementById("deep").src = "http://127.0.0.1:" + location.port + "/frame.html?name=deep";
+</script>
+</body>
+</html>

@@ -9,7 +9,7 @@ A turn is a list of steps. Each step is ``(delay_seconds, event)`` where
   interrupted and reloads the thread when the tab becomes visible again.
 * ``("abort",)`` — cut the TCP connection mid-stream. Through Next's
   ``/api`` rewrite proxy the browser is never told: the stream just hangs
-  with the stop button showing — what Ellis sees if the backend dies mid-turn.
+  with the stop button showing — what the owner sees if the backend dies mid-turn.
 
 The sequence mirrors the real tool loop in ``stream_with_memory_events``:
 memory search + dream progress, reasoning deltas, tool-args deltas, then
@@ -25,16 +25,18 @@ Keywords in the message pick the script (case-insensitive):
   quick     no tools, one short answer
   code      execute_code with code, stdout and a result (also: python, calculate)
   plan      create_plan / update_plan_step / complete_plan with plan events
-  worker    spawn_cc_worker streamed inline (cc_session_* events)
   remember  a remember_update tool call
   slow      every delay ×3 (good for mid-stream screenshots)
   long      a long markdown answer (headings, table, code, quote)
+  errand    minutes of browser work with words between the steps, as a turn
+            that outlives its stream: what scrolling under him is tested on
   exhaust   ran out of tool iterations, then a summary
   explain   a tool fails and Edward explains what broke (N7)
+  choices   tell_owner with choices: a card under his answer once the turn is over
   error     an "error" event mid-answer, then the stream ends without "done"
   hangup    the backend's connection is cut mid-answer (hangs behind the Next proxy)
   fail      HTTP 500 before any event (the canned error)
-  refuse    HTTP 409 with a sentence meant for Ellis
+  refuse    HTTP 409 with a sentence meant for the owner
   anything else: remember_search + web_search + list_scheduled_events
 """
 
@@ -126,6 +128,11 @@ class Turn:
             self.add(TOKEN_DELAY, "content", content=w)
         self.answer += text
 
+    def react(self, emoji: str) -> None:
+        """The ``react`` tool on the message he is answering."""
+        self.tool("react", {"emoji": emoji}, f"Your {emoji} is on Ellis's message.", summary=f"put: {emoji}")
+        self.add(0.0, "reaction", message_id=None, emoji=emoji, by="edward", on=True)
+
     def finish(self) -> None:
         self.progress("generating", "started", "Generating response...", 0.02)
         self.progress("generating", "completed", "Response complete", 0.02)
@@ -151,7 +158,7 @@ ANSWERS = {
     "pets": (
         "Biscuit's **evening meds are 42 minutes late** — Carprofen and the joint chew are still open on the board, "
         "and she refused the fish oil at 6:05.\n\n"
-        "- Rowan is home (she's at the hub), so she can give them now\n"
+        "- Rowan is home (they're at the hub), so they can give them now\n"
         "- It's still inside the window — nothing to catch up tomorrow\n\n"
         "Want me to leave Rowan a note on the hub?"
     ),
@@ -165,7 +172,7 @@ ANSWERS = {
         "Here's the rest of today:\n\n"
         "1. **4:45** — 1:1 with Kai (moved from 4:30; you already told them yes)\n"
         "2. **6:00** — Biscuit's PM meds *(overdue)*\n"
-        "3. **7:10** — Rowan's flight lands, UA 1442, door 3\n\n"
+        "3. **7:10** — Rowan's flight lands, flight 418, door 3\n\n"
         "Tomorrow starts with the vet call at 10. Nothing conflicts."
     ),
     "general": (
@@ -194,9 +201,44 @@ LONG = (
 )
 
 
+# An answer that is an interface (components/chat/AnswerUi.tsx): what Edward
+# writes in one, the size it usually is.
+UI_BLOCK = """```ui
+<div class="card">
+  <div class="muted">Each person pays</div>
+  <div class="big" id="each">$246</div>
+  <svg viewBox="0 0 300 84" id="bars" role="img" aria-label="Cost by part"></svg>
+  <label>People <span class="pill" id="pn">3</span><input type="range" id="p" min="2" max="8" value="3"></label>
+  <label>Nights <span class="pill" id="nn">2</span><input type="range" id="n" min="1" max="7" value="2"></label>
+</div>
+<div class="row">
+  <button class="primary" id="go">Plan it this way</button>
+  <a href="https://example.com/cabin">See the cabin</a>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+function draw() {
+  const p = +$("p").value, n = +$("n").value;
+  const parts = [["Cabin", 206 * n, "info"], ["Kayaks", 70 * Math.ceil(p / 2), "accent"], ["Food", 31 * p * n, "warn"]];
+  const total = parts.reduce((s, x) => s + x[1], 0);
+  $("pn").textContent = p; $("nn").textContent = n;
+  $("each").textContent = "$" + Math.round(total / p);
+  $("bars").innerHTML = parts.map(([name, v, c], i) =>
+    `<text x="0" y="${20 + i * 26}">${name}</text>
+     <rect x="56" y="${8 + i * 26}" width="${v / total * 180}" height="16" rx="4" fill="var(--${c})"/>
+     <text x="${62 + v / total * 180}" y="${20 + i * 26}">$${v}</text>`).join("");
+}
+$("p").oninput = $("n").oninput = draw;
+$("go").onclick = () => edward.send(`Plan it for ${$("p").value} people, ${$("n").value} nights`);
+draw();
+</script>
+```"""
+
+
 def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
     """Returns the scripted turn and control flags (``status``/``detail`` for
-    HTTP refusals, ``abort_after`` for a cut stream)."""
+    HTTP refusals, ``abort_after`` for a cut stream, ``ask`` for the question
+    he asked in it)."""
     m = (message or "").lower()
     flags: Dict[str, Any] = {}
     if "refuse" in m:
@@ -217,6 +259,22 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         t.finish()
         return t, flags
 
+    if "react" in m or "🎉" in message or "good news" in m:
+        # His emoji on Ellis's message, with words beside it unless "only" is asked for.
+        t.memory(2)
+        t.react("🎉")
+        if "only" not in m:
+            t.content("That's wonderful. You earned this one.")
+        t.finish()
+        return t, flags
+
+    if "errand" in m:
+        # "errand of 3" is a short one; "deep errand" has 80 rounds behind it.
+        n = re.search(r"errand of (\d+)", m)
+        deep = 80 if "deep" in m else 0
+        errand(t, int(n.group(1)) if n else 24 + deep, deep)
+        return t, flags
+
     t.memory(7)
 
     if "code" in m or "python" in m or "calculate" in m:
@@ -229,6 +287,12 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         t.thinking()
         t.reasoning("The numbers check out.")
         t.content("Ran it:\n\n- **Ellis:** $441.00\n- **Rowan:** $294.00\n- **Total:** $735.00\n\nSame as before — the split holds.")
+        t.finish()
+        return t, flags
+
+    if "interface" in m:
+        t.content("The cabin splits three ways at $246 each; drag it to see what a fourth or a longer stay does.\n\n"
+                  + UI_BLOCK + "\n\nThe deposit is the same either way.")
         t.finish()
         return t, flags
 
@@ -258,27 +322,6 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         t.finish()
         return t, flags
 
-    if "worker" in m or "claude code" in m:
-        tid = "task-inline-cc"
-        t.reasoning("**Handing this to a worker**\n\nThis is a code change; a Codex session is the right tool.")
-        t.args_delta("spawn_cc_worker", "call_cc", {"task": "Tidy the widget script", "wait": True})
-        t.progress("tool_execution", "started", "Running spawn_cc_worker...", 0.05, tool_name="spawn_cc_worker")
-        t.add(0.05, "tool_start", tool_name="spawn_cc_worker", args_summary='"Tidy the widget script"')
-        t.add(0.2, "cc_session_start", task_id=tid, task_description="Tidy the widget script")
-        t.add(0.5, "cc_text", task_id=tid, text="Reading widget/render.js to see how sections are laid out.")
-        t.add(0.4, "cc_tool_use", task_id=tid, cc_tool_name="read_file", tool_input='{"path": "widget/render.js"}')
-        t.add(0.6, "cc_tool_result", task_id=tid, text="142 lines; sections are rendered in two nearly identical loops.")
-        t.add(0.5, "cc_text", task_id=tid, text="Merging the two loops into one renderSection() helper.")
-        t.add(0.4, "cc_tool_use", task_id=tid, cc_tool_name="apply_patch", tool_input="*** Update File: widget/render.js")
-        t.add(0.5, "cc_tool_result", task_id=tid, text="Patched: -38 +21 lines.")
-        t.add(0.3, "cc_session_end", task_id=tid, status="completed", result_summary="Merged two render loops; no visual change.")
-        t.add(0.05, "tool_end", tool_name="spawn_cc_worker", result="Merged two render loops; no visual change.")
-        t.progress("tool_execution", "completed", "Completed spawn_cc_worker", 0.03, tool_name="spawn_cc_worker")
-        t.thinking()
-        t.content("The worker merged the two render loops into one helper (−17 lines). The widget looks the same.")
-        t.finish()
-        return t, flags
-
     if "exhaust" in m:
         t.reasoning("**Searching**\n\nThe answer isn't in the first page of results; keep looking.")
         for i in range(3):
@@ -303,6 +346,20 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         t.finish()
         return t, flags
 
+    if "choices" in m:
+        ask = {"question": "Two hotels by the lake are free both nights. Which one should I book?",
+               "choices": [{"label": "The Boathouse", "fact": "$289 a night · on the water"},
+                           {"label": "Lakeside Inn", "fact": "$214 a night · two blocks up"}],
+               "pick": 1, "why": "you can walk to dinner from there"}
+        flags["ask"] = ask
+        t.reasoning("**Narrowing it down**\n\nTwo are free both nights. Which one is Ellis's to pick.")
+        t.tool("tell_owner", {"message": ask["question"], "choices": ask["choices"], "pick": 1, "why": ask["why"]},
+               "On Today.", summary=f'"{ask["question"][:60]}"', run_for=0.5, call_id="call_ask")
+        t.thinking()
+        t.content("Only two have a room for both nights. Tap one and I'll book it.")
+        t.finish()
+        return t, flags
+
     if "remember" in m:
         t.reasoning("**Saving it**\n\nEllis asked me to remember something about themselves.")
         fact = message.split("remember", 1)[-1].strip(" :,.") or "that"
@@ -314,7 +371,7 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         return t, flags
 
     # Default: three tools across two iterations.
-    t.reasoning("**Checking what I already know**\n\nEllis's asking about something I've seen before. "
+    t.reasoning("**Checking what I already know**\n\nEllis is asking about something I've seen before. "
                 "Memory first, then the web, then their schedule.")
     t.tool("remember_search", {"query": message[:60]},
            "Found 3 memories:\n- [fact] Biscuit takes meds at 06:00 and 18:00\n- [preference] notes over pushes after 9pm\n"
@@ -323,7 +380,7 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
     t.thinking()
     t.reasoning("\n\n**Looking it up**\n\nMemory helps, but I want a current source.")
     q = {"pets": "dog late dose guidance", "weather": "Pine Lake hourly forecast Saturday",
-         "calendar": "UA 1442 arrival status", "general": message[:80]}[topic]
+         "calendar": "flight 418 arrival status", "general": message[:80]}[topic]
     t.tool("web_search", {"query": q},
            f"1. {q} — example.com\n2. Related guide — example.org\n3. Forum thread — example.net\n4. News — example.com\n5. FAQ — example.org",
            summary=f'"{q}"', call_id="call_web", run_for=0.9,
@@ -341,6 +398,50 @@ def build_turn(message: str, conv: str) -> Tuple[Turn, Dict[str, Any]]:
         return t, flags
     t.finish()
     return t, flags
+
+
+ERRAND_ITEMS = ("whole milk", "sourdough", "dog food", "paper towels", "coffee", "eggs", "bananas", "dish soap")
+
+
+def errand(t: Turn, rounds: int = 24, rushed: int = 0) -> None:
+    """Shopping in the browser: a long thought, a step or two, and every
+    third round a few words to Ellis, for a couple of minutes. The first
+    ``rushed`` rounds take no time: a job that has already run an hour."""
+    t.memory(4)
+    for i in range(rounds):
+        t.factor = 0.0 if i < rushed else 1.0
+        item = ERRAND_ITEMS[i % len(ERRAND_ITEMS)]
+        if i:
+            t.thinking()
+        t.reasoning(f"**Finding the {item}**\n\nThe page lists a few kinds of {item}. The one Ellis bought last time is "
+                    "the second row, a little dearer than it was. The store brand is close, but that was a no in "
+                    "October.\n\nThe pickup window matters too: some of these are only sold for delivery, and one trip "
+                    "is the point of this. I'll open the item, check that pickup is offered, and read the size before "
+                    "it goes in the cart, because the photo shows the smaller one.", per=0.025)
+        t.tool("browser", {"action": "open", "item": item}, f"Opened {item}. In stock for pickup today.",
+               summary=f'"{item}"', run_for=0.6, call_id=f"call_open{i}")
+        t.tool("browser", {"action": "click", "text": "Add to cart"}, f"Added. The cart has {i + 1} items.",
+               summary='"Add to cart"', run_for=0.4, call_id=f"call_add{i}")
+        if i % 3 == 2:
+            t.content(f"The {item} is in the cart, the size you had last time. That's {i + 1} so far, and all of it "
+                      "can be picked up together this afternoon.")
+    t.thinking()
+    t.content("Everything is in the cart:\n\n" + "\n".join(f"- **{x}**, in stock for pickup" for x in ERRAND_ITEMS)
+              + "\n\nPickup is open from 4 to 6. Want me to place it?")
+    t.finish()
+
+
+def answered(said: str, conv: str) -> Turn:
+    """The turn an answer to one of his questions starts."""
+    t = Turn(conv)
+    t.memory(3)
+    t.reasoning(f"**Going with “{said}”**\n\nThat settles the one thing I was waiting on. The rest I can do now.")
+    t.tool("pursue", {"action": "update", "note": f"Ellis: {said}"}, "ok", summary='"update"', run_for=0.9,
+           call_id="call_answer")
+    t.thinking()
+    t.content(f"**{said}**, got it. I'm on it now and I'll tell you when it's settled.")
+    t.finish()
+    return t
 
 
 def trace_from_events(sent: List[Tuple[float, Dict[str, Any]]]) -> Dict[str, Any] | None:

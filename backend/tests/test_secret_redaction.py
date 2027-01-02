@@ -104,13 +104,19 @@ CRAFTED_RUNS = ["-eyJ", "-xoxb-", "-ghp_", "-github_pat_", "-sk-", "x-sk-ant-", 
                 "-1//", "Bearer-", "token-", "-----BEGIN A ", '"access_token":"', "vapid_private_key="]
 
 
-@pytest.mark.parametrize("unit", CRAFTED_RUNS)
-def test_a_crafted_run_of_one_rules_prefix_redacts_in_linear_time(unit):
-    text = unit * (100_000 // len(unit))
-    t0 = time.monotonic()
+def _cpu_s(text):
+    t0 = time.process_time()
     secret_scan.redact_secrets(text, None)
     secret_scan.find_secrets(text)
-    assert time.monotonic() - t0 < 1.0
+    return time.process_time() - t0
+
+
+@pytest.mark.parametrize("unit", CRAFTED_RUNS)
+def test_a_crafted_run_of_one_rules_prefix_redacts_in_linear_time(unit):
+    # Against plain text of the same length on the same machine: the worst rule takes about 10 times as
+    # long, a quadratic one 70.
+    plain = min(_cpu_s("plain words " * 8_334) for _ in range(3))
+    assert _cpu_s(unit * (100_000 // len(unit))) < 30 * plain
 
 
 def test_many_secrets_in_one_result_redact_in_linear_time():

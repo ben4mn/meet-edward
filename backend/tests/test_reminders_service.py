@@ -1,20 +1,4 @@
-"""Ellis's Reminders, read straight from Reminders' own databases (2026-10-11).
-
-There was no connection to Reminders at all: apple-mcp's JXA path pops a
-consent dialog under Edward's identity and was never bound to the model
-(integrations audit). Reminders keeps one Core Data store per account under
-``~/Library/Group Containers/group.com.apple.reminders/Container_v1/Stores/
-Data-*.sqlite``; the backend holds Full Disk Access, so ``reminders_service``
-reads every store read-only and merges them.
-
-The fixtures are SQLite files built here with the columns this Mac's stores
-have (checked 2026-10-11 by ``PRAGMA table_info`` and aggregate counts only,
-no reminder content): ``ZREMCDREMINDER`` (title, notes, completed, marked
-for deletion, due date in Core Data seconds, all-day, list, the CloudKit and
-CalDAV identifiers, a 16-byte ``ZIDENTIFIER``) and ``ZREMCDBASELIST``. No
-test reads Ellis's real Reminders (conftest turns the reader off; these tests
-point it at the fixture).
-"""
+"""Ellis's Reminders, read straight from Reminders' own databases."""
 
 import sqlite3
 import uuid
@@ -86,7 +70,7 @@ def at(y, mo, d, h=0, mi=0):
 
 class TestListNames:
     """Every list's name, so a read of a list that doesn't exist says so
-    instead of "No open reminders in Groceries" (review 2026-10-11)."""
+    instead of "No open reminders in Groceries"."""
 
     async def test_every_list_in_every_store_but_deleted_ones(self, stores):
         build_store(stores / "Data-A.sqlite", ["Pets", "Reminders"], [])

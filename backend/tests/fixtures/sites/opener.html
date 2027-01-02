@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Shop</title></head>
+<body>
+<main>
+  <h1>The shop</h1>
+  <button type="button" id="popup" onclick="window.open('/signin.html?filled')">Sign in with a new tab</button>
+  <button type="button" onclick="window.open('/allow.html', 'mail', 'width=480,height=520')">Continue with Mail</button>
+  <a href="/sell.html" target="_blank">Sell with us</a>
+  <p id="who">not signed in</p>
+</main>
+<script>
+  addEventListener("message", (e) => { if (e.origin === location.origin) document.getElementById("who").textContent = e.data; });
+</script>
+</body>
+</html>

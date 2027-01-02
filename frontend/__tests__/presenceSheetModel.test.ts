@@ -1,6 +1,6 @@
-// R/G red for components/layout/presenceSheetModel.ts — what the presence
-// sheet says (tap Edward anywhere). Plain words, no internal vocabulary
-// (design system §6): no raw wake reasons, no exception names, no "triage".
+// For components/layout/presenceSheetModel.ts — what the presence sheet says
+// (tap Edward anywhere). Plain words, no internal vocabulary (design system §6):
+// no raw wake reasons, no exception names, no "triage".
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,6 @@ import {
   doingNow,
   formatElapsed,
   nextWakeText,
-  quotaText,
   handsText,
   approvalsText,
   wakeButton,
@@ -54,12 +53,12 @@ describe("wakeRowText", () => {
   });
   it("says why a wake was skipped without jargon", () => {
     assert.equal(
-      wakeRowText({ at: "", reason: "self", outcome: "skipped", line: "Codex quota exhausted", thought_id: null }),
-      "Skipped — the week's quota is spent.",
+      wakeRowText({ at: "", reason: "self", outcome: "skipped", line: "the Claude credit is out", thought_id: null }),
+      "Skipped — my Claude credit was out.",
     );
     assert.equal(
-      wakeRowText({ at: "", reason: "self", outcome: "skipped", line: "today's Claude spend cap reached", thought_id: null }),
-      "Skipped — today's budget is spent.",
+      wakeRowText({ at: "", reason: "self", outcome: "skipped", line: "Codex quota exhausted", thought_id: null }),
+      "Skipped this one.",
     );
   });
   it("fills in a quiet look", () => {
@@ -112,30 +111,10 @@ describe("formatElapsed / doingNow", () => {
   });
 });
 
-describe("nextWakeText / quotaText / handsText / approvalsText", () => {
+describe("nextWakeText / handsText / approvalsText", () => {
   it("next wake reads like a clock", () => {
     assert.equal(nextWakeText("2026-09-27T12:00:00Z", { now: NOW, tz: TZ }), "tomorrow 7:00 am");
     assert.equal(nextWakeText(null, { now: NOW, tz: TZ }), null);
-  });
-  it("quota: used share and when it resets; spent says so", () => {
-    assert.deepEqual(
-      quotaText({ used_percent: 41, exhausted: false, resets_at: "2026-09-27T02:30:00Z" }, { now: NOW, tz: TZ }),
-      { percent: 41, text: "41% of the week used · resets 9:30 pm", tone: "neutral" },
-    );
-    assert.deepEqual(
-      quotaText({ used_percent: 100, exhausted: true, resets_at: "2026-09-29T20:00:00Z" }, { now: NOW, tz: TZ }),
-      { percent: 100, text: "The week's quota is spent · back Tue 3:00 pm", tone: "warn" },
-    );
-    assert.equal(quotaText({ used_percent: null, exhausted: false, resets_at: null }, { now: NOW, tz: TZ }), null);
-    // The Claude API: the day's spend cap, back at Ellis's midnight.
-    assert.deepEqual(
-      quotaText({ used_percent: 34, exhausted: false, resets_at: "2026-09-27T05:00:00Z", period: "day" }, { now: NOW, tz: TZ }),
-      { percent: 34, text: "34% of today's budget used · resets tomorrow 12:00 am", tone: "neutral" },
-    );
-    assert.equal(
-      quotaText({ used_percent: 104, exhausted: true, resets_at: "2026-09-27T05:00:00Z", period: "day" }, { now: NOW, tz: TZ })?.text,
-      "Today's budget is spent · back tomorrow 12:00 am",
-    );
   });
   it("hands: connected, down for a while, or unknown (hidden)", () => {
     assert.deepEqual(handsText({ connected: true, down_for_s: null }), { text: "Connected to your Chrome", tone: "ok" });
@@ -183,8 +162,8 @@ describe("wakeButton", () => {
 // Review 2026-09-26 (quota-rest-contradicts-next-look, extra-loops-in-transcript):
 // a spent week has no next wake and no live Wake button, and only his
 // breath loops on the sheet.
-describe("a spent week (quota exhausted)", () => {
-  const spent = { used_percent: 100, exhausted: true, resets_at: "2026-09-29T20:00:00Z" };
+describe("the Claude credit is out (quota exhausted)", () => {
+  const spent = { exhausted: true, resets_at: "2026-09-29T20:00:00Z" };
   it("the Wake button rests until the reset instead of a Wake that silently reverts", () => {
     assert.deepEqual(wakeButton({ waking: false, pending: false, online: true, quotaSpentUntil: "Tue 3:00 pm" }), {
       label: "Resting until Tue 3:00 pm",
@@ -192,7 +171,7 @@ describe("a spent week (quota exhausted)", () => {
       busy: false,
     });
     assert.deepEqual(wakeButton({ waking: false, pending: false, online: true, quotaSpentUntil: "" }), {
-      label: "Resting · quota spent",
+      label: "Resting · credit out",
       disabled: true,
       busy: false,
     });

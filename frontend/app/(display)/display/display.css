@@ -18,11 +18,6 @@
   50%      { opacity: 1;   transform: scale(1.12); }
 }
 
-@keyframes compose-card-in {
-  from { opacity: 0; transform: translate(-50%, 8px); }
-  to   { opacity: 1; transform: translate(-50%, 0); }
-}
-
 @keyframes buddy-speech-in {
   from { opacity: 0; transform: translateX(-4px) scale(0.94); }
   to   { opacity: 1; transform: translateX(0) scale(1); }
@@ -31,11 +26,6 @@
 .pane-clickable:hover .robot-eye-l,
 .pane-clickable:hover .robot-eye-r {
   filter: brightness(1.2);
-}
-
-.mc-compose:focus-within {
-  border-color: var(--ed-accent) !important;
-  box-shadow: 0 0 0 1px var(--ed-accent-soft);
 }
 
 /* ---- Mission control chrome ---- */
@@ -329,28 +319,6 @@
 .mc-show-banner-btn:hover { color: var(--ed-text); border-color: var(--ed-accent); }
 
 
-/* ---- Vitals ----
- * Twelve stats. In two columns they are six rows, which a one-row tile
- * (~180px under its header at 1920×1080) cut in half; with room for three
- * columns they are four rows and fit. */
-.mc-vitals { container-type: inline-size; }
-.mc-vitals-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px 16px;
-  font-size: 11px;
-}
-@container (min-width: 460px) {
-  .mc-vitals-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-
-/* His hands (the Chrome link) down: the trust light goes amber whatever he
- * is doing — never "fine" while he cannot use the browser (design system
- * §1.2, §4). Offline keeps its grey. */
-[data-edward-anchor][data-hands="down"] .pane-avatar:not([data-mood="offline"]) {
-  --pane-tip: var(--pane-amber);
-}
-
 .mc-edward-bubble {
   padding: 8px 14px;
   background: var(--ed-surface-2);
@@ -479,6 +447,37 @@
   transition: transform 1200ms cubic-bezier(0.65, 0, 0.35, 1);
 }
 
+/* The room: dark, calm, the same at any hour and in any weather.
+ * One pool of light sits behind Edward (it follows him once when he moves,
+ * never on its own) and the corners fall off into a vignette. Nothing here
+ * animates: his breath is the screen's one loop. */
+.st-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(ellipse 120% 90% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.55) 100%);
+}
+.st-ambient-light {
+  position: absolute;
+  width: 70vmin;
+  height: 70vmin;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(closest-side, color-mix(in srgb, var(--st-edward) 9%, transparent), color-mix(in srgb, var(--st-edward) 3%, transparent) 55%, transparent);
+  transition: left 1600ms cubic-bezier(0.65, 0, 0.35, 1), top 1600ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+.st-ambient-sky {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 80% 60% at 18% 0%, rgba(143, 180, 255, 0.05), transparent 70%),
+    radial-gradient(ellipse 70% 50% at 100% 100%, rgba(62, 207, 158, 0.035), transparent 70%);
+}
+.st-stage[data-mode="night"] .st-ambient-light { opacity: 0.45; }
+.st-stage[data-mode="night"] .st-ambient-sky { opacity: 0.4; }
+
 /* ---- Pieces ---- */
 
 .st-piece {
@@ -496,15 +495,30 @@
   display: flex;
   flex-direction: column;
 }
+/* type scales with the size a piece is drawn at (screen_service's
+ * count rule draws a lone piece xl and a crowded stage xs): --ps multiplies
+ * every card's text, so a lone card reads from across the room and eight
+ * small ones still hold theirs. */
+.st-piece { --ps: 1; }
+.st-piece[data-size="xs"] { --ps: 0.86; }
+.st-piece[data-size="s"] { --ps: 1; }
+.st-piece[data-size="m"] { --ps: 1.12; }
+.st-piece[data-size="l"] { --ps: 1.34; }
+.st-piece[data-size="xl"] { --ps: 1.7; }
 .st-piece[data-enter="fade"] { animation: st-fade 500ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .st-piece[data-enter="rise"] { animation: st-rise 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards; }
 .st-piece[data-enter="type"] { animation: st-fade 300ms linear backwards; }
 .st-piece[data-enter="type"] .st-words-text { animation: st-type 900ms steps(28, end) backwards; }
 
 .st-stage[data-mode="night"] .st-piece:not([data-kind="clock"]) { opacity: 0.5; }
-.st-stage[data-mode] .st-piece[data-dimmed="true"] { opacity: 0.2; }
+/* While he thinks his thoughts are the main thing (2026-12-22): the pieces his
+ * lane does not cross step back too, all but a running timer. */
+.st-stage[data-mode] .st-piece[data-aside="true"] { opacity: 0.3; }
+.st-stage[data-mode] .st-piece[data-dimmed="true"] { opacity: 0.07; }
+/* Under his thoughts nothing shows through: a long stream is read line by line. */
+.st-stage[data-mode] .st-piece[data-aside="true"][data-dimmed="true"] { opacity: 0; }
 
-/* Nothing on the stage loops but his breath — the compose bar, a sibling
+/* Nothing on the stage loops but his breath — the talk line, a sibling
  * of the stage, included. */
 .st-stage .mc-dot-pulse::after { animation: none; opacity: 0; }
 .st-root .mc-dot-pulse::after { animation: none; opacity: 0; }
@@ -548,11 +562,19 @@
 .st-words[data-size="s"] .st-words-text { font-size: min(calc(var(--u) * 2.6), 44cqh); letter-spacing: -0.025em; }
 .st-words[data-size="l"] .st-words-text { font-size: min(calc(var(--u) * 5.8), 40cqh); }
 .st-words[data-size="xl"] .st-words-text { font-size: min(calc(var(--u) * 7.4), 38cqh); }
-.st-words-caption {
-  margin-top: calc(var(--u) * 1.1);
-  font-size: min(calc(var(--u) * 1.8), 18cqh);
-  line-height: 1.3;
-  color: var(--st-text-2);
+/* Words that cannot fit whole even at the floor end on a whole line with an
+ * ellipsis (hooks/useFitText, 2026-12-20), never cut mid-line. */
+.st-words-text[data-clamped="true"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: var(--clamp-lines);
+  line-clamp: var(--clamp-lines);
+  overflow: hidden;
+}
+.st-words-over {
+  margin-bottom: calc(var(--u) * 0.9);
+  font-size: min(calc(var(--u) * 0.95 * var(--ps, 1)), 14cqh);
+  color: var(--st-text-3);
   font-variant-numeric: tabular-nums;
 }
 
@@ -564,7 +586,7 @@
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: calc(var(--u) * 1.4) calc(var(--u) * 1.55);
+  padding: calc(var(--u) * 1.4 * var(--ps, 1)) calc(var(--u) * 1.55 * var(--ps, 1));
   background: var(--st-surface);
   border: 1px solid var(--st-hairline);
   border-radius: 16px;
@@ -574,14 +596,14 @@
   margin-top: calc(var(--u) * 0.85);
   min-height: 0;
   overflow: hidden;
-  font-size: calc(var(--u) * 1.39);
+  font-size: calc(var(--u) * 1.39 * var(--ps, 1));
   line-height: 1.4;
   color: var(--st-text);
   white-space: pre-wrap;
 }
 .st-note > .st-note-body:first-child { margin-top: 0; }
 .st-card-title {
-  font-size: calc(var(--u) * 1.18);
+  font-size: calc(var(--u) * 1.18 * var(--ps, 1));
   line-height: 1.3;
   font-weight: 600;
   color: var(--st-text);
@@ -599,14 +621,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: calc(var(--u) * 0.6) 0;
+  padding: calc(var(--u) * 0.6 * var(--ps, 1)) 0;
 }
 .st-list-row { align-items: baseline; }
 .st-list-row[data-past="true"] .st-list-label,
 .st-list-row[data-past="true"] .st-list-detail { color: var(--st-text-3); }
 .st-card-next {
   margin-top: calc(var(--u) * 0.5);
-  font-size: calc(var(--u) * 0.97);
+  font-size: calc(var(--u) * 0.97 * var(--ps, 1));
   line-height: 1.35;
   color: var(--st-text-2);
 }
@@ -614,13 +636,58 @@
 .st-list-row + .st-list-row,
 .st-care-row + .st-care-row { border-top: 1px solid var(--st-hairline); }
 .st-list-label {
-  font-size: calc(var(--u) * 1.04);
+  font-size: calc(var(--u) * 1.04 * var(--ps, 1));
   line-height: 1.35;
   color: var(--st-text);
 }
 .st-list-detail {
-  font-size: calc(var(--u) * 0.9);
+  font-size: calc(var(--u) * 0.9 * var(--ps, 1));
   line-height: 1.35;
+  color: var(--st-text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* B13: never a cut line. A calendar row is one line (an ellipsis, never a
+ * wrap: "Parker lands: flight 120" wrapped and was cut at the card's edge),
+ * and a row that does not fit whole is not drawn (hooks/useFitRows). */
+.st-calendar .st-list-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-calendar .st-list-detail,
+.st-working .st-list-detail { flex-shrink: 0; }
+/* A task's title may take two lines, then an ellipsis; a whole row that does
+ * not fit goes (hooks/useFitRows). */
+.st-working .st-list-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+[data-fit-cut="true"] { display: none !important; }
+/* A title with something quiet on its line (the system view's spend). */
+.st-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.st-card-head .st-card-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-card-aside {
+  flex-shrink: 0;
+  font-size: calc(var(--u) * 0.97 * var(--ps, 1));
   color: var(--st-text-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -636,11 +703,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* A story: its icon, its name, where it stands (StoriesStage). */
+.st-story {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: calc(var(--u) * 0.7);
+  padding: calc(var(--u) * 0.5 * var(--ps, 1)) 0;
+}
+.st-story-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: calc(var(--u) * 2.3 * var(--ps, 1));
+  height: calc(var(--u) * 2.3 * var(--ps, 1));
+  border-radius: 30%;
+}
+.st-story-tile svg { width: 52%; height: 52%; }
+.st-story .st-list-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-chip {
   flex-shrink: 0;
   padding: 4px 10px;
   border-radius: 999px;
-  font-size: calc(var(--u) * 0.83);
+  font-size: calc(var(--u) * 0.83 * var(--ps, 1));
   line-height: 1.35;
   font-weight: 500;
   white-space: nowrap;
@@ -663,6 +748,54 @@
   font-weight: 700;
   color: var(--st-text-2);
   vertical-align: 1px;
+}
+
+/* Listening by source: a source is a row you can tap; back is one tap. */
+.st-src-row,
+.st-src-back {
+  appearance: none;
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.st-src-row { border-radius: 10px; }
+.st-src-row:hover .st-list-label { color: var(--st-text); text-decoration: underline; text-decoration-color: var(--st-hairline); text-underline-offset: 4px; }
+.st-src-back {
+  margin-top: calc(var(--u) * 0.4);
+  padding: 0;
+  font-size: calc(var(--u) * 0.97 * var(--ps, 1));
+  color: var(--st-text-2);
+}
+.st-src-row:focus-visible,
+.st-src-back:focus-visible { outline: 2px solid color-mix(in srgb, var(--st-edward) 60%, transparent); outline-offset: 2px; }
+
+/* the system view: three big numbers in plain words */
+.st-gauges {
+  margin-top: calc(var(--u) * 1 * var(--ps, 1));
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--u) * 1);
+}
+.st-gauge { display: flex; flex-direction: column; min-width: 0; }
+.st-gauge-value {
+  font-size: min(calc(var(--u) * 2.6 * var(--ps, 1)), 20cqh);
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--st-text);
+  font-variant-numeric: tabular-nums;
+}
+.st-gauge[data-tone="warn"] .st-gauge-value { color: var(--st-warn); }
+.st-gauge-label {
+  margin-top: calc(var(--u) * 0.4);
+  font-size: calc(var(--u) * 0.86 * var(--ps, 1));
+  color: var(--st-text-3);
 }
 
 /* stat, countdown */
@@ -806,6 +939,17 @@
   padding: 0 calc(var(--u) * 0.6);
   animation: st-rise 600ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
+/* A soft scrim of the canvas behind his words, so a faded card never reads
+ * through them. Inside the lane's box (inset 0): anything outside it would
+ * count as overflow and useFitText would shrink his words for nothing. */
+.st-lane::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: radial-gradient(farthest-side, rgba(10, 14, 20, 0.9), rgba(10, 14, 20, 0.7) 75%, transparent);
+  pointer-events: none;
+}
 .st-stage[data-mode="night"] .st-lane { filter: brightness(0.72); }
 
 .st-speech-inner { display: flex; flex-direction: column; }
@@ -884,9 +1028,14 @@
   min-height: 0;
   overflow: hidden;
   padding-top: calc(var(--u) * 1.5);
+  /* A thought leaving at the top fades out; it is never cut through a line. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent calc(var(--u) * 0.2), #000 calc(var(--u) * 1.5));
+  mask-image: linear-gradient(to bottom, transparent calc(var(--u) * 0.2), #000 calc(var(--u) * 1.5));
 }
+.st-thought-stream > * { flex-shrink: 0; }
+.st-thought-head { flex-shrink: 0; margin-bottom: calc(var(--u) * 0.4); }
 .st-thought-line {
-  font-size: calc(var(--u) * 1.53);
+  font-size: calc(var(--u) * 1.6);
   line-height: 1.36;
   color: var(--st-text-2);
   animation: st-fade 500ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
@@ -900,11 +1049,29 @@
   color: var(--st-text);
 }
 .st-stage[data-compact="true"] .st-thought-line:not([data-newest="true"]),
-.st-stage[data-compact="true"] .st-receipt { display: none; }
-.st-stage[data-compact="true"] .st-thought-stream { padding-top: 6px; }
+.st-stage[data-compact="true"] .st-steps { display: none; }
+.st-stage[data-compact="true"] .st-thought-stream { padding-top: 6px; -webkit-mask-image: none; mask-image: none; }
 .st-stage[data-compact="true"] .st-thought-line[data-newest="true"] { margin-top: 0; font-size: calc(var(--u) * 1.25); font-weight: 500; }
+/* What he did between two thoughts: one row, so steps never push a thought off. */
+.st-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-steps-more { font-size: calc(var(--u) * 0.83); color: var(--st-text-3); }
+/* The tool running now: a line under his last thought, so a long step is never an empty wait. */
+.st-thought-now {
+  display: flex;
+  align-items: baseline;
+  gap: calc(var(--u) * 0.7);
+  font-size: calc(var(--u) * 1.6);
+  line-height: 1.3;
+  font-weight: 500;
+  color: var(--st-edward-strong);
+  animation: st-fade 500ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.st-thought-now[data-lead="true"] { font-size: calc(var(--u) * 2.5); line-height: 1.22; font-weight: 600; letter-spacing: -0.02em; }
+.st-thought-elapsed { font-size: calc(var(--u) * 1.1); font-weight: 400; letter-spacing: 0; color: var(--st-text-3); font-variant-numeric: tabular-nums; }
+.st-thought-line[data-opening="true"] { color: var(--st-text-2); }
+.st-stage[data-compact="true"] .st-thought-now { font-size: calc(var(--u) * 1); }
+.st-stage[data-compact="true"] .st-thought-elapsed { font-size: calc(var(--u) * 0.83); }
 .st-receipt {
-  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -918,11 +1085,6 @@
   animation: st-fade 500ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 .st-receipt-icon { color: var(--st-edward); flex-shrink: 0; }
-.st-receipt[data-state="running"] {
-  background: transparent;
-  border: 1px solid color-mix(in srgb, var(--st-edward) 35%, transparent);
-  color: var(--st-edward-strong);
-}
 .st-receipt[data-state="error"] .st-receipt-icon { color: var(--st-text-3); }
 
 .st-fold { justify-content: center; }
@@ -1020,9 +1182,8 @@
   align-items: center;
   justify-content: flex-end;
   pointer-events: none;
-  /* A step is a transform; a wander (round 2) moves his box over --st-walk-ms, once. */
+  /* A walk moves his box over --st-walk-ms, once. */
   transition:
-    transform 900ms cubic-bezier(0.65, 0, 0.35, 1),
     left var(--st-walk-ms, 0ms) cubic-bezier(0.45, 0, 0.55, 1);
 }
 /* A fade across (a piece in the way): he appears at his new spot. */
@@ -1108,9 +1269,8 @@
 }
 .st-receipt-why > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .st-receipt-why { transition: opacity 250ms ease; }
-/* The compose bar is up: the receipt steps aside for it. */
-.st-root[data-awake="true"] .st-receipt-why,
-.st-root:has(.st-compose:focus-within) .st-receipt-why { opacity: 0; }
+/* The owner is typing to him: the receipt steps aside. */
+.st-root:has(.st-type[data-active="true"]) .st-receipt-why { opacity: 0; }
 .st-receipt-dot {
   width: 6px;
   height: 6px;
@@ -1119,34 +1279,121 @@
   background: var(--st-edward);
 }
 
-/* ---- Talking to him: the compose bar shows when the mouse moves ---- */
-
-/* A layer of its own: a scrim under the chips and the input, so they never
- * read as part of a card beneath (the pieces it covers also fade back,
- * Stage.tsx COMPOSE_RECT). */
-.st-compose {
+/* ---- Talking to him: one quiet line at the foot of the stage ----
+ * "Type to Edward" is always there, low-key until it is used (any key
+ * starts it); a voice call (click him) puts its own line in the same place.
+ * A layer of its own: when it is in use it sits on a scrim, and the pieces
+ * under it fade back (Stage.tsx COMPOSE_RECT). Nothing in it loops. */
+/* Bottom right, clear of the why receipt (bottom left, by Edward); in use it opens leftward. */
+.st-talk {
   position: absolute;
-  left: 50%;
-  bottom: calc(var(--u) * 1.2 + 18px);
+  right: calc(var(--u) * 2.4);
+  bottom: calc(var(--u) * 0.9);
   z-index: 6;
+  width: min(720px, 56%);
+  display: flex;
+  justify-content: flex-end;
+  transition: transform 1200ms cubic-bezier(0.65, 0, 0.35, 1);
+}
+.st-type { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; width: 100%; }
+.st-type[data-hidden="true"] { display: none; }
+.st-type-box {
+  appearance: none;
   box-sizing: border-box;
-  width: min(880px, 70%);
-  padding: 10px 12px 8px;
+  width: min(260px, 100%);
+  min-height: 44px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  /* B13: legible at rest (it was 0.55 over a hairline, too faint to find);
+   * the owner's own action, so neutral — emerald only while he types. */
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: color-mix(in srgb, var(--st-surface) 85%, transparent);
+  color: var(--st-text);
+  font: inherit;
+  font-size: calc(var(--u) * 0.97);
+  text-align: center;
+  outline: none;
+  transition: width 250ms ease, opacity 250ms ease, background-color 250ms ease, border-color 250ms ease;
+}
+.st-type-box::placeholder { color: var(--st-text-2); opacity: 1; }
+.st-type-standin { display: flex; align-items: center; justify-content: center; color: var(--st-text-2); }
+.st-type-box:hover { border-color: rgba(255, 255, 255, 0.26); }
+.st-type[data-active="true"] .st-type-box,
+.st-type-box:focus {
+  width: 100%;
+  opacity: 1;
+  text-align: left;
+  background: var(--st-surface);
+  border-color: color-mix(in srgb, var(--st-edward) 45%, var(--st-hairline));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.st-stage[data-mode="night"] ~ .st-talk .st-type:not([data-active="true"]) :is(.st-type-box, .st-type-note) { opacity: 0.5; }
+/* What he was just asked, and where it is; at rest, the chat a follow-up joins. */
+.st-type-note {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  max-width: 100%;
+  padding-right: 18px;
+  font-size: calc(var(--u) * 0.86);
+  color: var(--st-text-2);
+}
+.st-type-words { min-width: 0; max-width: 24em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-type[data-active="true"] .st-type-words { color: var(--st-text); }
+.st-type-status { flex-shrink: 0; }
+.st-type-new {
+  appearance: none;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--st-text);
+  font: inherit;
+  cursor: pointer;
+}
+.st-type-new:hover { text-decoration: underline; text-underline-offset: 3px; }
+.st-type-note[data-tone="warn"] { color: var(--st-warn); }
+
+/* A call: what is happening (or the owner's words as he says them) and the way out. */
+.st-call {
+  box-sizing: border-box;
+  margin: 0 0 0 auto;
+  width: fit-content;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 6px 6px 6px 18px;
+  border-radius: 999px;
   background: var(--st-surface);
   border: 1px solid var(--st-hairline);
-  border-radius: 16px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-  transform: translateX(-50%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 250ms ease;
+  font-size: calc(var(--u) * 0.97);
+  color: var(--st-text-2);
 }
-.st-root[data-awake="true"] .st-compose,
-.st-compose:focus-within,
-.st-compose:has([data-testid="compose-reply-card"]) {
-  opacity: 1;
-  pointer-events: auto;
+.st-call-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--st-edward); }
+.st-call[data-phase="connecting"] .st-call-dot { background: var(--st-text-3); }
+.st-call[data-phase="error"] .st-call-dot { background: var(--st-warn); }
+.st-call-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-call-words[data-owner="true"] { color: var(--st-text); }
+.st-call-end {
+  appearance: none;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--st-hairline);
+  border-radius: 999px;
+  background: none;
+  color: var(--st-text);
+  font: inherit;
+  cursor: pointer;
 }
+.st-call-end:hover { background: color-mix(in srgb, var(--st-text) 8%, transparent); }
+.st-call-end:focus-visible,
+.st-type-new:focus-visible,
+.st-type-box:focus-visible { outline: 2px solid color-mix(in srgb, var(--st-edward) 60%, transparent); outline-offset: 2px; }
 
 /* ---- The stage under reduced motion ----
  * Last in the file on purpose: a media query adds no specificity, so these
@@ -1162,6 +1409,7 @@
   .st-stage[data-compact="true"] .st-lane,
   .st-joint,
   .st-thought-line,
+  .st-thought-now,
   .st-receipt,
   .st-mind-item { animation: mc-fade-in 120ms linear; }
   .st-mind-item[data-leaving="true"] { animation: none; display: none; }
@@ -1171,7 +1419,9 @@
   .st-piece[data-enter="type"] .st-words-text { animation: none; }
   .st-piece,
   .st-receipt-why,
-  .st-compose { transition: opacity 120ms linear; }
+  .st-type-box { transition: opacity 120ms linear; }
+  .st-talk { transition: none; }
   .st-edward { animation: none; transition: transform 120ms linear, left 120ms linear; }
   .st-stage { transition: none; }
+  .st-ambient-light { transition: left 120ms linear, top 120ms linear; }
 }

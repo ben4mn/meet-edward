@@ -51,6 +51,12 @@ async def test_wishlist_crud_over_http(client):
     r = await client.get("/api/wishlist", params={"status": "someday"})
     assert r.status_code == 400
 
+    # Dropped by Ellis: the wish says it was him; brought back, it is open again.
+    r = await client.patch(f"/api/wishlist/{edwards['id']}", json={"status": "declined"})
+    assert r.json()["status"] == "declined" and "Ellis dropped this." in r.json()["detail"]
+    r = await client.patch(f"/api/wishlist/{edwards['id']}", json={"status": "open"})
+    assert r.json()["status"] == "open"
+
     r = await client.patch("/api/wishlist/nope", json={"status": "done"})
     assert r.status_code == 404
 

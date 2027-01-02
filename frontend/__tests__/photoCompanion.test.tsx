@@ -1,4 +1,4 @@
-// Edward walking along the bottom of the hub screensaver (2026-09-26).
+// Edward walking along the bottom of the hub screensaver.
 //
 // - While he walks, his position is written straight to the DOM as a
 //   transform each frame; React commits only when he sets off and arrives
@@ -16,6 +16,8 @@ import React, { Profiler } from "react";
 import { act, cleanup, render } from "@testing-library/react";
 
 import { PhotoCompanion } from "../app/(display)/hub/components/PhotoCompanion.tsx";
+import { setMoving } from "../lib/clay/moves.ts";
+import { ANTICIPATE_MS } from "../app/(display)/hub/lib/walkEngine.ts";
 
 const hubCss = readFileSync(new URL("../app/(display)/hub/hub.css", import.meta.url), "utf8")
   .replace(/\/\*[\s\S]*?\*\//g, "");
@@ -34,7 +36,7 @@ beforeEach(() => {
   frames = [];
   reduced = false;
   mock.timers.enable({ apis: ["setTimeout"] });
-  // 0.1: a walk (< 0.6), the shortest wait (2860 ms), target x = 0.1 × 928 ≈ 93.
+  // 0.1: target x = 0.1 × 928 ≈ 93.
   Math.random = () => 0.1;
   window.requestAnimationFrame = ((cb: (t: number) => void) => {
     frames.push(cb);
@@ -61,6 +63,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  setMoving(null);
   mock.timers.reset();
   Math.random = realRandom;
   window.requestAnimationFrame = realRaf;
@@ -74,13 +77,21 @@ function track(container: HTMLElement): HTMLElement {
   return container.querySelector(".hub-companion") as HTMLElement;
 }
 
-/** Wait out the first pause and the anticipation crouch. */
+/** He chooses to stroll; then the pause and the anticipation crouch. */
 function setOff() {
-  act(() => mock.timers.tick(2860));
-  act(() => mock.timers.tick(180));
+  act(() => setMoving({ id: "r", moves: [], loop: false, roam: true, age_s: 0, left_s: 900 }));
+  act(() => mock.timers.tick(1500));
+  act(() => mock.timers.tick(ANTICIPATE_MS)); // 200 ms, the rig's crouch
 }
 
 describe("PhotoCompanion walking", () => {
+  it("left alone he stays where he stands (Ellis, 2026-12-31: \"walking a ton\")", () => {
+    const { container } = render(<PhotoCompanion />);
+    act(() => mock.timers.tick(3_600_000));
+    assert.equal(track(container).style.transform, "translate3d(320px, 0, 0)");
+    assert.equal(frames.length, 0);
+  });
+
   it("moves by transform each frame without a React commit per frame", () => {
     let commits = 0;
     const { container } = render(
@@ -111,7 +122,8 @@ describe("PhotoCompanion walking", () => {
   it("under reduced motion he fades to his new spot instead of gliding", () => {
     reduced = true;
     const { container } = render(<PhotoCompanion />);
-    act(() => mock.timers.tick(2860));
+    act(() => setMoving({ id: "r", moves: [], loop: false, roam: true, age_s: 0, left_s: 900 }));
+    act(() => mock.timers.tick(1500));
     assert.equal(frames.length, 0, "no frame-by-frame glide");
     assert.equal(track(container).style.opacity, "0");
     act(() => mock.timers.tick(120));
@@ -154,55 +166,17 @@ describe("PhotoCompanion presenting", () => {
     assert.ok(container.querySelector(".hub-companion-body[data-pushing]"));
   });
 
-  it("hub.css drives the shove on the body and sizes only the outer svg", () => {
+  it("hub.css drives the shove on the body", () => {
     assert.match(hubCss, /\.hub-companion-body\[data-pushing\]\s*\{[^}]*animation:\s*hub-push-step/);
     assert.doesNotMatch(hubCss, /\.hub-companion\[data-pushing\]\s*\{[^}]*animation/);
-    assert.match(hubCss, /\.hub-companion \.pane-avatar > svg\s*\{/);
-    assert.doesNotMatch(hubCss, /\.hub-companion \.pane-avatar svg\s*\{/);
   });
 });
 
-// The shove's arms pivot at the shoulders now (globals.css, Phase A), and the
-// old shared keyframe slid both arms 5 viewBox units right: the left arm sank
-// into his torso and the right hand floated off on its own. Each arm now has
-// its own keyframes, stays attached, and keeps the shoulder pivot.
-describe("hub.css shove arms", () => {
-  function keyframes(name: string): string {
-    const m = new RegExp(`@keyframes\\s+${name}\\s*\\{`).exec(hubCss);
-    assert.ok(m, `missing @keyframes ${name}`);
-    let depth = 1;
-    let i = m!.index + m![0].length;
-    for (; i < hubCss.length && depth > 0; i++) {
-      if (hubCss[i] === "{") depth++;
-      else if (hubCss[i] === "}") depth--;
-    }
-    return hubCss.slice(m!.index, i);
-  }
-
-  it("each arm has its own shove", () => {
-    assert.match(hubCss, /\.pane-avatar\.hub-pushing \.robot-arm-r\s*\{[^}]*animation:\s*hub-push-arm-r\b/);
-    assert.match(hubCss, /\.pane-avatar\.hub-pushing \.robot-arm-l\s*\{[^}]*animation:\s*hub-push-arm-l\b/);
-  });
-
-  it("no arm slides off his body (translate ≤ 2 units)", () => {
-    for (const name of ["hub-push-arm-r", "hub-push-arm-l"]) {
-      for (const [, v] of keyframes(name).matchAll(/translateX\((-?[\d.]+)px\)/g)) {
-        assert.ok(Math.abs(Number(v)) <= 2, `${name} translates ${v}px`);
-      }
-    }
-  });
-
-  it("the right arm reaches out toward the shove (a negative turn about the shoulder)", () => {
-    const turns = [...keyframes("hub-push-arm-r").matchAll(/rotate\((-?[\d.]+)deg\)/g)].map((m) => Number(m[1]));
-    assert.ok(Math.min(...turns) <= -30, `right arm turns ${turns.join(", ")}`);
-  });
-
-  it("the shove keeps the shoulder pivots from globals.css", () => {
-    const re = /([^{}]*\.hub-pushing[^{}]*\.robot-arm-[lr][^{}]*)\{([^}]*)\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(hubCss)) !== null) {
-      assert.doesNotMatch(m[2], /transform-origin/, m[1]);
-    }
+// The shove and the walk are his body's own: the
+// companion asks for them as locomotion, and hub.css no longer animates parts.
+describe("the companion's walk and shove live in the rig", () => {
+  it("hub.css animates none of his parts", () => {
+    assert.doesNotMatch(hubCss, /\.robot-(arm|leg|antenna|upper|body)[^{]*\{[^}]*animation/);
   });
 });
 
@@ -225,11 +199,10 @@ describe("PhotoCompanion idle play", () => {
   });
 });
 
-// L7 (2026-09-27 follow-ups): in slide mode the photo leaves to the left
-// (hub.css .hub-slide[data-exiting] → translateX(-100%)), but Edward faced
-// right and shoved right (+7px) — he pushed the photo the wrong way. In
-// slide mode he faces left and the step is mirrored (his lean and arms are
-// drawn inside the flipped svg, so they mirror with it).
+// In slide mode the photo leaves to the left (hub.css .hub-slide[data-exiting] →
+// translateX(-100%)), but Edward faced right and shoved right (+7px) — he pushed
+// the photo the wrong way. In slide mode he faces left and the step is mirrored
+// (his lean and arms are drawn inside the flipped svg, so they mirror with it).
 import { pushDirection } from "../app/(display)/hub/components/PhotoCompanion.tsx";
 
 describe("PhotoCompanion shoves the way the photo goes", () => {
@@ -283,6 +256,7 @@ describe("PhotoCompanion shoves the way the photo goes", () => {
 
   it("the screensaver passes the direction from its transition", () => {
     const page = readFileSync(new URL("../app/(display)/hub/idle/page.tsx", import.meta.url), "utf8");
-    assert.match(page, /<PhotoCompanion\s+presenting=\{presenting\}\s+pushToward=\{pushDirection\(settings\.transition\)\}\s*\/>/);
+    // `arrival` is how THIS photo comes in: the setting itself, or "mix"'s pick.
+    assert.match(page, /<PhotoCompanion\s+presenting=\{presenting\}\s+pushToward=\{pushDirection\(arrival\)\}\s*\/>/);
   });
 });

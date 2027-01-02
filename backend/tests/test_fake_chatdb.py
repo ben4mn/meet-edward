@@ -1,4 +1,4 @@
-"""The fake chat.db the AREA 3 tests build on (``tests/fixtures/fake_chatdb.py``).
+"""The fake chat.db the iMessage tests build on (``tests/fixtures/fake_chatdb.py``).
 
 It must read back through the listener's real readers, so the inbound and
 media tests exercise the same SQL that runs against Ellis's chat.db.
@@ -44,7 +44,7 @@ def test_fake_chat_db_reads_back_through_the_listener(tmp_path, monkeypatch):
     first = db.add_message("chat123456", "who's in for Saturday?", sender="+12015550101", date=t0)
     mention = db.add_message("chat123456", "@Edward look at used tickets", is_from_me=True, body_only=True,
                              thread_originator_guid="EDWARD-GUID", date=t0 + timedelta(minutes=1))
-    att = db.add_attachment(mention, filename="~/Library/Messages/Attachments/ab/IMG_3533.heic",
+    att = db.add_attachment(mention, filename="~/Library/Messages/Attachments/ab/IMG_1.heic",
                             mime_type="image/heic", uti="public.heic", total_bytes=1234)
 
     thread = listener.get_chat_thread("chat123456", limit=10)

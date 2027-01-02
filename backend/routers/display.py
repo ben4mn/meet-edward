@@ -9,7 +9,7 @@ from typing import Any, Dict
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from services import display_service, display_settings, display_signals
+from services import display_service, display_settings, display_signals, stage_facts
 
 
 router = APIRouter()
@@ -25,9 +25,24 @@ async def vitals() -> Dict[str, Any]:
     return await display_service.get_vitals()
 
 
-@router.get("/display/workers")
-async def workers() -> Dict[str, Any]:
-    return await display_service.get_workers()
+@router.get("/display/working")
+async def working() -> Dict[str, Any]:
+    """What Edward has in hand: a call, his coding sessions, his tasks."""
+    return await stage_facts.working()
+
+
+@router.get("/display/listening")
+async def listening() -> Dict[str, Any]:
+    """The newest messages, each saying whether it still waits on the owner."""
+    return await stage_facts.listening()
+
+
+@router.get("/display/stories")
+async def stories() -> Dict[str, Any]:
+    """What is going on, by story (2026-12-29): name, icon, where it stands."""
+    from services import story_service
+
+    return {"stories": await story_service.current()}
 
 
 @router.get("/display/recents")
@@ -42,8 +57,8 @@ async def memory_ticker() -> Dict[str, Any]:
 
 @router.get("/display/now_thinking")
 async def now_thinking() -> Dict[str, Any]:
-    item = await display_service.get_now_thinking()
-    return {"item": item}
+    """Always empty: the background workers it showed are gone; an open web display still asks."""
+    return {"item": None}
 
 
 @router.get("/display/alerts")

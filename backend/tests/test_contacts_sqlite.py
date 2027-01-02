@@ -1,19 +1,4 @@
-"""Contacts reads the AddressBook SQLite first, across every source
-(2026-10-11, the integrations audit's contacts track).
-
-Before this, a name search went to Contacts.app over AppleScript — behind an
-``is_available()`` precheck that ran ``open -ga Contacts`` and an osascript on
-every lookup — and only a phone reverse-lookup read the SQLite stores, which
-never matched an email. So an Apple-ID email sender stayed "unknown" and was
-held, and every ``messages(who)`` woke Contacts.app on the Mac.
-
-Now: every ``Sources/*/AddressBook-v22.abcddb`` plus the top-level file are
-read read-only (``mode=ro``); a name matches when every word appears in the
-first, middle, last or nick name or the organisation; ``lookup_handle`` matches
-a phone on its last 10 digits or an email without case; a miss is a success
-with no matches. AppleScript runs only when no SQLite source exists or every
-source fails to open or has drifted.
-"""
+"""Contacts reads the AddressBook SQLite first, across every source."""
 
 from __future__ import annotations
 
@@ -136,7 +121,7 @@ class TestNameSearch:
         """Dana's iCloud card has her phone, her Google card her email: the
         same full name and nothing that disagrees is one person, as
         Contacts.app's unified card showed her — so send_message(to="Dana
-        Whitfield") doesn't stop as ambiguous (review, 2026-10-11)."""
+        Whitfield") doesn't stop as ambiguous."""
         base = tmp_path / "AB"
         _store(base / "Sources" / "C" / "AddressBook-v22.abcddb",
                [{"first": "Dana", "last": "Whitfield", "phones": ["(201) 555-0142"]}])

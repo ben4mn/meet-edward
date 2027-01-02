@@ -4,7 +4,7 @@ When Edward starts mentioning entities mid-response ("I'll ask Sasha
 about the Lisbon trip"), a real human would already have associative
 recall warmed up — names trigger context. We can mimic that by
 extracting entity-shaped tokens from the LLM's streaming output and
-firing async memory queries against pgvector + Graphiti BEFORE the LLM
+firing async memory queries against pgvector BEFORE the LLM
 explicitly tool-calls for them. Results land in the N2 per-conversation
 cache, so the next ``remember_search`` returns ~10us instead of ~50ms.
 
@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Iterable, List, Optional, Set
+from typing import List, Optional, Set
 
 logger = logging.getLogger(__name__)
 

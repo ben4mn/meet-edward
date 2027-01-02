@@ -1,4 +1,4 @@
-// R/G red for useEdwardLife — Edward's blinks, glances and beats.
+// For useEdwardLife — Edward's blinks, glances and beats.
 //
 // Contract (design system §4 "Life"): everything is a DOM attribute on the
 // avatar root (data-blink, data-glance, data-beat), never React state, so a
@@ -60,18 +60,19 @@ describe("blinks", () => {
   it("blinks on the schedule and opens again, with no re-render", () => {
     render(<Probe rand={half} mood="idle" />);
     const before = renders;
-    mock.timers.tick(4099);
+    // 3–7 s between blinks (5 s at rand 0.5), shut for 160 ms
+    mock.timers.tick(4999);
     assert.equal(el().hasAttribute("data-blink"), false);
     mock.timers.tick(1);
     assert.equal(el().hasAttribute("data-blink"), true);
-    mock.timers.tick(120);
+    mock.timers.tick(160);
     assert.equal(el().hasAttribute("data-blink"), false);
     assert.equal(renders, before, "a blink must not re-render");
   });
 
   it("keeps blinking", () => {
     render(<Probe rand={half} mood="idle" />);
-    mock.timers.tick(4100 + 120 + 4100);
+    mock.timers.tick(5000 + 160 + 5000);
     assert.equal(el().hasAttribute("data-blink"), true);
   });
 
@@ -99,7 +100,7 @@ describe("blinks", () => {
     mock.timers.tick(60_000);
     assert.equal(el().hasAttribute("data-blink"), false);
     setHidden(false);
-    mock.timers.tick(4100);
+    mock.timers.tick(5000);
     assert.equal(el().hasAttribute("data-blink"), true);
   });
 
@@ -113,21 +114,21 @@ describe("blinks", () => {
 describe("glances", () => {
   it("glances while idle, then looks back", () => {
     render(<Probe rand={half} mood="idle" />);
-    mock.timers.tick(14_000);
+    mock.timers.tick(77_500);
     assert.equal(el().getAttribute("data-glance"), "right");
-    mock.timers.tick(1200);
+    mock.timers.tick(2200); // a glance holds 1.8–2.6 s
     assert.equal(el().hasAttribute("data-glance"), false);
   });
 
   it("doesn't wander while thinking", () => {
     render(<Probe rand={half} mood={"think" as Mood} />);
-    mock.timers.tick(30_000);
+    mock.timers.tick(120_000);
     assert.equal(el().hasAttribute("data-glance"), false);
   });
 
   it("an explicit gaze wins over idle glances", () => {
     render(<Probe rand={half} mood="idle" gazeAttr="left" />);
-    mock.timers.tick(30_000);
+    mock.timers.tick(120_000);
     assert.equal(el().hasAttribute("data-glance"), false);
   });
 

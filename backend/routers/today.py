@@ -5,7 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from services.today_service import get_today, mark_heartbeat_done
+from services.today_service import get_today, mark_event_done, mark_heartbeat_done
 
 router = APIRouter()
 
@@ -28,3 +28,12 @@ async def heartbeat_done(event_id: str, body: Optional[DoneBody] = None):
     if n is None:
         raise HTTPException(status_code=404, detail="Event not found")
     return {"ok": True, "done": n}
+
+
+@router.post("/today/event/{event_id}/done")
+async def event_done(event_id: str):
+    """"Done" on a reminder's card: it leaves Today (and the count on its
+    tab); the reminder itself still fires."""
+    if not await mark_event_done(event_id):
+        raise HTTPException(status_code=404, detail="Event not found")
+    return {"ok": True}

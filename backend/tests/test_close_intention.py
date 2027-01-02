@@ -1,21 +1,4 @@
-"""Edward can close an intention (M4, 2026-09-27 follow-ups).
-
-``remember_update`` changed content only and ``remember_forget`` deleted the
-row, so nothing could say "this is done" and keep the history. The pack
-told him to close stale intentions with "``remember_update`` with a past
-valid_until" — a parameter the tool did not have. The 07:42 free wake:
-"marking it closed in the text didn't retire it"; he logged a wish for
-exactly this (a wishlist item); research ran four times on the
-same briefing topic.
-
-``close_intention(memory_id, outcome)``: stamps ``valid_until=now`` on a
-live intention and appends what came of it to the row, which stays — with
-its provenance — so ``how_do_i_know`` and the Memory room keep the story.
-It refuses a non-intention and an already-closed one with ``Tool error:``
-and answers ``ok (…)`` (CONTRACT for batch C: the thought journal counts a
-reply starting "ok" as success). ``remember_update`` gains ``valid_until``
-(ISO-8601; a time without a zone is Ellis's local time).
-"""
+"""Edward can close an intention."""
 
 from __future__ import annotations
 
@@ -87,7 +70,7 @@ async def test_a_closed_intention_leaves_the_pack(clean_db):
     ids = {m.id for m in thoughts}
     assert closed not in ids and kept in ids
     pack = ms.render_pack(ms.MindPack(now=now, reason="morning", last_wake_at=None, attention={}, messages=[],
-                                      calendar=[], board="", notes="", pushes="", verdicts=[], thoughts=thoughts,
+                                      calendar=[], board="", notes="", pushes="", thoughts=thoughts,
                                       actions=[], surfaces={}))
     assert "Open intentions (1):" in pack
     assert "Brief Parker before Monday" not in pack
@@ -222,37 +205,16 @@ async def test_remember_update_refuses_a_bad_time_and_an_empty_call(clean_db):
 
 
 @pytest.mark.unit
-def test_it_is_an_always_available_memory_tool_with_a_manual_entry():
-    from services.graph.tools import MEMORY_TOOLS, get_memory_tools_description
-
-    assert "close_intention" in {t.name for t in MEMORY_TOOLS}
-    manual = get_memory_tools_description()
-    assert "close_intention(memory_id, outcome)" in manual
-    assert "valid_until" in manual.split("remember_update", 1)[1].split("\n\n", 1)[0]
-
-
-@pytest.mark.unit
 def test_the_wakes_that_tidy_intentions_are_given_it():
     from services import mind_service as ms
 
-    for tools in (ms.LEGACY_WAKE_TOOLS, ms.LEGACY_QUIET_TOOLS):
-        assert "close_intention" in tools
     assert "close_intention" in ms.ACTING_TOOLS
 
 
 @pytest.mark.unit
-def test_the_manual_section_is_included_for_it_alone():
-    """Legacy registry: the memory section is switched on by close_intention
-    too. Under the toolset ``memory(action="close")`` is in the manual."""
+def test_the_manual_says_he_can_close_one():
     from services.toolset.manual import TOOL_MANUAL
 
-    from services import tool_registry
-
-    import inspect
-
-    src = inspect.getsource(tool_registry._legacy_tool_descriptions)
-    line = next(l for l in src.splitlines() if '"remember_update"' in l and "get_memory_tools_description" in l)
-    assert '"close_intention"' in line
     assert "close an intention" in TOOL_MANUAL
 
 
@@ -264,5 +226,44 @@ def test_the_reflections_say_to_close_with_it():
         reason = "nightly"  # Sunday's, then a weeknight's
         pack = ms.render_pack(ms.MindPack(now=now, reason=reason,
                                           last_wake_at=None, attention={}, messages=[], calendar=[], board="",
-                                          notes="", pushes="", verdicts=[], thoughts=[], actions=[], surfaces={}))
+                                          notes="", pushes="", thoughts=[], actions=[], surfaces={}))
         assert "`close_intention`" in pack, reason
+
+
+# ---------------------------------------------------------------------------
+# "Stop watching" on the phone (POST /api/mind/intentions/{id}/close)
+# ---------------------------------------------------------------------------
+
+
+async def _post_close(memory_id):
+    from httpx import ASGITransport, AsyncClient
+    from main import app
+    from services.auth_service import create_access_token
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t",
+                           cookies={"edward_token": create_access_token()}) as c:
+        listed = {i["id"] for i in (await c.get("/api/mind/intentions")).json()["intentions"]}
+        r = await c.post(f"/api/mind/intentions/{memory_id}/close")
+        after = {i["id"] for i in (await c.get("/api/mind/intentions")).json()["intentions"]}
+    return listed, r, after
+
+
+@pytest.mark.integration
+async def test_stop_watching_closes_the_intention_and_keeps_the_row(clean_db):
+    mid = await _seed("Watch Biscuit's evening doses")
+    listed, r, after = await _post_close(mid)
+    assert mid in listed and mid not in after
+    assert r.status_code == 200 and r.json() == {"closed": True, "id": mid}
+    row = await _row(mid)
+    assert row is not None and row.content.startswith("Watch Biscuit's evening doses")
+    assert row.valid_until is not None
+    _, again, _ = await _post_close(mid)
+    assert again.status_code == 409
+
+
+@pytest.mark.integration
+async def test_stop_watching_only_takes_an_intention(clean_db):
+    fact = await _seed("Parker moved to Denver", memory_type="fact")
+    assert (await _post_close(fact))[1].status_code == 404
+    assert (await _row(fact)).valid_until is None
+    assert (await _post_close("no-such-memory"))[1].status_code == 404

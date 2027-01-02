@@ -8,7 +8,6 @@ Provides endpoints for:
 """
 
 from fastapi import APIRouter, HTTPException
-from typing import Optional
 
 from services.graph import get_graph_structure
 from services.memory_service import get_memory_stats, get_all_memories
@@ -129,13 +128,5 @@ async def debug_health():
         status["memory_count"] = stats["total"]
     except Exception as e:
         status["memory_service"] = f"error: {str(e)}"
-
-    # Check Codex OAuth (OpenAI provider)
-    try:
-        from services.codex_auth_service import get_codex_auth_manager
-        manager = get_codex_auth_manager()
-        status["codex_oauth"] = manager.get_status()
-    except Exception as e:
-        status["codex_oauth"] = f"error: {str(e)}"
 
     return status

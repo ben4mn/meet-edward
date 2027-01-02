@@ -1,4 +1,4 @@
-"""The pulse is a surfaces wake — mind rebuild Phase 10.
+"""The pulse is a surfaces wake.
 
 One primitive, not two. ``run_expression_pulse`` keeps its signals, its
 change-driven cadence and its own ledger rows (kind ``decision``, source
@@ -43,7 +43,7 @@ async def test_surfaces_wake_uses_the_pulse_tools_and_thread(monkeypatch):
 
     async def chat(**kw):
         calls.append(kw)
-        # One lock per thread since 2026-09-24: the surfaces wake holds its
+        # One lock per thread since the surfaces wake holds its
         # own thread's lock and leaves the mind's free for a mention.
         assert ms.thread_lock(es.EXPRESSION_CONVERSATION_ID).locked(), "a surfaces wake holds its thread's lock"
         assert not ms.thread_lock(ms.MIND_CONVERSATION_ID).locked(), "and not the mind's"
@@ -54,7 +54,6 @@ async def test_surfaces_wake_uses_the_pulse_tools_and_thread(monkeypatch):
     assert out["ok"] and "dinner" in out["note"].lower()
     kw = calls[0]
     assert kw["conversation_id"] == es.EXPRESSION_CONVERSATION_ID
-    assert kw["allowed_tools"] == list(es.LEGACY_PULSE_TOOLS)
     assert kw["system_prompt"].startswith(es.EXPRESSION_SYSTEM_PROMPT)
     assert kw["turn_source"] == "pulse" and kw["skip_extraction"] is True
     assert kw["max_history_chars"] == es.PULSE_MAX_HISTORY_CHARS
@@ -127,16 +126,16 @@ async def test_wake_with_a_message_skips_the_mind_pack(monkeypatch):
     monkeypatch.setattr(ms, "_graph", _const(object()))
     monkeypatch.setattr(ms, "quota_state", lambda: "ok")
     ms.reset_state()
-    out = await ms.wake("surfaces", message="hello", conversation_id="thread-x", tools=("update_widget",),
+    out = await ms.wake("surfaces", message="hello", conversation_id="thread-x",
                         system_prompt="S", turn_source="pulse", skip_extraction=True, record=False)
     assert out["ok"] and out["note"] == "ok"
     kw = calls[0]
     assert kw["message"] == "hello" and kw["conversation_id"] == "thread-x"
-    assert kw["allowed_tools"] == ["update_widget"] and kw["system_prompt"].startswith("S")
+    assert kw["system_prompt"].startswith("S")
 
 
 # ---------------------------------------------------------------------------
-# The signals are bounded (2026-09-24, plan C1)
+# The signals are bounded
 # ---------------------------------------------------------------------------
 
 

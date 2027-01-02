@@ -1,14 +1,15 @@
 "use client";
 
-// His thinking beside him while a mind or surfaces turn really runs
-// (GET /api/screen/live, 2026-09-28): a still emerald pip, "Thinking · reading
-// your messages", since when, then the stream — his reasoning summaries as
-// short lines that fade with age and the receipts of what he did, tool names
-// in his words, never arguments or results. The newest line is large with a
-// still caret. When the turn ends it folds into one "Earlier · …" line.
-// Otherwise (round 2) his mind: one recent thought at a time, "On my mind ·
-// 3:10 pm" — its own time, no pip, no caret, quieter than live — changing
-// with a single cross-fade. Nothing here loops; each line enters once.
+// His thinking beside him while a mind or surfaces turn really runs (GET
+// /api/screen/live, 2026-09-28): a still emerald pip, "Thinking · reading your
+// messages", since when, then the stream — his reasoning summaries as short
+// lines that step back with age but stay readable, and what he did between them,
+// tool names in his words, never arguments or results. The newest line is large
+// with a still caret; the tool running now is under it. When the turn ends the
+// lane stays a while as "Just thought", with what he concluded, then folds into
+// one "Earlier · …" line. Otherwise his mind: one recent thought at a time, "On
+// my mind · 3:10 pm" — its own time, no pip, no caret, quieter than live —
+// changing with a single cross-fade. Nothing here loops; each line enters once.
 
 import React, { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, ChevronRight, Circle, X } from "lucide-react";
@@ -28,29 +29,46 @@ function ReceiptIcon({ state }: { state: "running" | "ok" | "error" }) {
 }
 
 export function ThoughtLane({ view, side, style }: Props) {
-  if (!view.active) return null;
+  if (!view.active && !view.settled) return null;
+  const title = view.settled ? "Just thought" : view.about && !view.opening ? `Thinking · ${view.about}` : "Thinking";
   return (
-    <div className="st-lane st-thought" data-lane="thinking" data-side={side} style={style}>
+    <div className="st-lane st-thought" data-lane="thinking" data-settled={view.settled ? "true" : undefined} data-side={side} style={style}>
       <div className="st-thought-head">
         <div className="st-thought-title">
-          <span className="st-pip" aria-hidden />
-          <span>{view.about ? `Thinking · ${view.about}` : "Thinking"}</span>
+          {!view.settled && <span className="st-pip" aria-hidden />}
+          <span>{title}</span>
         </div>
-        {view.since && <span className="st-thought-since">since {view.since}</span>}
+        {view.since && <span className="st-thought-since">{view.settled ? view.since : `since ${view.since}`}</span>}
       </div>
       <div className="st-thought-stream">
         {view.stream.map((item) =>
           item.type === "line" ? (
             <div key={item.key} className="st-thought-line" data-newest={item.newest ? "true" : undefined} style={{ opacity: item.opacity }}>
               {item.text}
-              {item.newest && <span className="st-caret" aria-hidden />}
+              {item.newest && view.active && !view.now && <span className="st-caret" aria-hidden />}
             </div>
           ) : (
-            <div key={item.key} className="st-receipt" data-state={item.state} style={{ opacity: Math.max(item.opacity, 0.6) }}>
-              <ReceiptIcon state={item.state} />
-              <span>{item.label}</span>
+            <div key={item.key} className="st-steps" style={{ opacity: Math.max(item.opacity, 0.6) }}>
+              {item.more > 0 && <span className="st-steps-more">{item.more} more</span>}
+              {item.steps.map((step) => (
+                <div key={step.key} className="st-receipt" data-state={step.state}>
+                  <ReceiptIcon state={step.state} />
+                  <span>{step.count > 1 ? `${step.label} ×${step.count}` : step.label}</span>
+                </div>
+              ))}
             </div>
           ),
+        )}
+        {view.opening && (
+          <div key="opening" className="st-thought-line" data-newest="true" data-opening="true">
+            {view.opening}
+          </div>
+        )}
+        {view.now && (
+          <div key={`now|${view.now.label}`} className="st-thought-now" data-lead={view.lines.length ? undefined : "true"}>
+            <span>{view.now.label}</span>
+            {view.now.elapsed && <span className="st-thought-elapsed">{view.now.elapsed}</span>}
+          </div>
         )}
       </div>
     </div>

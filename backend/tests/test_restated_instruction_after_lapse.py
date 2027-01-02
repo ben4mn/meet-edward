@@ -1,11 +1,10 @@
-"""Ellis restating an instruction whose row lapsed stores it live again
-(chunk 1 integration, 2026-09-27).
+"""Ellis restating an instruction whose row lapsed stores it live again.
 
-Batch A2's review, item 7: the decay pass can now retire an instruction
+The decay pass can now retire an instruction
 (the instruction horizon, and a contradiction's loser); when Ellis said it
 again, conflict detection matched the retired row at >= 0.92 and only
 reinforced it — the restatement was absorbed into a row no wake reads, and
-Ellis's standing instruction was gone. Batch A1's live-only conflict
+Ellis's standing instruction was gone. The live-only conflict
 detection (``dd4011b``, and ``is_passive_relift`` in ``6bdc4d1``, which
 keeps retired rows in view only for extraction from a turn where Ellis is not
 speaking) was expected to close it; this pins that it does, through the
@@ -60,7 +59,7 @@ class _Turn:
         from services import turn_ledger
 
         rec = turn_ledger.TurnRecord.start(conversation_id=self.conversation_id, source=self.source,
-                                           model=None, provider=None)
+                                           model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 

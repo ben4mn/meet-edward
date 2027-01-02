@@ -24,6 +24,10 @@ const withPWA = require('next-pwa')({
   // install when one precached entry fails, so with it in the list no
   // device could activate the worker or subscribe to push (2026-09-14).
   buildExcludes: [/app-build-manifest\.json$/],
+  // Edward's stills and his packed body load after first paint;
+  // precaching them would make every install download them up front.
+  // pwa-caching.js caches them when they are first used instead.
+  publicExcludes: ['!edward/**/*'],
   // The rules live in pwa-caching.js so __tests__/pwaCaching.test.ts can
   // pin them (the auth check is never cached; app data never cached).
   runtimeCaching: require('./pwa-caching.js').runtimeCaching,
@@ -54,6 +58,10 @@ function computeBuildId() {
   return `${sha}-${stamp}`;
 }
 const BUILD_ID = process.env.EDWARD_BUILD_ID || (process.env.EDWARD_BUILD_ID = computeBuildId());
+
+// next/font/google reads its answers from this module instead of from Google:
+// the fonts are in the repo (fonts/google.js), so a build needs no network.
+process.env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES = require.resolve('./fonts/google.js');
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {

@@ -5,12 +5,14 @@ Kinds (``kind`` / ``source`` / ``outcome``):
 
 * ``decision`` / ``pulse`` / ``changed`` | ``left_alone`` | ``failed`` — what
   the expression pulse decided and why (its note), with the surfaces it
-  touched. Heartbeat decisions live in ``triage_decisions``.
+  touched.
 * ``mind`` / ``<reason>`` / ``acted`` | ``left_alone`` | ``failed`` |
   ``skipped`` — what a wake of the mind decided (its closing line), the
   tools it used and the surfaces it touched (mind rebuild Phase 2).
 * ``rate_gate`` / ``<caller>`` / ``deferred`` — which background job the
-  Codex rate gate turned away, and why.
+  spend gate turned away, and why.
+* ``credit_reading`` / ``console`` / ``read`` — the Claude balance the
+  Console showed; what is left is counted from it.
 * ``scheduled_event`` / ``scheduler`` / ``completed`` | ``failed`` —
   attempts, whether anything was delivered, the turn it ran as.
 * ``browser`` / ``<action>`` / ``failed`` — where Edward's hands in Chrome
@@ -18,16 +20,36 @@ Kinds (``kind`` / ``source`` / ``outcome``):
 * ``voice_session`` / ``<sensitivity>`` / ``ended`` — turns, bridges,
   barge-ins, interrupts, noise restarts, errors, duration.
 * ``egress`` / ``<tool>`` / ``blocked`` — the secret scan refused an
-  outbound argument; reason = the kinds found, never the secret (2026-09-24).
+  outbound argument; reason = the kinds found, never the secret.
 * ``taint`` / ``<tool>`` / ``would_gate`` — shadow mode: an unattended send
   from a tainted turn that ``EDWARD_TAINT_APPROVALS=on`` would have held.
 * ``approval`` / ``<tool>`` / ``pending`` | ``approved`` | ``denied`` |
   ``expired`` — a held send and the owner's answer.
-* ``surplus`` / ``<job>`` | ``controller`` / ``done`` | ``skipped`` |
-  ``failed`` — the surplus queue (2026-09-24): outputs, the meter before and
-  after, calls; ``controller`` rows say why it waited (at most hourly).
 * ``forget`` / ``<subject kind>`` / ``applied`` — a verified forget, counts
   only, never the content.
+* ``twilio_inbound`` / ``sms`` | ``whatsapp`` / ``held`` — a text to Edward's
+  Twilio number from someone who is not the owner (``routers/webhooks.py``): no
+  turn, no reply; detail = from, the text, the media count.
+* ``proactive_reply`` / ``<chat key>`` / ``shadow`` | ``sent`` |
+  ``skipped`` | ``declined`` | ``send_failed`` — Edward chimed into someone
+  else's iMessage thread, or weighed it (``services/proactive_reply_service.py``,
+  ``EDWARD_PROACTIVE_REPLIES``): ref = the noticing id, detail =
+  the chat, the kind/category, and the draft (truncated); ``shadow`` records
+  what it *would* send and sends nothing. Off by default.
+
+* ``call`` / ``start`` | ``ring`` (somebody rang him) | ``webhook``
+  / ``placed`` | ``answered`` | ``failed`` | ``<call
+  result>`` | ``done`` | ``store_failed`` — a phone call through ElevenLabs
+  (``services/call_service.py``): ref = ElevenLabs'
+  conversation id; detail = number, goal, duration, cost (dollars, credits,
+  per minute); the transcript stays on the ``calls`` row.
+* ``missed_text`` / ``sweep`` / ``missed`` | ``later`` | ``fine`` — whether
+  the owner missed something in one chat (``services/missed_texts.py``):
+  ref = the chat; reason = what they want; detail = the message ids and times.
+* ``stop`` / ``owner`` | ``edward`` / ``stopped`` — an errand ended with all
+  that hung off it (``services/errands.py``): ref = the errand (a
+  pursuit's id, ``call:<id>``, ``event:<id>``); reason = the owner's words; detail =
+  its title, when, how many things ended, the numbers it was about.
 
 Rows are a few hundred bytes; ``turn_ledger.prune`` keeps 30 days.
 Writes are fire-and-forget and never raise into the caller.
@@ -47,27 +69,27 @@ MAX_REASON_CHARS = 300
 
 SURFACE_TOOLS = {
     "update_widget": "widget",
-    "update_widget_code": "widget",
-    "clear_widget_code": "widget",
     "show_on_screen": "screen",
     "clear_screen": "screen",
     "compose_screen": "screen",
     "say_on_screen": "screen",
     "reset_screen_layout": "screen",
-    # The toolset (2026-10-11): one ``screen`` tool for the stage, the house
+    # The toolset: one ``screen`` tool for the stage, the house
     # screen and the widget. The ledger records names only, so any
     # successful call counts (``state`` reads are rare: the pulse pack
     # carries the state).
     "screen": "screen",
 }
 # ``tell_owner`` reaches the owner (a push, or a note on Today) — a fired reminder
-# delivered through it was delivered.
-OUTBOUND_TOOLS = {"send_message", "send_sms", "send_whatsapp", "send_imessage", "send_push_notification", "tell_owner"}
+# delivered through it was delivered. ``call`` too: a job that
+# only phones someone "delivered nothing". By name, so a call's review counts.
+OUTBOUND_TOOLS = {"send_message", "send_sms", "send_whatsapp", "send_imessage", "send_push_notification", "tell_owner",
+                  "call"}
 
 _CALLER_SKIP = (
-    "services.llm_rate_gate", "services.codex_chat_model", "services.llm_utils",
+    "services.llm_rate_gate", "services.llm_utils",
     "services.event_ledger", "services.turn_ledger",
-    # The pay-per-token path (2026-10-10): the Claude adapter and its ledger.
+    # The pay-per-token path: the Claude adapter and its ledger.
     "services.claude_chat_model", "services.llm_spend", "services.llm_pricing",
 )
 
@@ -76,6 +98,15 @@ _CALLER_SKIP = (
 
 def _ok(tool: Dict[str, Any]) -> bool:
     return bool(tool.get("ok", True))
+
+
+def tool_names(tools: Optional[Iterable[Any]]) -> List[str]:
+    """The tools named, each once, in the order first used. A ``mind`` row
+    keeps bare names (``mind_service.wake_ledger_detail``), a turn's record
+    ``{"n": name, …}``; read as the other shape, his week showed no tools
+    and the growth report counted none."""
+    names = (t.get("n") if isinstance(t, dict) else t for t in tools or [])
+    return list(dict.fromkeys(str(n) for n in names if n))
 
 
 def surfaces_touched(tools: Iterable[Dict[str, Any]]) -> List[str]:
@@ -98,7 +129,7 @@ def delivered(tools: Iterable[Dict[str, Any]]) -> bool:
     """Did the turn get anything to the owner or anyone else (a successful send)?"""
     for t in tools or []:
         name = str(t.get("n") or "")
-        # A send held for the owner's approval (taint gate, 2026-09-24) delivered nothing.
+        # A send held for the owner's approval (taint gate) delivered nothing.
         if (name in OUTBOUND_TOOLS or name.startswith("whatsapp_send")) and _ok(t) and not t.get("held"):
             return True
     return False

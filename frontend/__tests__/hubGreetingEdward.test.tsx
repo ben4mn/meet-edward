@@ -1,4 +1,4 @@
-// Edward in the hub's greeting card (2026-09-26).
+// Edward in the hub's greeting card.
 //
 // He is the hub's one live Edward, his mood from real signals (the same
 // presence /screen uses), his status as his accessible name. He waves when

@@ -10,6 +10,10 @@
 #   gets TEST_DATABASE_URL (default edward_test on :5433; export your own
 #   `…:5433/<name>_test` to run in parallel on a separate database — see
 #   `scripts/test-pg-cluster.sh createdb`).
+# - A run stays light beside the live Edward (2026-12-21): it gives way to
+#   him (nice 10) and never loads the real embedding model, 1.7 GB a process
+#   that pushed the backend into swap (EDWARD_FAKE_EMBEDDINGS=1 unless the
+#   caller set it; 0 is the real model).
 # - Several runs on the *same* database would truncate each other's rows through
 #   conftest.clean_db, so each database has its own mkdir lock (waits up to
 #   30 min, breaks a lock older than 20 min, exit 75 on giving up).
@@ -53,12 +57,13 @@ fi
 
 unset DATABASE_URL
 export TEST_DATABASE_URL="$URL"
+export EDWARD_FAKE_EMBEDDINGS="${EDWARD_FAKE_EMBEDDINGS:-1}"
 export EDWARD_TEST_DB_LOCK="/tmp/edward-test-db.$DB.lock"
 LOCK="$EDWARD_TEST_DB_LOCK"
 for _ in $(seq 1 1800); do
   if mkdir "$LOCK" 2>/dev/null; then
     trap 'rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
-    "$@"
+    nice -n 10 "$@"
     exit $?
   fi
   # a lock older than 20 minutes is a dead run's

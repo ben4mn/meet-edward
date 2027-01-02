@@ -1,12 +1,13 @@
 "use client";
 
-// One piece of the stage (2026-09-28), placed where the scene put it
+// One piece of the stage, placed where the scene put it
 // (lib/stageModel.ts::rectStyle). Authored kinds are drawn from what Edward
-// wrote (AuthoredTiles.tsx); live kinds fetch their own data — the calendar
-// and Listening through stage faces (StageLivePieces.tsx), the rest through
-// the panels the tile grid used; `pets` reads the hub's care board. Every
-// live piece draws the title Edward gave it. A piece enters once (fade, rise or type) and then sits
-// still; one the lane crosses fades back (data-dimmed).
+// wrote (AuthoredTiles.tsx); live kinds fetch their own data — the calendar and
+// Listening through stage faces (StageLivePieces.tsx), the rest through the
+// panels the tile grid used; `pets` reads the hub's care board. Every live piece
+// draws the title Edward gave it. A piece enters once (fade, rise or type) and
+// then sits still; one the lane crosses fades back (data-dimmed), and while he
+// thinks the others step back (data-aside).
 
 import React, { type CSSProperties } from "react";
 
@@ -28,9 +29,7 @@ import {
 import { LiveClock } from "./LiveClock";
 import { MemoryTicker } from "./MemoryTicker";
 import { RecentsPanel } from "./RecentsPanel";
-import { CalendarStage, ListeningStage } from "./StageLivePieces";
-import { VitalsPanel } from "./VitalsPanel";
-import { WorkersPanel } from "./WorkersPanel";
+import { CalendarStage, ListeningStage, StoriesStage, SystemStage, WorkingStage } from "./StageLivePieces";
 
 export const BOARD_URL = "/api/hub/board";
 const BOARD_POLL_MS = 30_000;
@@ -107,10 +106,13 @@ function Body({ piece, nowMs, tz, signed }: { piece: Piece; nowMs: number; tz?: 
       return <ListeningStage title={piece.title} />;
     case "recents":
       return <RecentsPanel title={piece.title} />;
-    case "workers":
-      return <WorkersPanel title={piece.title} />;
+    case "working_on":
+    case "workers": // its old name
+      return <WorkingStage title={piece.title} />;
+    case "stories":
+      return <StoriesStage title={piece.title} />;
     case "vitals":
-      return <VitalsPanel title={piece.title} />;
+      return <SystemStage title={piece.title} />;
     case "memory_ticker":
       return <MemoryTicker title={piece.title} />;
     default:
@@ -123,13 +125,15 @@ interface Props {
   stage: StageGrid;
   /** The lane crosses it: fade back. */
   dimmed: boolean;
+  /** He is thinking: everything but his thoughts steps back (still legible close up). */
+  aside?: boolean;
   nowMs: number;
   tz?: string;
   /** A note's signature: "Written by me · 4:10 pm". */
   signed: string | null;
 }
 
-export function StagePiece({ piece, stage, dimmed, nowMs, tz, signed }: Props) {
+export function StagePiece({ piece, stage, dimmed, aside, nowMs, tz, signed }: Props) {
   const style: CSSProperties = rectStyle(piece.rect, stage);
   return (
     <div
@@ -139,6 +143,7 @@ export function StagePiece({ piece, stage, dimmed, nowMs, tz, signed }: Props) {
       data-size={piece.size}
       data-enter={piece.enter}
       data-dimmed={dimmed ? "true" : undefined}
+      data-aside={aside ? "true" : undefined}
       style={style}
     >
       <div className="st-piece-inner">

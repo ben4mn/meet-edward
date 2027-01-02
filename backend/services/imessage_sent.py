@@ -1,5 +1,4 @@
-"""What Edward sent over iMessage, held in memory (2026-10-11;
-docs/architecture/pings.md).
+"""What Edward sent over iMessage, held in memory (docs/architecture/pings.md).
 
 Edward sends from the owner's Apple ID, so every send comes back to the
 listener as an is_from_me row. The transport (``imessage_service``) records

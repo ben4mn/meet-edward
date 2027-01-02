@@ -1,10 +1,10 @@
 "use client";
 
-// The app's side of H3 (2026-09-27 follow-ups): reload onto a new build
-// only while the owner is idle. Mounted inside the ChatProvider in the (app)
-// layout, where the turn, live voice and the composer queue are readable;
-// the composer itself holds reloads while it has text or attachments
-// (useBuildReloadHold in InputBar). The rules: lib/buildReload.ts.
+// The app's side of H3: reload onto a new build only while the owner is idle.
+// Mounted inside the ChatProvider in the (app) layout, where the turn, live
+// voice and the composer queue are readable; the composer itself holds reloads
+// while it has text or attachments (useBuildReloadHold in InputBar). The rules:
+// lib/buildReload.ts.
 
 import { useChatPresence, useComposerQueue } from "@/lib/ChatContext";
 import { isTurnLive } from "@/lib/turnModel";
@@ -16,8 +16,8 @@ export function AppBuildReload({ deps }: { deps?: BuildReloadDeps }) {
   const { queued, anyQueued } = useComposerQueue();
   const turn = isTurnLive(presence?.turn);
   const voice = Boolean(presence?.isVoiceMode);
-  // Every thread's queue, not only the one on screen: a queue left paused
-  // in another thread lives only in memory too (2026-09-27 review).
+  // Every thread's queue, not only the one on screen: a queue left paused in
+  // another thread lives only in memory too.
   const waiting = anyQueued || queued.length > 0;
   // Asked at the moment of each check: attachments kept for a thread the
   // owner is not looking at, with no composer to hold them. Both they and the

@@ -1,4 +1,4 @@
-"""The owner's Reminders, read from Reminders' own databases (2026-10-11).
+"""The owner's Reminders, read from Reminders' own databases.
 
 Why: Edward had no connection to Reminders at all — apple-mcp's JXA path
 pops a two-minute consent dialog under Edward's identity and was never bound
@@ -10,7 +10,7 @@ the same way), so this module reads every store in-process, read-only, and
 merges them. No new permission, no AppleScript, no MCP. Writes go through
 the EventKit helper (``eventkit_service``), never here.
 
-The encoding (checked on this Mac 2026-10-11 by ``PRAGMA table_info`` and
+The encoding (found by ``PRAGMA table_info`` and
 aggregate counts only, no reminder content):
 
 * ``ZREMCDREMINDER`` holds reminders: ``ZTITLE``, ``ZNOTES``, ``ZCOMPLETED``,
@@ -285,7 +285,7 @@ async def open_reminders(list_name: Optional[str] = None, query: Optional[str] =
 
 async def list_names() -> List[str]:
     """Every Reminders list's name across the stores, sorted, once each —
-    so a read of a list that doesn't exist says so (review 2026-10-11).
+    so a read of a list that doesn't exist says so.
     Raises ``RemindersUnavailable``."""
     rows = await _read_rows("1 = 1", (), _select_lists)
     names: Dict[str, str] = {}

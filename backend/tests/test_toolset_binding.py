@@ -1,17 +1,5 @@
-"""The real toolset bound through the real ChatClaude (2026-10-11, the
-area 2 integration): the loop's ``bind_for_turn`` and the adapter's own
-``metadata`` resolution must agree, so
-
-* ``bash`` and the editor go as their Anthropic-defined dicts, and as
-  ordinary schemas when ``EDWARD_NATIVE_COMPUTER_TOOLS=off``;
-* the web tools go in the version each model accepts — the basic server
-  search and fetch on Opus/Sonnet (never the dynamic-filtering pair,
-  2026-10-12), the basic search plus the LOCAL
-  fetch on Haiku (never no fetch at all), the local pair when
-  ``EDWARD_SERVER_WEB_TOOLS=off``.
-
-Nothing leaves the machine: a fake Anthropic client, no request is sent.
-"""
+"""The real toolset bound through the real ChatClaude: the loop's ``bind_for_turn`` and the adapter's
+own ``metadata`` resolution agree."""
 
 from __future__ import annotations
 
@@ -26,7 +14,7 @@ from tests.fixtures.fake_anthropic import FakeAnthropic
 def _request_tools(model: str) -> list:
     """The ``tools`` array a request on ``model`` would carry."""
     llm = ChatClaude(client=FakeAnthropic([]), model=model, effort="medium")
-    bound = tl.bind_for_turn(llm, list(all_tools().values()), "anthropic")
+    bound = tl.bind_for_turn(llm, list(all_tools().values()))
     return _server_tools_for_model([dict(t) for t in bound.bound_tools], model)
 
 

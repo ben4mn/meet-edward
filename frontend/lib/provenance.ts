@@ -1,4 +1,4 @@
-// "Where this came from" for one memory (plan Phase 5, 2026-09-24). Pure.
+// "Where this came from" for one memory. Pure.
 //
 // GET /api/memories/{id}/provenance returns only stored records: the
 // memory's fields, its source conversation (and the iMessage chat or SMS

@@ -1,8 +1,8 @@
 "use client";
 
-// A plan Edward made, as a node of the work rail's timeline (2026-09-26):
-// "Made a plan · 2 of 3 done", then its steps as a quiet checklist. The step
-// he is on carries his emerald dot; a step's result is one tap away.
+// A plan Edward made, as a node of the work rail's timeline: "Made a plan · 2 of
+// 3 done", then its steps as a quiet checklist. The step he is on carries his
+// emerald dot; a step's result is one tap away.
 
 import React, { useState } from "react";
 import { Check, ChevronRight, ListChecks, X } from "lucide-react";

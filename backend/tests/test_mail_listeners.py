@@ -1,23 +1,4 @@
-"""The mail listeners run again, and never flood (2026-10-11, integrations audit).
-
-Both listeners had been dark since 2026-06-21: in ``_poll_once`` the
-``stored = 0`` / ``ledger_events = []`` lines sat after a ``return``, so
-every poll that found mail raised ``UnboundLocalError``. Fixed now, with
-three rules so turning them on can't bury Ellis or the noticer:
-
-* a message more than 24 h old is skipped, though the mark still moves past
-  it — Mail.app was down 2026-09-14 → 10-11 and downloads old mail under new
-  ROWIDs; it always applies, so first sight after an outage is covered too;
-* the iCloud listener drains its backlog in one poll, page by page (the
-  mark is saved after each page), so new mail isn't stuck behind old;
-* each listener says when it last polled cleanly (``listener_state``), so
-  the health report can tell a quiet inbox from a dead listener.
-
-Gmail: an expired ``historyId`` re-seeds the mark and stores nothing (it
-used to look like an empty inbox forever); the "watch my inbox" switch
-starts and stops the listener (the PATCH used to ignore it), and so do
-connecting and disconnecting. Nothing here reaches Google, Mail or a model.
-"""
+"""The mail listeners run again, and never flood."""
 
 from __future__ import annotations
 
@@ -162,23 +143,22 @@ def gmail_listener(monkeypatch):
     monkeypatch.setattr(G, "async_session", _Session)
     monkeypatch.setattr(G, "resolve_contact_identity", _identity)
     monkeypatch.setattr(G, "append_identity_raw_data", lambda raw, _i: raw)
-    monkeypatch.setattr(G, "_last_history_id", "100")
-    for name, value in (("_last_ok_at", None), ("_last_error", None), ("_last_stats", {})):
-        monkeypatch.setattr(G, name, value, raising=False)
+    # One connected account.
+    _one_gmail_account(monkeypatch, cursor="100")
     world = SimpleNamespace(history=[], metadata={}, current="200", saved=[], expired=False)
 
-    async def history(_since):
+    async def history(_since, account=None):
         if world.expired:
             raise gmail_service.GmailHistoryExpired("historyId 100 is too old")
         return list(world.history)
 
-    async def metadata(mid):
+    async def metadata(mid, account=None):
         return world.metadata.get(mid)
 
-    async def current():
+    async def current(account=None):
         return world.current
 
-    async def save(hid):
+    async def save(hid, account=None):
         world.saved.append(hid)
 
     monkeypatch.setattr(gmail_service, "get_history", history)
@@ -186,6 +166,28 @@ def gmail_listener(monkeypatch):
     monkeypatch.setattr(gmail_service, "get_current_history_id", current)
     monkeypatch.setattr(gmail_service, "update_last_history_id", save)
     return world
+
+
+def _one_gmail_account(monkeypatch, *, cursor: str) -> None:
+    from services import gmail_service
+    from services.heartbeat import listener_gmail as G
+
+    async def accounts():
+        return [{"id": "default", "address": "owner@gmail.example", "label": None, "primary": True}]
+
+    async def synced(_account):
+        return None
+
+    monkeypatch.setattr(gmail_service, "account_list", accounts)
+    monkeypatch.setattr(gmail_service, "record_sync", synced)
+    monkeypatch.setattr(G, "_states", {})
+    G._state("default", "owner@gmail.example")["history_id"] = cursor
+
+
+def _cursor() -> str:
+    from services.heartbeat import listener_gmail as G
+
+    return G._states["default"]["history_id"]
 
 
 def _ms(dt: datetime) -> int:
@@ -204,7 +206,7 @@ async def test_gmail_skips_mail_older_than_a_day(gmail_listener):
     }
     await G._poll_once()
     assert [e.source_id for e in _Session.added] == ["gmail:new"]
-    assert G._last_history_id == "200" and gmail_listener.saved == ["200"], "the mark still advances"
+    assert _cursor() == "200" and gmail_listener.saved == ["200"], "the mark still advances"
     state = G.listener_state()
     assert state["last_ok_at"] is not None and state["last_poll"]["skipped_stale"] == 1
 
@@ -216,7 +218,7 @@ async def test_an_expired_history_id_reseeds_and_stores_nothing(gmail_listener):
     gmail_listener.current = "999"
     await G._poll_once()
     assert _Session.added == []
-    assert G._last_history_id == "999" and gmail_listener.saved == ["999"]
+    assert _cursor() == "999" and gmail_listener.saved == ["999"]
     assert G.listener_state()["last_ok_at"] is not None
 
 
@@ -254,7 +256,7 @@ def _http_error(status: int, reason: str, message: str, uri: str = HISTORY_URI):
     (400, "Bad Request", "Invalid label: INBOXX"),
 ])
 async def test_a_gmail_failure_is_not_an_expired_history(monkeypatch, status, reason, message):
-    """2026-10-11 review: str(HttpError) carries the URI, which always says
+    """str(HttpError) carries the URI, which always says
     startHistoryId — reading str(e) made every 5xx/429/403 look expired."""
     from services import gmail_service
     from tests.fixtures.fake_mail import FakeGmail
@@ -295,16 +297,14 @@ async def test_a_gmail_outage_reseeds_nothing_and_says_why(monkeypatch):
     g.history_id = "999"
     saved: list = []
 
-    async def save(hid):
+    async def save(hid, account=None):
         saved.append(hid)
 
     monkeypatch.setattr(gmail_service, "update_last_history_id", save)
-    monkeypatch.setattr(G, "_last_history_id", "100")
-    for name, value in (("_last_ok_at", None), ("_last_error", None), ("_last_stats", {})):
-        monkeypatch.setattr(G, name, value, raising=False)
+    _one_gmail_account(monkeypatch, cursor="100")
     await G._poll_once()
     state = G.listener_state()
-    assert G._last_history_id == "100" and saved == [], "an outage is not an expired history: nothing re-seeded"
+    assert _cursor() == "100" and saved == [], "an outage is not an expired history: nothing re-seeded"
     assert state["last_ok_at"] is None and "503" in (state["last_error"] or "")
 
 
@@ -315,7 +315,7 @@ async def test_an_expired_history_that_cannot_reseed_is_not_a_clean_poll(gmail_l
     gmail_listener.current = None
     await G._poll_once()
     state = G.listener_state()
-    assert G._last_history_id == "100" and gmail_listener.saved == []
+    assert _cursor() == "100" and gmail_listener.saved == []
     assert state["last_ok_at"] is None and state["last_error"]
 
 
@@ -426,8 +426,11 @@ async def test_connecting_starts_and_disconnecting_stops_the_listener(monkeypatc
     async def stop():
         calls.append("stop")
 
-    async def exchange(code, state):
+    async def exchange(code, state, **_k):
         return {"email_address": "owner@gmail.example", "success": True}
+
+    async def no_accounts():
+        return []
 
     async def nothing(*_a, **_k):
         return None
@@ -436,6 +439,7 @@ async def test_connecting_starts_and_disconnecting_stops_the_listener(monkeypatc
     monkeypatch.setattr(G, "stop_gmail_listener", stop)
     monkeypatch.setattr(gmail_service, "exchange_code", exchange)
     monkeypatch.setattr(gmail_service, "revoke_and_disconnect", nothing)
+    monkeypatch.setattr(gmail_service, "account_list", no_accounts)  # The last account went
     monkeypatch.setattr(tool_registry, "refresh_registry", nothing)
     app = FastAPI()
     app.include_router(gmail_router.router, prefix="/api")

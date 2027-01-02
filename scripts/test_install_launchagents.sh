@@ -45,7 +45,7 @@ STUB_PATH="$TMP/bin:$PATH"
 plist_value() { local v; v="$(plutil -extract "$2" raw -o - "$1" 2>/dev/null)" || return 1; printf '%s' "$v"; }
 
 echo "render:"
-for svc in backend frontend graph-worker healthcheck healthcheck-deep backup memory-report; do
+for svc in backend frontend healthcheck healthcheck-deep backup memory-report; do
     OUT="$(INSTALL_AGENTS_LIB_ONLY=1 bash -c 'f="$1" svc="$2"; . "$f"; render "$svc"' _ "$HERE/install-launchagents.sh" "$svc")"
     printf '%s\n' "$OUT" > "$TMP/$svc.plist"
     contains "$svc: label has the default prefix" "$OUT" "<string>com.meet-edward.$svc</string>"
@@ -67,8 +67,6 @@ if command -v plutil >/dev/null 2>&1; then
         "$(plist_value "$TMP/frontend.plist" ProgramArguments.1)" "$REPO/frontend/run-launchd.sh"
     check "frontend writes its own log (no StandardOutPath)" \
         "$(plist_value "$TMP/frontend.plist" StandardOutPath || echo none)" "none"
-    check "graph worker writes its own log" \
-        "$(plist_value "$TMP/graph-worker.plist" StandardOutPath || echo none)" "none"
     check "healthcheck every 5 min" "$(plist_value "$TMP/healthcheck.plist" StartInterval)" "300"
     check "deep check at 08:00" \
         "$(plist_value "$TMP/healthcheck-deep.plist" StartCalendarInterval.Hour):$(plist_value "$TMP/healthcheck-deep.plist" StartCalendarInterval.Minute)" "8:0"
@@ -174,14 +172,13 @@ check "the end of a real install is next_steps, after the dry run's exit" \
     '$DRY_RUN && exit 0|next_steps "$(fda_python)"|'
 
 echo "--dry-run:"
-OUT="$(PATH="$STUB_PATH" bash "$HERE/install-launchagents.sh" --dry-run --with-graph 2>&1)"; RC=$?
+OUT="$(PATH="$STUB_PATH" bash "$HERE/install-launchagents.sh" --dry-run 2>&1)"; RC=$?
 check "dry run succeeds" "$RC" "0"
 contains "dry run prints the backend plist" "$OUT" "would write $TMP/agents/com.meet-edward.backend.plist"
-contains "dry run includes the graph worker when asked" "$OUT" "com.meet-edward.graph-worker"
 check "dry run writes nothing" "$(ls -A "$TMP/agents" 2>/dev/null | wc -l | tr -d ' ')" "0"
 OUT="$(PATH="$STUB_PATH" bash "$HERE/install-launchagents.sh" --dry-run --without-backup 2>&1)"
 lacks "--without-backup leaves the backup out" "$OUT" "com.meet-edward.backup.plist"
-lacks "no graph worker unless asked" "$OUT" "graph-worker.plist and"
+lacks "no graph worker any more" "$OUT" "graph-worker.plist and"
 PATH="$STUB_PATH" bash "$HERE/install-launchagents.sh" --nope >/dev/null 2>&1; check "unknown option -> usage error" "$?" "64"
 check "a dry run never runs launchctl beyond print" "$(cat "$TMP/launchctl.log")" ""
 

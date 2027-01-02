@@ -1,12 +1,4 @@
-"""Edward's wishlist — features he wants Ellis to build.
-
-Replaces the self-evolution machinery (2026-09-12): Edward cannot change
-his own code any more. When he notices something he wishes he could do he
-logs it here; Ellis reads the list and builds what he agrees with.
-
-Pure decisions (title normalization, duplicate detection, status
-validation) plus one DB round trip through the service.
-"""
+"""Edward's wishlist — what he means to change about himself."""
 
 from __future__ import annotations
 
@@ -54,6 +46,39 @@ def test_priority_is_clamped_to_one_two_three():
     assert ws.normalize_priority(9) == 3
     assert ws.normalize_priority("3") == 3
     assert ws.normalize_priority("high") == 2
+
+
+def test_what_owner_put_first_and_what_he_asked_for_lead_the_list():
+    items = [
+        {"id": "his", "title": "a", "status": "open", "priority": 2, "source": "edward"},
+        {"id": "done", "title": "b", "status": "done", "priority": 1, "source": "owner"},
+        {"id": "asked", "title": "c", "status": "open", "priority": 2, "source": "owner"},
+        {"id": "low", "title": "d", "status": "planned", "priority": 3, "source": "edward"},
+        {"id": "first", "title": "e", "status": "building", "priority": 1, "source": "edward"},
+    ]
+    assert [w["id"] for w in ws.in_order(items)] == ["first", "asked", "his", "low"]
+    assert ws.asked_words(items[2]) == ["Ellis asked for this"]
+    assert ws.asked_words(items[4]) == ["first in line"]
+    assert ws.asked_words(items[0]) == []
+
+
+def test_a_wish_says_its_newest_pull_request():
+    detail = ("[2026-12-22] PR opened: https://github.com/example/edward/pull/35 (branch x)\n"
+              "[2026-12-22] Deployed my change: Next look (https://github.com/example/edward/pull/37)")
+    assert ws.last_pr(detail) == "https://github.com/example/edward/pull/37"
+    assert ws.last_pr("no change of code") is None and ws.last_pr(None) is None
+
+
+def test_what_owner_dropped_is_told_for_a_month():
+    from datetime import datetime
+
+    now = datetime(2026, 12, 29, 17, 0)
+    dropped = lambda day, status="declined": {"title": f"From {day}", "status": status,  # noqa: E731
+                                              "detail": f"why\n[{day}] {ws.DROPPED_BY_OWNER}"}
+    lines = ws.dropped_lines([dropped("2026-12-20"), dropped("2026-10-01"), dropped("2026-12-21", "open"),
+                              {"title": "His own no", "status": "declined", "detail": None}], now)
+    assert lines == ["  Ellis dropped lately: From 2026-12-20 (2026-12-20)"]
+    assert ws.dropped_lines([], now) == []
 
 
 # --- DB round trip ------------------------------------------------------------

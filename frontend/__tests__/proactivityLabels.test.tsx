@@ -1,12 +1,11 @@
-// The proactivity rebuild (2026-10-11): proactivity is noticing, not a
-// schedule. One tick is left — the silent 03:00 `nightly` — and a new wake,
-// `speak`, says something Edward noticed. The old reasons (morning, evening,
-// reflect, free …) keep their labels so history still reads; the new ones
-// get words everywhere a reason is shown, never a raw id. The `*/5`
-// `proactive_sweep` is his housekeeping, never one of Ellis's events. And the
-// stage (the Mac mini screen, which anyone in the room can read) never shows
-// what a `speak` wake noticed: its lines are dropped and its fold and recent
-// thought read one fixed line.
+// The proactivity rebuild: proactivity is noticing, not a schedule. One tick is
+// left — the silent 03:00 `nightly` — and a new wake, `speak`, says something
+// Edward noticed. The old reasons (morning, evening, reflect, free …) keep their
+// labels so history still reads; the new ones get words everywhere a reason is
+// shown, never a raw id. The `*/5` `proactive_sweep` is his housekeeping, never
+// one of Ellis's events. And the stage (the Mac screen, which anyone in the room
+// can read) never shows what a `speak` wake noticed: its lines are dropped and
+// its fold and recent thought read one fixed line.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -108,14 +107,17 @@ describe("the stage never shows what a speak wake noticed", () => {
   it("folds a speak turn and reads a speak thought as the fixed line", () => {
     const live: ScreenLive = {
       thinking: null,
-      folded: [{ text: "Told Ellis about UA958.", about: "speak", at: "2026-10-11T21:28:00Z", tools: 2 }],
-      recent: [{ text: "Told Ellis about UA958.", at: "2026-10-11T21:00:00Z", about: "speak", kind: "mind" }],
+      folded: [{ text: "Told Ellis about flight 418.", about: "speak", at: "2026-10-11T21:28:00Z", tools: 2 }],
+      recent: [{ text: "Told Ellis about flight 418.", at: "2026-10-11T21:00:00Z", about: "speak", kind: "mind" }],
       now: "2026-10-11T21:30:00Z",
     };
     const v = thoughtView(live, NOW);
     assert.equal(v.fold?.text, SPEAK_LINE);
-    assert.ok(!v.fold?.line.includes("UA958"));
+    assert.ok(!v.fold?.line.includes("flight 418"));
     assert.deepEqual(mindPool(live, NOW).map((t) => t.text), [SPEAK_LINE]);
+    const quiet = "Something came up — I looked, and it can wait";
+    live.recent[0].text = quiet;
+    assert.deepEqual(mindPool(live, NOW).map((t) => t.text), [quiet], "the server says when it wasn't worth their time");
   });
 
   it("leaves every other turn as it was", () => {

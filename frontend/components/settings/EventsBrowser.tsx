@@ -253,8 +253,8 @@ function EventsBody({ initialId }: { initialId?: string | null }) {
             </section>
 
             {groups.wakes.length ? (
-              <section aria-label="His own wake-ups" className="space-y-2">
-                <SectionLabel>His own wake-ups</SectionLabel>
+              <section aria-label="My own wake-ups" className="space-y-2">
+                <SectionLabel>My own wake-ups</SectionLabel>
                 <Card className="px-3 py-0">
                   {groups.wakes.map((e) => (
                     <EventRow key={e.id} e={e} tz={tz} onOpen={() => setOpenId(e.id)} />

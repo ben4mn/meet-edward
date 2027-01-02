@@ -1,6 +1,6 @@
 """Who is at the hub: the household, not a user.
 
-Plan Phase 7, 2026-09-24. The pet-station hub already themes itself per
+The pet-station hub already themes itself per
 person (the first person's palette, the second's, …) from a small toggle,
 but only the Pi knew who was standing there. Edward's pack and pulse spoke
 about "Ellis" whoever tapped the screen. Now the hub posts the selection,

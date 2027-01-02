@@ -41,6 +41,9 @@ const BASE_URL = (process.env.NEXT_PUBLIC_BASE_URL || "http://localhost:3000").r
 // dynamic app/opengraph-image.tsx leaked that same way. Absolute URL is
 // the robust option for the two pieces of metadata that get scraped off
 // a production URL (social previews).
+/** The icon set's version; see `icons` below. */
+const ICON_VERSION = "pebble3";
+
 const OG_IMAGE = {
   url: `${BASE_URL}/og-image.png`,
   width: 1200,
@@ -54,13 +57,17 @@ export const metadata: Metadata = {
   title: "Edward - AI Assistant",
   description: "Your personal AI assistant with long-term memory",
   manifest: "/manifest.json",
+  // `?v=` is the icon set's version: browsers
+  // keep a favicon, and iOS an apple-touch icon, by URL, outside the service
+  // worker (which refreshes the files themselves by content). Bump it when the
+  // art changes (scripts/clay/icons.cjs).
   icons: {
     icon: [
-      { url: "/favicon.svg", type: "image/svg+xml" },
-      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
-      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+      { url: `/favicon.png?v=${ICON_VERSION}`, sizes: "48x48", type: "image/png" },
+      { url: `/icons/icon-192.png?v=${ICON_VERSION}`, sizes: "192x192", type: "image/png" },
+      { url: `/icons/icon-512.png?v=${ICON_VERSION}`, sizes: "512x512", type: "image/png" },
     ],
-    apple: "/icons/apple-touch-icon.png",
+    apple: `/icons/apple-touch-icon.png?v=${ICON_VERSION}`,
   },
   appleWebApp: {
     capable: true,

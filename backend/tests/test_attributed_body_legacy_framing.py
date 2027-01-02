@@ -1,21 +1,5 @@
-"""
-Regression: the legacy attributedBody decoder surfaced NSKeyedArchiver framing
-as if it were the message.
-
-Found 2026-08-22, immediately after get_recent_messages started returning real
-text (it previously returned only chat metadata, so this was invisible):
-
-    Aug 22 6:41 AM — You: X$versionY$archiverT$topX$objects
-
-That is the bplist wrapper, not something Ellis typed. imessage_decoder's docstring
-calls out this exact artefact as the reason the plist-based decoder was written —
-but the legacy regex fallback still runs when plistlib rejects a blob, and its
-skip-list only covered Cocoa CLASS names (NSString, NSObject, ...). It never
-covered the "$"-prefixed archive keys, so the framing run survived, and being the
-longest printable run it was then chosen as "the message".
-
-Better to return nothing than to put archive scaffolding in Ellis's message history.
-"""
+"""Attributed bodies with the legacy keyed-archive framing decode to their text, never to
+archive bytes."""
 
 from __future__ import annotations
 
@@ -66,7 +50,7 @@ class TestRealTextStillSurvives:
 class TestAttributeNamesAreNeverTheMessage:
     """The skip-list enumerated exactly one __kIM* attribute name.
 
-    Found live on 2026-08-22, in the same blob that produced the "$version"
+    Found live in the same blob that produced the "$version"
     leak — once the archive keys were skipped, the next-longest printable run
     was another attribute name:
 
@@ -111,7 +95,7 @@ class TestAttributeNamesAreNeverTheMessage:
 class TestLongestIsNotTheRightHeuristic:
     """The decoder picked the longest printable run, and junk can be longer.
 
-    A live case (2026-08-22). The blob's candidate runs included
+    A live case. The blob's candidate runs included
     both the real message and a longer Foundation range descriptor:
 
         'Grab milk on the way home'          <- what Ellis actually sent

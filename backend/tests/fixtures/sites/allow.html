@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Mail</title></head>
+<body>
+<main>
+  <h1>The shop wants to know who you are</h1>
+  <!-- As sign-in windows do: tells the page that opened it, and closes itself. -->
+  <button type="button" onclick="opener.postMessage('signed in with Mail', location.origin); window.close()">Allow</button>
+</main>
+</body>
+</html>

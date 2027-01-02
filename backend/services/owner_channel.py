@@ -1,4 +1,4 @@
-"""Where an urgent reach to the owner lands (2026-10-11).
+"""Where an urgent reach to the owner lands.
 
 Why (docs/architecture/push-and-notes.md): push and Today may be channels
 the owner does not live in — many people live in iMessage. Which one an
@@ -130,7 +130,9 @@ async def _push(*, title: str, body: str, url: Optional[str], origin: str,
                 conversation_id: Optional[str]) -> Dict[str, Any]:
     from services import push_service
 
-    if not push_service.is_configured():
+    # Web Push or APNs: once the PWA is retired there is no
+    # VAPID, and asking for it alone would turn every push into a note.
+    if not push_service.can_deliver():
         return {"sent": 0, "error": "push is not configured", "channel": "push"}
     out = await push_service.send_push_notification(
         title=title, body=body, url=url, tag="edward-reach", source=f"reach:{origin}"[:40],

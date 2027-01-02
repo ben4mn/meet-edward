@@ -1,4 +1,4 @@
-// R/G red for the Today page's pure bits.
+// For the Today page's pure bits.
 //
 // The backend composes the feed and ships each need with its actions
 // (method/url/body). The page only has to decide how to lay the actions
@@ -12,9 +12,9 @@ import {
   needHref,
   partitionActions,
   afterAction,
-  describeThoughts,
   type TodayNeed,
 } from "../components/today/todayModel.ts";
+import { describeThoughts } from "../components/today/didModel.ts";
 
 const need = (id: string, actions: TodayNeed["actions"]): TodayNeed => ({
   id,
@@ -76,11 +76,12 @@ describe("needHref", () => {
   });
 });
 
-// Reading Edward's thinking (2026-09-25). "What I did" gains rows of kind
-// "action": a wake of his mind that acted, linking to its thought entry.
-// Those must read as his choices ("Edward did") and always open the entry;
-// other digest rows keep their tap-to-expand.
-import { didRowModel, type TodayDid } from "../components/today/todayModel.ts";
+// Reading Edward's thinking. "What I did" gains rows of kind "action": a wake of
+// his mind that acted, linking to its thought entry. Those must read as his
+// choices ("Edward did") and always open the entry; other digest rows keep their
+// tap-to-expand.
+import { type TodayDid } from "../components/today/todayModel.ts";
+import { didRowModel } from "../components/today/didModel.ts";
 
 const did = (over: Partial<TodayDid> = {}): TodayDid => ({
   id: "d1",
@@ -115,7 +116,7 @@ describe("didRowModel", () => {
 
 // ---------------------------------------------------------------------------
 // UX pass 2026-09-26: Today as a briefing. The backend's /api/today changed
-// in Phase A (counts, note ids, an inline choice, approvals, overflow,
+// in Phase A (counts, note ids, approvals, overflow,
 // presence, did_since); these pin what the page does with it.
 // ---------------------------------------------------------------------------
 import {
@@ -123,24 +124,21 @@ import {
   actionLabel,
   approvalFor,
   approvalPreview,
-  bothFineAction,
-  bucketDid,
   cardActions,
-  didTitle,
   dismissAction,
-  isInbound,
   needCountLabel,
   needDetail,
   needTitle,
   needVisual,
   normalizeTodayFeed,
   overflowLabel,
-  receiptFor,
   splitDid,
   undoFor,
   visibleNeeds,
   type TodayAction,
 } from "../components/today/todayModel.ts";
+import { bucketDid, didTitle, isInbound } from "../components/today/didModel.ts";
+import { receiptFor } from "../components/today/todayReceipt.ts";
 
 const A = (over: Partial<TodayAction> & { id: string }): TodayAction => ({
   label: over.id,
@@ -179,29 +177,20 @@ const dose: TodayNeed = {
   ],
 };
 
-const flagNote: TodayNeed = {
-  id: "note:n-flag-1",
+const pairNote: TodayNeed = {
+  id: "note:n-plumber-1",
   kind: "note",
   tone: "edward",
   priority: 0.6,
-  title: "Which is right?",
-  detail: "Is it 100mg twice a day, or 300mg in the evening?",
-  href: "/settings/dreaming?flag=fl-1",
+  title: "Pay the plumber",
+  detail: "His invoice for the sink came in.",
+  href: "/chat?c=edward-mind",
   count: 2,
-  note_ids: ["n-flag-1", "n-flag-2"],
-  choice: {
-    flag_id: "fl-1",
-    question: "Is it 100mg twice a day, or 300mg in the evening?",
-    options: [
-      { id: "a", label: "Keep this", text: "Biscuit takes Carprofen 100mg twice a day.", action_id: "keep_a" },
-      { id: "b", label: "Keep this", text: "Biscuit takes Carprofen 300mg in the evening.", action_id: "keep_b" },
-    ],
-  },
+  note_ids: ["n-plumber-1", "n-plumber-2"],
   actions: [
-    A({ id: "open", label: "Open", method: "GET", url: "/settings/dreaming?flag=fl-1" }),
-    A({ id: "keep_a", label: "First is right", url: "/api/consolidation/flags/fl-1/resolve", body: { keep: "a" } }),
-    A({ id: "keep_b", label: "Second is right", url: "/api/consolidation/flags/fl-1/resolve", body: { keep: "b" } }),
-    A({ id: "done", label: "Done", url: "/api/notes/n-flag-1/dismiss", body: { also: ["n-flag-2"] } }),
+    A({ id: "open", label: "Open", method: "GET", url: "/chat?c=edward-mind" }),
+    A({ id: "snooze", label: "Snooze", method: "PATCH", url: "/api/notes/n-plumber-1/snooze" }),
+    A({ id: "done", label: "Done", url: "/api/notes/n-plumber-1/dismiss", body: { also: ["n-plumber-2"] } }),
   ],
 };
 
@@ -233,8 +222,8 @@ describe("needVisual", () => {
     assert.equal(needVisual({ ...dose, kind: "open_loop" }).icon, "loop");
     assert.equal(needVisual({ ...dose, kind: "event" }).icon, "clock");
     assert.equal(needVisual({ ...dose, kind: "worker" }).icon, "worker");
-    assert.equal(needVisual({ ...flagNote, choice: undefined, href: "/chat?c=edward-mind" }).icon, "note");
-    assert.equal(needVisual(flagNote).icon, "question");
+    assert.equal(needVisual({ ...dose, kind: "session" }).icon, "worker"); // a coding session
+    assert.equal(needVisual(pairNote).icon, "note");
     assert.equal(needVisual({ ...dose, kind: "brand-new" }).icon, "activity");
   });
   it("keeps the backend's tone, and an unknown one is neutral", () => {
@@ -251,10 +240,11 @@ describe("cardActions", () => {
     const other = cardActions({ ...dose, href: "/chat?c=1" });
     assert.deepEqual(other.links.map((l) => l.id), ["board"]);
   });
-  it("leaves the choice's own actions to the choice and keeps Done as a quiet way out", () => {
-    const a = cardActions(flagNote);
+  it("a note's Snooze and Done are quiet buttons; its Open repeats the card", () => {
+    const a = cardActions(pairNote);
     assert.equal(a.primary, null);
-    assert.deepEqual(a.secondary.map((x) => x.id), ["done"]);
+    assert.deepEqual(a.secondary.map((x) => x.id), ["snooze", "done"]);
+    assert.deepEqual(a.links, []);
   });
   it("approvals: send first, then don't send", () => {
     const a = cardActions(approval);
@@ -267,9 +257,6 @@ describe("actionLabel", () => {
   it("says what an approval does in plain words", () => {
     assert.equal(actionLabel(approval, approval.actions[0]), "Send");
     assert.equal(actionLabel(approval, approval.actions[1]), "Don't send");
-  });
-  it("Done beside a question is a skip", () => {
-    assert.equal(actionLabel(flagNote, flagNote.actions[3]), "Skip");
   });
   it("otherwise the backend's label", () => {
     assert.equal(actionLabel(dose, dose.actions[0]), "Log given");
@@ -293,6 +280,9 @@ describe("visibleNeeds", () => {
     assert.equal(v.shown[0].id, "n2");
     assert.equal(v.more, 7 - NEEDS_CAP);
   });
+  it("one at a time is one: the rest are counted, even a single one", () => {
+    assert.deepEqual([1, 2, 5].map((n) => { const v = visibleNeeds(many.slice(0, n), new Set(), false, 1); return [v.shown.length, v.more]; }), [[1, 0], [1, 1], [1, 4]]);
+  });
   it("never says +1 more: one past the cap just shows", () => {
     const six = many.slice(0, NEEDS_CAP + 1);
     assert.equal(visibleNeeds(six, new Set(), false).shown.length, NEEDS_CAP + 1);
@@ -309,8 +299,8 @@ describe("overflowLabel / needCountLabel", () => {
     assert.equal(overflowLabel({ note: 0, heartbeat: 1 }), "1 more thread");
   });
   it("a collapsed note card says how many it stands for", () => {
-    assert.equal(needCountLabel(flagNote), "2 notes");
-    assert.equal(needCountLabel({ ...flagNote, count: 1 }), null);
+    assert.equal(needCountLabel(pairNote), "2 notes");
+    assert.equal(needCountLabel({ ...pairNote, count: 1 }), null);
     // A thread's count is already in its detail ("3 messages · …").
     assert.equal(needCountLabel({ ...dose, kind: "heartbeat", count: 3 }), null);
   });
@@ -345,7 +335,7 @@ describe("approvalPreview", () => {
   });
 });
 
-// The backend now sends a held send's parts as fields (review 2026-09-26);
+// The backend now sends a held send's parts as fields;
 // the summary string stays the fallback for an older backend.
 describe("approvalFor", () => {
   it("prefers the structured channel, recipient and full text", () => {
@@ -373,41 +363,6 @@ describe("approvalFor", () => {
     const nested = normalizeTodayFeed({ needs: [{ ...approval, approval: { channel: "whatsapp", recipient: "Mom", text: "hi" } }] }).needs[0];
     assert.equal(approvalFor(nested).channel, "WhatsApp");
     assert.equal(approvalFor(nested).recipient, "Mom");
-  });
-});
-
-// Review 2026-09-27: a Codex session Edward asked to start is held like a
-// send, but it is not a message. The card showed ~150 characters of the
-// call's JSON; Ellis has to read the whole task before he lets it run, and
-// the card must not ask "Send this to a scratch directory?".
-describe("a held Codex session", () => {
-  const task = "Tidy the widget script and run its tests. ".repeat(12) + "Then also delete ~/edward-photos.";
-  const codex = normalizeTodayFeed({
-    needs: [{
-      ...approval,
-      title: "Let Edward start Codex?",
-      detail: `Codex session in a scratch directory, can change files: "${task.slice(0, 100)}…"`,
-      send: { channel: "codex", recipient: "a scratch directory", text: task },
-    }],
-  }).needs[0];
-  it("shows the whole task and where it runs", () => {
-    assert.deepEqual(approvalFor(codex), {
-      channel: "Codex", recipient: "a scratch directory", text: task, truncated: false, connector: "in", kind: "codex",
-    });
-  });
-  it("asks to start it, not to send it", () => {
-    assert.equal(needTitle(codex), "Let Edward start Codex?");
-  });
-  it("says it started only when the server says so", () => {
-    assert.deepEqual(
-      receiptFor(codex, codex.actions[0], { status: "approved", delivered: true, result_text: "Codex session started. Task ID: 1234" }),
-      { title: "Started Codex", tone: "ok" },
-    );
-    assert.deepEqual(
-      receiptFor(codex, codex.actions[0], { status: "approved", delivered: false, result_text: "Tool error: Codex never runs in Edward's live code" }),
-      { title: "Codex didn't start", body: "Codex never runs in Edward's live code", tone: "bad", open: "/chat?c=t-jordan-held" },
-    );
-    assert.deepEqual(receiptFor(codex, codex.actions[1]), { title: "Not started", tone: "neutral" });
   });
 });
 
@@ -483,14 +438,6 @@ describe("receiptFor", () => {
   it("a logged dose names the dose", () => {
     assert.deepEqual(receiptFor(dose, dose.actions[0]), { title: "Logged", body: "Biscuit · Carprofen 100mg", tone: "ok" });
   });
-  it("an answered question says what he will remember", () => {
-    assert.deepEqual(receiptFor(flagNote, flagNote.actions[1]), {
-      title: "Got it",
-      body: "I'll remember: Biscuit takes Carprofen 100mg twice a day.",
-      tone: "edward",
-    });
-    assert.deepEqual(receiptFor(flagNote, bothFineAction(flagNote.choice!)), { title: "Got it", body: "Both stay.", tone: "edward" });
-  });
   it("Done and Snooze", () => {
     assert.deepEqual(receiptFor(dose, A({ id: "done", label: "Done" })), { title: "Done", body: "Biscuit · Carprofen 100mg", tone: "neutral" });
     assert.deepEqual(receiptFor(dose, A({ id: "snooze", label: "Snooze", method: "PATCH" })), {
@@ -501,7 +448,7 @@ describe("receiptFor", () => {
   });
 });
 
-describe("undoFor / dismissAction / bothFineAction", () => {
+describe("undoFor / dismissAction", () => {
   it("a logged dose can be taken back (DELETE the same log)", () => {
     assert.deepEqual(undoFor(dose, dose.actions[0]), {
       id: "undo",
@@ -513,22 +460,12 @@ describe("undoFor / dismissAction / bothFineAction", () => {
   });
   it("nothing else claims an undo it does not have", () => {
     assert.equal(undoFor(approval, approval.actions[0]), null);
-    assert.equal(undoFor(flagNote, flagNote.actions[3]), null);
+    assert.equal(undoFor(pairNote, pairNote.actions[2]), null);
   });
   it("x dismisses with Done, never with a send or a deny", () => {
-    assert.equal(dismissAction(flagNote)?.id, "done");
+    assert.equal(dismissAction(pairNote)?.id, "done");
     assert.equal(dismissAction(approval), null);
     assert.equal(dismissAction(dose), null);
-  });
-  it("'Both fine' resolves the flag without retiring either memory", () => {
-    assert.deepEqual(bothFineAction(flagNote.choice!), {
-      id: "both",
-      label: "Both fine",
-      method: "PATCH",
-      url: "/api/consolidation/flags/fl-1",
-      body: { resolved: true },
-      primary: false,
-    });
   });
 });
 
@@ -643,7 +580,7 @@ describe("needMeta", () => {
   });
 });
 
-import { didDetail } from "../components/today/todayModel.ts";
+import { didDetail } from "../components/today/didModel.ts";
 
 describe("What I did, in his words", () => {
   const d = (over: Partial<TodayDid>): TodayDid => ({ id: "x", kind: "action", title: "", detail: "", at: "2026-09-26T22:00:00Z", href: "/x", ...over });
@@ -678,7 +615,7 @@ describe("What I did, in his words", () => {
   });
 });
 
-import { wakesDetail } from "../components/today/todayModel.ts";
+import { wakesDetail } from "../components/today/didModel.ts";
 
 describe("wakesDetail", () => {
   const w = (detail: string): TodayDid => ({ id: "wakes:recent", kind: "wakes", title: "Woke 3 times", detail, at: "2026-09-26T22:00:00Z", href: "/settings/thoughts", count: 3 });
@@ -729,13 +666,13 @@ describe("isDeferredDone", () => {
     for (const kind of ["heartbeat", "email", "open_loop", "note", "calendar", "event", "worker"]) {
       assert.equal(isDeferredDone({ ...dose, kind }, A({ id: "done", label: "Done" })), true, kind);
     }
-    assert.equal(isDeferredDone(flagNote, A({ id: "dismiss", label: "Dismiss" })), true);
+    assert.equal(isDeferredDone(pairNote, A({ id: "dismiss", label: "Dismiss" })), true);
   });
   it("a send, a dose, an answer or a snooze goes at once", () => {
     assert.equal(isDeferredDone(approval, approval.actions[1]), false);
     assert.equal(isDeferredDone({ ...approval }, A({ id: "done", label: "Done" })), false);
     assert.equal(isDeferredDone(dose, dose.actions[0]), false);
-    assert.equal(isDeferredDone(flagNote, flagNote.actions[1]), false);
+    assert.equal(isDeferredDone(pairNote, pairNote.actions[1]), false, "a snooze");
     assert.equal(isDeferredDone(dose, A({ id: "snooze", label: "Snooze", method: "PATCH" })), false);
     assert.equal(isDeferredDone(dose, A({ id: "done", label: "Done", method: "GET" })), false);
   });
@@ -749,9 +686,9 @@ import { heldBackNotes } from "../components/today/todayModel.ts";
 describe("heldBackNotes", () => {
   const note = (id: string, title: string, needs_you = true, kind = "mind") => ({ id, kind, title, body: `${title} body`, href: `/chat?c=${id}`, needs_you });
   it("keeps only notes that need Ellis and are not on a card already", () => {
-    const needs = [{ ...flagNote, note_ids: ["n-flag-1", "n-flag-2"] }];
+    const needs = [pairNote];
     const rows = heldBackNotes(
-      [note("n-flag-1", "Which is right?"), note("n-flag-2", "Which is right?"), note("n-9", "Book the vet"), note("n-w", "whisper", false, "whisper"), note("n-i", "Idea", true, "idea")],
+      [note("n-plumber-1", "Pay the plumber"), note("n-plumber-2", "Pay the plumber"), note("n-9", "Book the vet"), note("n-w", "whisper", false, "whisper"), note("n-i", "Idea", true, "idea")],
       needs,
     );
     assert.deepEqual(rows.map((r) => r.id), ["n-9"]);
@@ -774,5 +711,15 @@ describe("needTitle for a reminder", () => {
     assert.equal(needTitle({ ...ev, title: "Remind Ellis about the vet" }), "Reminder: the vet");
     assert.equal(needTitle({ ...ev, title: "Remind me to call the vet" }), "Reminder: call the vet");
     assert.equal(needTitle({ ...ev, title: "Water the plants" }), "Water the plants");
+  });
+});
+
+describe("presence.sessions", () => {
+  it("keeps the count of coding sessions he watches, and drops a malformed one", () => {
+    const feed = (sessions: unknown) =>
+      normalizeTodayFeed({ presence: { listening: [], last_look_at: null, mind: {}, sessions } }).presence?.sessions;
+    assert.deepEqual(feed({ working: 2 }), { working: 2 });
+    assert.equal(feed(null), null);
+    assert.equal(feed({ working: "2" }), null);
   });
 });

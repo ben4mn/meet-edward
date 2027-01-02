@@ -2,10 +2,13 @@
 
 import React, { useEffect, useRef, useState } from "react";
 
-import { PaneSvg } from "@/components/pane/PaneSvg";
-import type { PaneActivityClass } from "@/components/pane/paneActivity";
+import { EdwardAvatar } from "@/components/EdwardAvatar";
+import { PLACE_AT, onMoving, onWalk, roaming } from "@/lib/clay/moves";
 
 import {
+  ANTICIPATE_MS,
+  ARRIVE_SETTLE_MS,
+  MIN_WALK_DISTANCE,
   groundedBottomPx,
   pickTarget,
   planMove,
@@ -13,15 +16,17 @@ import {
   trackTransform,
 } from "../lib/walkEngine";
 
-// Edward pottering about along the bottom of the screensaver.
+// Edward along the bottom of the screensaver.
 //
-// Behaviour ported from ben4mn/companion (docs/app.js): pause, then either
-// wander somewhere new or play an idle. The walk has three beats —
+// He stands and does his small gentle things (his body's own, lib/clay), and
+// walks when he chooses to: to a place he names, or here and there while he
+// strolls (lib/clay/moves.ts; he
+// used to set off every few seconds). The walk has three beats —
 // anticipate (a small crouch), the walk cycle, then a settle on arrival —
 // which is what stops it reading as a sprite sliding on ice.
 //
-// The pure pacing/bounds live in ../lib/walkEngine.ts; this component owns
-// only rAF and class toggling. Two elements (2026-09-26):
+// The pure pacing/bounds live in ../lib/walkEngine.ts; this component owns only
+// rAF and class toggling. Two elements:
 //   * the track (.hub-companion) is positioned by a translate3d. While he
 //     walks, rAF writes that transform straight to the DOM; x is committed
 //     to React state only on arrival — no render per frame on the Pi;
@@ -77,14 +82,8 @@ function prefersReducedMotion(): boolean {
   }
 }
 
-// Only the idles this repo's globals.css actually defines. The companion
-// app has more (wave, dance, stretch); borrowing those class names without
-// the keyframes would just freeze him mid-pose.
-//
-// Never "act-think": the rig reads it as the real thinking mood (visor
-// scan, antenna pulse) — the look /screen and the hub use for a running
-// turn. Idle play is motion, never a claim (design system §1.2).
-const IDLES: PaneActivityClass[] = ["act-stand", "act-look"];
+/** While he strolls: how long he stands in one place, ms. */
+const STROLL_PAUSE: [number, number] = [20_000, 60_000];
 
 type Phase = "idle" | "anticipate" | "walking" | "arrive";
 
@@ -95,7 +94,7 @@ function rand(min: number, max: number) {
 export type PushDirection = "left" | "right";
 
 /**
- * Which way he shoves a photo (L7, 2026-09-27 follow-ups): in slide mode
+ * Which way he shoves a photo (2026-09-27 follow-ups): in slide mode
  * the photo leaves to the left (hub.css .hub-slide[data-exiting] →
  * translateX(-100%)), and he used to face right and shove right — pushing
  * it the wrong way. Crossfade and Ken Burns move nothing sideways, so he
@@ -117,7 +116,6 @@ export function PhotoCompanion({
   const [x, setX] = useState(START_X);
   const [facingLeft, setFacingLeft] = useState(false);
   const [phase, setPhase] = useState<Phase>("idle");
-  const [activity, setActivity] = useState<PaneActivityClass>("act-stand");
   const [hidden, setHidden] = useState(false);
 
   const trackRef = useRef<HTMLDivElement>(null);
@@ -145,44 +143,34 @@ export function PhotoCompanion({
     // resized window) is picked up without a reload.
     const minX = () => Math.min(floorLeftBound(), maxX());
 
-    const scheduleNext = () => later(decide, rand(2600, 5200));
-
-    const decide = () => {
-      // Mid-shove is no time to wander off.
-      if (presentingRef.current) {
-        scheduleNext();
-        return;
-      }
-      if (Math.random() < 0.6) startWalk();
-      else playIdle();
+    let next: ReturnType<typeof setTimeout> | null = null;
+    /** While he strolls, the next walk; else he stays. */
+    const scheduleNext = (inMs = rand(...STROLL_PAUSE)) => {
+      if (next) clearTimeout(next);
+      next = null;
+      if (!roaming()) return;
+      next = setTimeout(() => {
+        if (cancelled || !roaming()) return;
+        // Mid-shove, or already on his way, is no time to set off.
+        if (presentingRef.current || moving) scheduleNext(4000);
+        else walkTo(pickTarget(xRef.current, maxX(), Math.random, minX()));
+      }, inMs);
     };
 
-    const playIdle = () => {
-      setPhase("idle");
-      setActivity(IDLES[Math.floor(Math.random() * IDLES.length)]);
-      later(() => {
-        setActivity("act-stand");
-        scheduleNext();
-      }, rand(2500, 4200));
-    };
-
+    let moving = false;
     const arrive = (target: number) => {
       xRef.current = target;
       setX(target);
     };
 
-    const startWalk = () => {
+    /** Off he goes; how long it takes, 0 when there is nowhere worth going. */
+    const walkTo = (target: number | null): number => {
       const from = xRef.current;
-      const left = minX();
-      const target = pickTarget(from, maxX(), Math.random, left);
       if (target === null) {
-        // Nowhere worth going — but if he's somehow standing on the clock
-        // (first paint, or the window shrank), step clear before idling.
-        if (from < left) arrive(left);
         scheduleNext();
-        return;
+        return 0;
       }
-
+      moving = true;
       const plan = planMove(target - from, prefersReducedMotion());
 
       if (plan.kind === "fade") {
@@ -192,13 +180,13 @@ export function PhotoCompanion({
           setFacingLeft(target < from);
           arrive(target);
           setHidden(false);
+          moving = false;
           scheduleNext();
         }, plan.fadeMs);
-        return;
+        return plan.fadeMs;
       }
 
       setFacingLeft(target < from);
-      setActivity("act-stand");
       setPhase("anticipate");
 
       later(() => {
@@ -229,26 +217,42 @@ export function PhotoCompanion({
             setPhase("arrive");
             later(() => {
               setPhase("idle");
+              moving = false;
               scheduleNext();
-            }, 280);
+            }, ARRIVE_SETTLE_MS);
           }
         };
         raf.current = requestAnimationFrame(tick);
-      }, 180);
+      }, ANTICIPATE_MS);
+      return ANTICIPATE_MS + plan.durationMs + ARRIVE_SETTLE_MS;
     };
 
     const keepClear = () => {
-      // Never yank him mid-walk; the next decision re-measures anyway.
-      if (raf.current !== null) return;
+      // Never yank him mid-walk.
+      if (moving) return;
       const left = minX();
       if (xRef.current < left) arrive(left);
     };
     keepClear();
     window.addEventListener("resize", keepClear);
 
+    // The clock grows as the hour does ("9:59" to "10:00"): he stays off it.
+    const watch = setInterval(keepClear, 60_000);
+
     scheduleNext();
+    const unmove = onMoving(() => scheduleNext(1500));
+    const unwalk = onWalk((to) => {
+      if (moving || presentingRef.current) return 0;
+      const left = minX();
+      const target = Math.round(left + PLACE_AT[to] * (maxX() - left));
+      return Math.abs(target - xRef.current) < MIN_WALK_DISTANCE ? 0 : walkTo(target);
+    });
 
     return () => {
+      unmove();
+      unwalk();
+      clearInterval(watch);
+      if (next) clearTimeout(next);
       window.removeEventListener("resize", keepClear);
       cancelled = true;
       timers.current.forEach(clearTimeout);
@@ -282,11 +286,16 @@ export function PhotoCompanion({
       aria-hidden="true"
     >
       <div className="hub-companion-body" data-pushing={presenting || undefined} data-push={pushToward}>
-        <PaneSvg
+        <EdwardAvatar
           size={SIZE}
-          activity={presenting ? "act-stand" : activity}
+          mood="idle"
+          live
+          // The crouch is the rig's own start to a walk (idle → body_crouch →
+          // body_walk), so "walk" begins with the anticipate phase; "idle" on
+          // arrival plays body_settle.
+          locomotion={presenting ? "push" : phase === "walking" || phase === "anticipate" ? "walk" : "idle"}
           facingLeft={presenting ? pushToward === "left" : facingLeft}
-          className={`pane-animated ${phaseClass}`}
+          className={phaseClass}
         />
       </div>
     </div>

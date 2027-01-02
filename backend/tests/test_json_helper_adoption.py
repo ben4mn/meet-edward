@@ -42,8 +42,8 @@ async def test_reflection_extracts_queries_from_dict_wrapped_payload(monkeypatch
 
     wrapped = '{"queries": ["what did owner eat", "where does owner work", "what is owner working on"]}'
     fake = _FakeLLM(wrapped)
-    # Reflection now routes through services.dream.context which imports
-    # build_background_llm at call time from services.llm_utils.
+    # Reflection now routes through services.recall_cache.context which imports build_background_llm at call
+    # time from services.llm_utils.
     monkeypatch.setattr("services.llm_utils.build_background_llm", lambda **kw: fake)
 
     queries = await reflection_service.generate_reflection_queries(

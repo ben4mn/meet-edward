@@ -1,3 +1,5 @@
+"""Where threads are kept: the LangGraph graph they are read and saved through. No turn runs its nodes."""
+
 from langgraph.graph import StateGraph, END
 from .state import AgentState
 from .nodes import preprocess_node, retrieve_memory_node, respond_node, extract_memory_node

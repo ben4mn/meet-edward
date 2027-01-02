@@ -60,6 +60,7 @@ describe("pushSourceLabel", () => {
     assert.equal(pushSourceLabel("tool"), "from a chat");
     assert.equal(pushSourceLabel("approval"), "needs your approval");
     assert.equal(pushSourceLabel("voice_handoff"), "from a voice chat");
+    assert.equal(pushSourceLabel("chat_detached"), "from a chat you left");
     assert.equal(pushSourceLabel("codex_limit"), "about my fuel");
     assert.equal(pushSourceLabel("some_new_thing"), "some new thing");
     assert.equal(pushSourceLabel(""), "");

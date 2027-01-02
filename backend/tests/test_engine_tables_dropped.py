@@ -1,11 +1,4 @@
-"""The engine tables and modules are gone — mind rebuild Phase 8c.
-
-Batches B (dead), C (prompt-only) and D (folded / wake-pack) of the
-plan's table audit: 80 tables, 58 modules. Batch A (the heartbeat
-sub-engines) stays until the mind path replaces the old triage. The
-memory graph is not touched. ``conftest.clean_db``'s truncate list is
-pinned against the models so it cannot drift again.
-"""
+"""The engine tables and modules are gone."""
 
 from __future__ import annotations
 
@@ -68,20 +61,16 @@ RETIRED_MODULES = (
 # ``entities``, ``entity_mentions`` and ``graph_ingest_queue`` are not in
 # it: they are memory-derived data with no foreign key to ``memories``, so
 # the CASCADE never reached them and a test's rows reached the next test
-# (2026-09-25, test_graph_dual_write_isolation.py).
+#.
 KEEP_ACROSS_TESTS = {
-    "care_events", "care_items", "claude_code_sessions", "communication_style_profiles",
-    "coordination_context_state", "custom_mcp_servers", "display_config", "email_actions", "email_sender_prefs",
+    "care_events", "care_items", "claude_code_sessions", "custom_mcp_servers", "display_config", "email_actions", "email_sender_prefs",
     "email_unsub_queue", "files", "gmail_credentials",
-    "heartbeat_conversational_archetype_profiles", "heartbeat_engagement_profiles",
-    "heartbeat_interaction_style_profiles", "heartbeat_reciprocity_style_profiles",
-    "heartbeat_reply_expectation_profiles", "hub_list_items", "open_loops", "orchestrator_config",
+    "hub_list_items", "open_loops", "orchestrator_config",
     "orchestrator_tasks", "persistent_databases", "pets", "proactive_config", "screen_state", "usage_events",
 }
 # Tables created outside database.py that the truncate list still clears.
 # ``pings`` and ``media_items`` are SQLAlchemy Core tables on their own
-# MetaData (``services/pings/schema.py``, ``services/media/schema.py``,
-# AREA 3, 2026-10-11); ``init_db`` creates them.
+# MetaData; ``init_db`` creates them.
 CREATED_ELSEWHERE = {"llm_rate_gate_state", "skills_audit", "pings", "media_items"}
 
 
@@ -99,8 +88,8 @@ def _model_tables() -> set[str]:
 
 def _truncate_list() -> list[str]:
     src = (BACKEND / "tests" / "conftest.py").read_text()
-    m = re.search(r'"TRUNCATE (.*?) RESTART IDENTITY CASCADE"', src, re.S)
-    assert m, "clean_db's TRUNCATE literal moved"
+    m = re.search(r'\{"tables": \((.*?)\)\}', src, re.S)
+    assert m, "clean_db's list of tables moved"
     return [n for n in re.sub(r'["\n]', " ", m.group(1)).replace(",", " ").split() if n]
 
 
@@ -117,7 +106,7 @@ def test_engine_modules_are_gone():
 def test_dropped_tables_have_no_model():
     tables = _model_tables()
     assert not set(DROPPED) & tables, sorted(set(DROPPED) & tables)
-    assert "graph_ingest_queue" in tables, "the memory graph stays"
+    assert "graph_ingest_queue" not in tables, "the memory graph is gone (2026-10-25)"
     assert "memories" in tables and "documents" in tables
 
 
@@ -141,4 +130,4 @@ async def test_dropped_tables_are_gone(clean_db):
     async with database.engine.connect() as conn:
         names = set(await conn.run_sync(lambda c: inspect(c).get_table_names()))
     assert not names & set(DROPPED), sorted(names & set(DROPPED))
-    assert "graph_ingest_queue" in names
+    assert "graph_ingest_queue" not in names

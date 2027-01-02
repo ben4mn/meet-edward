@@ -1,4 +1,4 @@
-// R/G red for EdwardAvatar — Edward sized for the app.
+// For EdwardAvatar — Edward sized for the app.
 //
 // The old call sites (size keyword/number, animated, className) keep
 // working. The character contract (design system §4): small (≤36px) is a

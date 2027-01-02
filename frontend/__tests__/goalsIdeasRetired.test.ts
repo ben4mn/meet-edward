@@ -1,9 +1,8 @@
-// Unit G of the proactivity rebuild (2026-10-11): goals and ideas leave
-// Today. In two weeks Ellis set 0 goals and Edward left 1 idea. The goal page,
-// the Goals and Ideas sections, the palette's goals group and the goal and
-// idea suggestions on an empty chat go; `/chat?prompt=` stays
-// (lib/chatPrompt.ts). An older /api/today that still sends `goals` /
-// `ideas` parses fine — the fields are dropped.
+// Unit G of the proactivity rebuild: goals and ideas leave Today. In two weeks
+// Ellis set 0 goals and Edward left 1 idea. The goal page, the Goals and Ideas
+// sections, the palette's goals group and the goal and idea suggestions on an
+// empty chat go; `/chat?prompt=` stays (lib/chatPrompt.ts). An older /api/today
+// that still sends `goals` / `ideas` parses fine — the fields are dropped.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

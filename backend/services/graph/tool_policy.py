@@ -1,7 +1,7 @@
 """The tool loop's small decisions, as pure functions.
 
 A 2026-09-24 review found the mind "stuck on tool calls" for reasons that
-were each one rule in the loop; the toolset (2026-10-11) kept the rules
+were each one rule in the loop; the toolset kept the rules
 that protect against real harm and removed the GPT-era coaxing:
 
 * **Kept.** Unparseable arguments are answered, never run as ``{}``
@@ -13,7 +13,7 @@ that protect against real harm and removed the GPT-era coaxing:
   the old breaker saw only results prefixed ``Tool error:`` and was blind
   to ~80% of failures (0 fires in 8.4 days).
 * **Replaced.** The required-tool nudge and the forced ``tool_choice`` (a
-  400 on Opus/Sonnet 5.5) are the reply check (``reply_satisfied``,
+  400 on Opus/Sonnet) are the reply check (``reply_satisfied``,
   ``reply_note``): asked in a chat and ended without a send there or a
   stand-down (a word to the owner counts only in their own turn), the loop says so
   once — it never forces.
@@ -35,10 +35,17 @@ INVALID_JSON_KEY = "__invalid_json__"
 # The same call (name + canonical arguments) may fail this many times; the
 # next identical call is refused.
 IDENTICAL_FAILURES_ALLOWED = 2
+# One tool may fail with the same error this many times in a row, whatever
+# its arguments; the next call to it is refused (2026-10-31: five ``screen``
+# calls failing "Edward for Mac didn't answer" with slightly different
+# arguments all ran).
+SAME_ERROR_STREAK_ALLOWED = 2
+_REFUSAL_EXACT = "Tool error: this exact call failed twice already ("
+_REFUSAL_STREAK = "Tool error: {name} failed the same way twice in a row ("
 FAILURE_HEAD_CHARS = 160
 
 # Names whose successful call answers a chat (the reply check): the
-# toolset's and the legacy ones, for ``EDWARD_TOOLSET=legacy``.
+# toolset's and the retired names old turns recorded.
 REPLY_SEND_TOOLS = frozenset({"send_message", "send_imessage", "send_sms", "send_whatsapp"})
 REPLY_TELL_OWNER_TOOLS = frozenset({"tell_owner", "leave_note", "send_push_notification"})
 
@@ -58,7 +65,7 @@ def is_unproductive_result(result: Any) -> bool:
 
 
 def invalid_json_error(name: str, args: Any) -> Optional[str]:
-    """The answer for a call whose arguments could not be parsed (the Codex
+    """The answer for a call whose arguments could not be parsed (the
     adapter marks them ``{"__invalid_json__": raw}``), else ``None``. Such a
     call is never executed: running it as ``{}`` is a guess."""
     if isinstance(args, dict) and INVALID_JSON_KEY in args:
@@ -84,28 +91,52 @@ def _head(text: Any) -> str:
     return t[:FAILURE_HEAD_CHARS] + ("…" if len(t) > FAILURE_HEAD_CHARS else "")
 
 
+def error_key(text: Any) -> str:
+    """A failure's text with its volatile bits (numbers, ids, URLs) and case
+    folded away, so "timed out after 8s" and "after 9s" are one error."""
+    from services.turn_ledger import _normalize_error
+
+    return _normalize_error(_head(text), FAILURE_HEAD_CHARS)
+
+
 class FailureTracker:
     """Per turn: how often each exact call (name + canonical arguments)
-    failed. Success never counts and resets nothing."""
+    failed — success never counts and resets nothing — and, per tool, how
+    many of its calls in a row failed with the same error (any arguments; a
+    success or another error resets it)."""
 
-    def __init__(self, allowed: int = IDENTICAL_FAILURES_ALLOWED) -> None:
+    def __init__(self, allowed: int = IDENTICAL_FAILURES_ALLOWED,
+                 streak_allowed: int = SAME_ERROR_STREAK_ALLOWED) -> None:
         self.allowed = allowed
+        self.streak_allowed = streak_allowed
         self._fails: Dict[str, int] = {}
         self._last: Dict[str, str] = {}
+        self._streak: Dict[str, Tuple[str, int, str]] = {}
 
     def refusal(self, name: str, args: Any) -> Optional[str]:
         key = call_key(name, args)
         if self._fails.get(key, 0) >= self.allowed:
-            return (f"Tool error: this exact call failed twice already ({self._last.get(key, 'see above')}). "
+            return (f"{_REFUSAL_EXACT}{self._last.get(key, 'see above')}). "
                     "Change something, or take another route.")
+        streak = self._streak.get(name)
+        if streak and streak[1] >= self.streak_allowed:
+            return (f"{_REFUSAL_STREAK.format(name=name)}{streak[2]}). Calling it again with other "
+                    "arguments will not help: take another route, or say plainly what is blocked.")
         return None
 
     def record(self, name: str, args: Any, *, is_error: bool, text: Any = "") -> None:
         if not is_error:
+            self._streak.pop(name, None)
             return
+        if str(text or "").startswith((_REFUSAL_EXACT, _REFUSAL_STREAK.format(name=name))):
+            return  # our own refusal: neither a new failure nor a reset
         key = call_key(name, args)
         self._fails[key] = self._fails.get(key, 0) + 1
         self._last[key] = _head(text)
+        ek = error_key(text)
+        prev = self._streak.get(name)
+        count = prev[1] + 1 if prev and prev[0] == ek else 1
+        self._streak[name] = (ek, count, _head(text))
 
 
 # --------------------------------------------------------- reply check ---
@@ -141,9 +172,9 @@ def _owners_turn(policy: Any) -> bool:
 def reply_satisfied(policy: Any, done: Iterable[Tuple[str, Any, bool]]) -> bool:
     """Has this turn answered where it was asked? ``done`` is ``(name, args, ok)`` per call. A
     successful send into a ``reply_to`` chat or a stand-down for it answers
-    it; with ``any_reply`` (a legacy ``required_tools``) any successful
+    it; with ``any_reply`` (a mention wake's ``required_tools``) any successful
     send or stand-down does. A ``tell_owner`` answers only in the owner's
-    own turn (review 2026-10-11): in someone else's chat it left the
+    own turn: in someone else's chat it left the
     person who asked with nothing — tell the owner *and* say so there."""
     reply_to = tuple(getattr(policy, "reply_to", ()) or ())
     any_reply = bool(getattr(policy, "any_reply", False)) or not reply_to
@@ -213,19 +244,3 @@ def honest_ending(reason: str, tool_log: Sequence[Tuple[str, Any]]) -> str:
     if tool_log:
         return f"I stopped before finishing: {reason}. Done so far: {summarize_tool_log(tool_log)}."
     return f"I stopped before finishing: {reason}. No tools ran."
-
-
-# ---------------------------------------------------- the noticer's shims --
-# The noticing path imports these: the tools that can
-# reach a person or a surface, and the whole toolset. A caller that
-# subtracts REACH_TOOLS from a legacy ``allowed_tools`` gets a quiet turn
-# (``toolset.policy.legacy_policy`` translates it).
-
-REACH_TOOLS = frozenset({"send_message", "tell_owner", "chrome", "screen"})
-
-
-def agent_tools() -> Tuple[str, ...]:
-    """Every toolset tool's name, in order (``toolset.names.TOOL_ORDER``)."""
-    from services.toolset.names import TOOL_ORDER
-
-    return TOOL_ORDER

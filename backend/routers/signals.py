@@ -1,4 +1,4 @@
-"""``/api/signals`` — the owner's implicit verdicts from the UI, one small row each."""
+"""``/api/signals`` — what the owner did in the UI, one small row each."""
 
 from __future__ import annotations
 

@@ -1,7 +1,7 @@
-// Mail on the work rail (2026-10-11): messages(mail_search | mail_read) and
-// send_message with a subject (the backend's chip reads "email: <to>").
-// A text stays "Texted Parker"; an email reads "Emailed parker@…", folds into
-// "emailed Parker and Jo" and fails as "Couldn't email …".
+// Mail on the work rail: messages(mail_search | mail_read) and send_message with
+// a subject (the backend's chip reads "email: <to>"). A text stays "Texted
+// Parker"; an email reads "Emailed parker@…", folds into "emailed Parker and Jo"
+// and fails as "Couldn't email …".
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -23,6 +23,15 @@ describe("reading email", () => {
   it("both are labelled actions", () => {
     assert.ok(hasActionLabel("messages", "mail_search"));
     assert.ok(hasActionLabel("messages", "mail_read"));
+  });
+});
+
+describe("his past calls", () => {
+  it("a look back is not a call", () => {
+    const d = describeTool("messages", "calls: Joss");
+    assert.equal(d.title, "Looked back at my calls: Joss");
+    assert.ok(!d.outward);
+    assert.equal(describeTool("messages", "calls").title, "Looked back at my calls");
   });
 });
 

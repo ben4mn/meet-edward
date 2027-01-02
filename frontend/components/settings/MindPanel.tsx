@@ -1,8 +1,8 @@
 "use client";
 
 // Settings → Mind → Thoughts. The owner's window on the mind: what Edward is
-// keeping an eye on (with the next time he will look), every wake with
-// what it did and what came of it, and a "right call?" on each.
+// keeping an eye on (with the next time he will look), and every wake with
+// what it did and what came of it.
 //
 // "Wake now" does not block (2026-09-25: POST /api/mind/wake answers 202
 // and the wake runs in the background). The panel shows a "Waking…" row at
@@ -13,16 +13,14 @@ import { setVisibleInterval } from "@/lib/visibleInterval";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Bell, Clock, Sparkles } from "lucide-react";
-import { getMindIntentions, getMindLog, postMindVerdict, wakeMind } from "@/lib/api";
+import { getMindIntentions, getMindLog, wakeMind } from "@/lib/api";
 import {
-  canJudge,
   groupWakesByDay,
   intentionMeta,
   intentionNextLook,
   landedWake,
   outcomeLabel,
   thoughtHref,
-  VERDICT_OPTIONS,
   wakeMeta,
   wakeTitle,
   type LogRow,
@@ -37,7 +35,6 @@ import {
   Notice,
   Pill,
   SectionLabel,
-  Segment,
   Skeleton,
   useToast,
   type Tone,
@@ -55,8 +52,6 @@ const OUTCOME_TONE: Record<string, Tone> = {
   failed: "bad",
   skipped: "warn",
 };
-
-type Verdict = "right_call" | "wrong_call";
 
 interface Waking {
   startedAt: number;
@@ -140,17 +135,6 @@ export function MindPanel({ pollMs = WAKE_POLL_MS }: MindPanelProps) {
     } catch {
       setWaking(null);
       toast({ title: "I couldn't start a wake just now.", body: "Try again in a moment.", tone: "bad" });
-    }
-  };
-
-  const judge = async (id: number, verdict: Verdict) => {
-    const before = wakesRef.current;
-    setWakes((prev) => prev?.map((w) => (w.id === id ? { ...w, verdict: { verdict, note: null } } : w)) ?? prev);
-    try {
-      await postMindVerdict(id, verdict);
-    } catch {
-      setWakes(before);
-      toast({ title: "I couldn't save that verdict.", body: "Try again in a moment.", tone: "bad" });
     }
   };
 
@@ -243,7 +227,7 @@ export function MindPanel({ pollMs = WAKE_POLL_MS }: MindPanelProps) {
           <div key={day.label} className="space-y-2">
             <p className="px-0.5 pt-1 text-caption font-semibold text-text-secondary">{day.label}</p>
             {day.rows.map((row) => (
-              <LogRowView key={row.kind === "wake" ? row.wake.id : `quiet-${row.ids[0]}`} row={row} onVerdict={judge} />
+              <LogRowView key={row.kind === "wake" ? row.wake.id : `quiet-${row.ids[0]}`} row={row} />
             ))}
           </div>
         ))}
@@ -269,18 +253,6 @@ function IntentionRow({ intention: i }: { intention: MindIntention }) {
   );
 }
 
-// The two verdicts read as "Right call? Yes / No"; each keeps its full
-// name for assistive tech.
-const VERDICT_CHOICES = VERDICT_OPTIONS.map((o) => ({
-  value: o.value,
-  label: (
-    <>
-      <span aria-hidden>{o.value === "right_call" ? "Yes" : "No"}</span>
-      <span className="sr-only">{o.label}</span>
-    </>
-  ),
-}));
-
 function WakingRow({ slow }: { slow: boolean }) {
   return (
     <Card className="flex items-center gap-3 border-terminal/30 bg-terminal-soft/40">
@@ -300,7 +272,7 @@ function WakingRow({ slow }: { slow: boolean }) {
   );
 }
 
-function LogRowView({ row, onVerdict }: { row: LogRow; onVerdict: (id: number, v: Verdict) => void }) {
+function LogRowView({ row }: { row: LogRow }) {
   if (row.kind === "quiet") {
     return (
       <p className="flex items-center gap-2 px-1 py-1 text-footnote text-text-muted">
@@ -321,7 +293,7 @@ function LogRowView({ row, onVerdict }: { row: LogRow; onVerdict: (id: number, v
         // The sentence above already says what happened; the internal
         // reason is for when the owner wants it, folded, in plain type.
         <details className="group text-caption text-text-muted">
-          <summary className="-mx-1 inline-flex min-h-[32px] cursor-pointer list-none items-center rounded-sm px-1 font-medium hover:text-text-secondary">
+          <summary className="-mx-1 -my-1.5 inline-flex min-h-[44px] cursor-pointer list-none items-center rounded-sm px-1 font-medium hover:text-text-secondary">
             Details
           </summary>
           <p className="mt-0.5 [overflow-wrap:anywhere]">{rawNote}</p>
@@ -346,20 +318,6 @@ function LogRowView({ row, onVerdict }: { row: LogRow; onVerdict: (id: number, v
         >
           Read my thinking <span aria-hidden>→</span>
         </Link>
-      ) : null}
-      {canJudge(w) ? (
-        <div className="flex items-center gap-3 border-t border-border pt-3">
-          <span className="flex-1 text-footnote text-text-muted">Right call?</span>
-          <Segment<Verdict | "">
-            label="Right call?"
-            value={(w.verdict?.verdict as Verdict | undefined) ?? ""}
-            onChange={(v) => {
-              if (v && v !== w.verdict?.verdict) onVerdict(w.id, v);
-            }}
-            options={VERDICT_CHOICES}
-            className="w-[152px] flex-none"
-          />
-        </div>
       ) : null}
     </Card>
   );

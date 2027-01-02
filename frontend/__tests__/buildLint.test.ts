@@ -2,7 +2,7 @@
  * `next build` lints, and a lint ERROR fails the build — the frontend then
  * falls back to `next dev` (11.5 MB cold loads, stale PWA chunks). Neither tsc
  * nor the unit tests catch an unescaped apostrophe in JSX (MindPanel's "I'll
- * keep trying" did exactly that, review 2026-09-26), so the directories the
+ * keep trying" did exactly that), so the directories the
  * build lints (next lint's defaults: app, components, lib) are linted here
  * with the same config.
  */

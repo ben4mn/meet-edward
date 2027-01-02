@@ -1,15 +1,5 @@
-"""
-Policy test: no function in `services.memory_service` may declare a
-`model` parameter with a `claude-*` default value.
-
-Context: those params are vestigial — every function body in
-`memory_service` actually constructs its LLM via `build_background_llm()`
-(which routes to GPT via Codex). The stale claude-* defaults are dead
-code that invites future regressions where someone wires the parameter
-into the LLM builder and silently reintroduces Anthropic at runtime.
-
-See `feedback_llm_policy.md`.
-"""
+"""Policy test: no function in `services.memory_service` may declare a `model` parameter with a `claude-*`
+default value."""
 
 import ast
 from pathlib import Path

@@ -1,6 +1,4 @@
-"""He is encouraged to use his screen (the stage, round 2, 2026-09-28).
-
-Ellis: "he should always feel encouraged to be doing something with it".
+"""He is encouraged to use his screen.
 
 * The pulse's prompt says this Mac's screen is his — a place to think out
   loud, play and make things — and that change is welcome there; composing
@@ -74,7 +72,7 @@ def test_at_the_desk_composing_and_saying_are_fine_but_nothing_raises_chrome():
     p = es.build_expression_system_prompt(chrome_hands=True, people=("Ellis",))
     desk = p[p.index("at the desk"):]
     assert "never move a window" in p
-    for needle in ('show_on_screen(screen="mini")', "bring_up_screen", "browser_open", "browser_fullscreen"):
+    for needle in ('show_on_screen(screen="mac")', "bring_up_screen", "browser_open", "browser_fullscreen"):
         assert needle in desk, needle
     assert "unless they asked" in p
     # the old "leave the screen alone" at the desk is gone
@@ -106,8 +104,8 @@ def test_one_random_spark_per_pulse(chicago):
     assert 18 <= len(es.SCREEN_SPARKS) <= 30
     assert len(set(es.SCREEN_SPARKS)) == len(es.SCREEN_SPARKS)
     t = es.build_pulse_trigger(_signals(mini_screen=_scene_at(NOW - timedelta(hours=2))), rng=_First())
-    assert f"One idea, if you want it (ignore freely): {es.SCREEN_SPARKS[0]}" in t
-    assert t.count("One idea, if you want it") == 1
+    assert f"One idea for your screen, if you want it (ignore freely): {es.SCREEN_SPARKS[0]}" in t
+    assert t.count("One idea for your screen") == 1
     seen = {es.screen_spark(random.Random(seed)) for seed in range(60)}
     assert len(seen) > 5 and seen <= set(es.SCREEN_SPARKS)
 
@@ -122,7 +120,7 @@ def test_neither_the_spark_nor_the_age_is_part_of_the_change_key(chicago):
     assert "One idea" not in parts and "has been up" not in parts
     a = es.build_pulse_trigger(early, rng=random.Random(1))
     b = es.build_pulse_trigger(early, rng=random.Random(2))
-    strip = lambda t: [ln for ln in t.splitlines() if not ln.startswith("One idea")]  # noqa: E731
+    strip = lambda t: [ln for ln in t.splitlines() if not ln.startswith(("One idea", "A widget idea"))]  # noqa: E731
     assert strip(a) == strip(b)
 
 
@@ -131,7 +129,7 @@ def test_the_trigger_stays_compact_with_the_spark(chicago):
     msgs = [{"sender": f"+1{i:03d}", "text": "x" * 140, "is_from_me": False, "chat_identifier": "c",
              "chat_name": None} for i in range(12)]
     t = es.build_pulse_trigger(_signals(mini_screen=_scene_at(NOW - timedelta(hours=2)), recent_messages=msgs))
-    assert "One idea, if you want it (ignore freely): " in t
+    assert "One idea for your screen, if you want it (ignore freely): " in t
     assert len(t) < 6000
 
 
@@ -180,7 +178,7 @@ def test_the_mind_prompt_has_one_line_about_his_screen():
     from services import mind_service as ms
 
     lines = [ln for ln in ms.MIND_SYSTEM_PROMPT.splitlines() if "say_on_screen" in ln]
-    assert len(lines) == 1 and "This Mac's screen" in lines[0] and "yours" in lines[0]
+    assert len(lines) == 1 and "screen on this Mac" in lines[0] and "yours" in lines[0]
     assert len(lines[0]) < 260
 
 

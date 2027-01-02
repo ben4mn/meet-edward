@@ -6,8 +6,10 @@
 // provider `useToast` is a harmless no-op, so a component can toast without
 // knowing where it is rendered.
 //
-// Toasts sit above the dock and the home indicator on the phone
-// (`.toast-viewport` in globals.css) and bottom-right on md+. They enter
+// On the phone shell toasts take the presence bar's band, one touch-
+// transparent row clear of the bar's buttons, so no card is ever under one
+// (globals.css, 2026-12-20); elsewhere above the dock and the home
+// indicator (`.toast-viewport`), and bottom-right on md+. They enter
 // with a short rise and leave with a 0.7x fade; under reduced motion both
 // are plain fades. At most three at once; the oldest makes way.
 

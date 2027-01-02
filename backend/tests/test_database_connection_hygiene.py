@@ -1,13 +1,4 @@
-"""
-Connection-hygiene guards on the SQLAlchemy engine and init_db migrations.
-
-Context: a backend crash on 2026-05-22 left ~15 leaked Postgres sessions
-holding locks on heartbeat_config for 4 days. Postgres never reaped the
-dead clients (no TCP keepalive set), and a fresh backend's pool exhausted
-behind the lock-blocked queries (no lock/statement_timeout on the DDL
-transaction). These tests pin the two configuration knobs that prevent
-that failure mode from recurring.
-"""
+"""Connection-hygiene guards on the SQLAlchemy engine and init_db migrations."""
 
 import pytest
 from sqlalchemy import text

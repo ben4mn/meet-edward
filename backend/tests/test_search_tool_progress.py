@@ -64,34 +64,3 @@ async def test_web_search_emits_progress_started_and_completed() -> None:
         or any(c.isdigit() for c in (completed.get("message") or ""))
     )
     assert has_count, f"completed progress should carry a count, got: {completed}"
-
-
-@pytest.mark.asyncio
-async def test_fetch_page_content_emits_progress_with_url() -> None:
-    from services.graph.streaming import execute_tool_call_with_events
-
-    tools = [_StubTool(
-        "fetch_page_content",
-        "# Page Title\n\nLong page body here." * 50,
-    )]
-
-    tool_call = {
-        "name": "fetch_page_content",
-        "args": {"url": "https://example.com/article"},
-        "id": "call_2",
-    }
-
-    events = []
-    async for ev in execute_tool_call_with_events(tool_call, tools, "conv-2"):
-        if "_result" in ev:
-            continue
-        events.append(ev)
-
-    progress = [e for e in events if e.get("type") == "progress"]
-    starts = [e for e in progress if e.get("status") == "started"]
-
-    assert any("example.com/article" in (e.get("message") or "") for e in starts), (
-        f"expected progress 'started' event mentioning the URL, got: {progress}"
-    )
-    completes = [e for e in progress if e.get("status") == "completed"]
-    assert completes, f"expected a completed progress event, got: {progress}"

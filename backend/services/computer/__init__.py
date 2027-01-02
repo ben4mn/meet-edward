@@ -2,12 +2,12 @@
 thread, an in-process file editor, and the kernel rails that keep all of it
 off production.
 
-This is the backend of AREA 2 (the toolset): ``bash`` and the file editor
+The toolset's ``bash`` and the file editor
 run here, under a macOS Seatbelt (``sandbox-exec``) profile generated from
 one shared rails table (:mod:`services.computer.rails`), so the in-process
 editor and the shell deny exactly the same things.
 
-Design decision (2026-10-11): Edward gets broad access. The rails that hold
+Design decision: Edward gets broad access. The rails that hold
 are the ones that stop real, unattended harm — never a second Google
 Chrome, no AppleScript control of other apps, no writes to the live repo or
 the releases (nor renaming anything above them), no signalling processes he
@@ -23,13 +23,27 @@ isolation, run Edward as a separate macOS user.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional
 
 from services.computer import home, profile, shell
+from services.guardrails import guardrails_on as _guardrails_on
 
 logger = logging.getLogger(__name__)
+
+
+_map_task: Optional[asyncio.Task] = None  # held, or the loop may drop it
+
+
+async def _write_self_map(write: Callable[[], Any]) -> None:
+    """``~/SELF.md``, ``CODE.md`` and ``TABLES.md``, new at every start
+   , off the loop: a slow disk or git costs the boot nothing."""
+    try:
+        await asyncio.to_thread(write)
+    except Exception as exc:  # noqa: BLE001 — the old files stay
+        logger.warning("computer: SELF.md failed: %s", exc)
 
 
 async def startup() -> None:
@@ -47,6 +61,27 @@ async def startup() -> None:
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("computer: write_profile failed: %s", exc)
     try:
+        from services.boot_stamp import record_boot_commit
+
+        record_boot_commit()  # the watchdog's "last good" is only ever a commit that booted
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("computer: boot commit failed: %s", exc)
+    try:
+        from services.audit_token import ensure_token
+
+        ensure_token()  # ~/.edward-health/audit.token, made when missing 
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("computer: audit token failed: %s", exc)
+    try:
+        from services import self_knowledge
+
+        if not _guardrails_on():
+            self_knowledge.refresh_home_notes(home.edward_home())
+        global _map_task
+        _map_task = asyncio.create_task(_write_self_map(self_knowledge.write_self_map))
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("computer: his home's notes failed: %s", exc)
+    try:
         shell.sweep_stale_sessions()
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("computer: session sweep failed: %s", exc)
@@ -62,10 +97,15 @@ async def shutdown() -> None:
 
 
 def sandbox_enabled() -> bool:
-    """Whether the Seatbelt sandbox is in force. ``EDWARD_COMPUTER_SANDBOX=off``
-    is an emergency switch that runs the shell unsandboxed; every command then
-    logs ``[computer] UNSANDBOXED``.
+    """Whether the Seatbelt sandbox is in force. The master switch decides
+    first: with ``EDWARD_GUARDRAILS=off`` his shell is never
+    sandboxed. With it ``on``, ``EDWARD_COMPUTER_SANDBOX=off`` is the old
+    emergency switch that runs the shell unsandboxed.
     """
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return False
     return os.getenv("EDWARD_COMPUTER_SANDBOX", "on").strip().lower() != "off"
 
 
@@ -85,7 +125,8 @@ def status() -> Dict[str, Any]:
     open_line = f"{n} shell session{'s' if n != 1 else ''} open"
     if not out["sandbox"]:
         out["status"] = "connected"
-        out["status_message"] = f"UNSANDBOXED (EDWARD_COMPUTER_SANDBOX=off) — {open_line}"
+        why = "EDWARD_COMPUTER_SANDBOX=off" if _guardrails_on() else "EDWARD_GUARDRAILS=off"
+        out["status_message"] = f"UNSANDBOXED ({why}) — {open_line}"
     elif not os.path.exists(shell._SANDBOX_EXEC):
         out["status"] = "error"
         out["status_message"] = f"my computer is unavailable ({shell._SANDBOX_EXEC} — sandbox-exec is missing)"

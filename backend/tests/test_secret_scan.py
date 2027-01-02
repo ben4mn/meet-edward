@@ -1,4 +1,4 @@
-"""Egress secret scan (plan Phase 6.2, 2026-09-24).
+"""Egress secret scan.
 
 Edward reads untrusted text and can send messages, publish pages and type
 into Ellis's logged-in Chrome. Anything leaving through those tools is
@@ -71,7 +71,7 @@ POSITIVES = [
     ("generic_secret", "client_secret=" + rand(24)),
     ("generic_secret", "TWILIO_AUTH_TOKEN=" + hexs(32)),
     ("generic_secret", 'password: "' + "Xk9mP2vL8qR4tZ7w" + '"'),
-    # Google OAuth (integrations audit #6): a bare access or refresh token,
+    # Google OAuth: a bare access or refresh token,
     # as a Gmail or Calendar read could hand one back.
     ("google_oauth_token", "the token is " + "ya" + "29." + rand(120, _ALNUM + "_-") + " for now"),
     ("google_oauth_token", "Authorization: Bearer " + "ya" + "29.a0" + rand(100, _ALNUM + "_-")),
@@ -164,7 +164,7 @@ def test_known_values_are_found_by_name_only():
 def test_known_values_ignore_short_and_public_names():
     env = {"VAPID_PUBLIC_KEY": rand(60), "DATABASE_URL": "postgresql://edward:edward@localhost/edward",
            "JWT_SECRET_KEY": rand(40), "TWILIO_AUTH_TOKEN": "short", "EDWARD_VOICE_MODEL": "gpt-5.6-luna",
-           "ELEVENLABS_API_KEY": rand(32), "FIND_MY_KEY_PATH": "/Users/me/.config/edward/find_my_key.bin",
+           "ELEVENLABS_API_KEY": rand(32), "MAP_KEY_PATH": "/Users/me/.config/edward/map_key.bin",
            "AWS_ACCESS_KEY_ID": "AK" + "IA" + upper_digits(16), "SOME_TOKEN_URL": "https://auth.example/token",
            "SIGNING_KEY": "~/keys/signing-key-for-builds"}
     names = set(ss.known_secret_values(env))
@@ -245,7 +245,7 @@ class TestEgressArgs:
 
 
 class TestToolsetEgress:
-    """The toolset's egress arguments (tools-spec §5.3.3): the shell's
+    """The toolset's egress arguments: the shell's
     command (``curl`` can carry a secret out), a fetched URL, a looked-at
     URL, a message and its files, and Chrome's / the browser's opens,
     typing and steps — action-aware."""
@@ -291,7 +291,7 @@ class TestToolsetEgress:
             assert ss.scan_egress(tool, args) == [], tool
 
     def test_tell_owner_is_scanned(self):
-        """Ellis's answers 2026-10-11 #2: keep the egress scan in tell_owner — a
+        """Keep the egress scan in tell_owner — a
         push lands on a lock screen."""
         key = f"{SK}{rand(48)}"
         hits = ss.scan_egress("tell_owner", {"title": "the key", "message": f"it is {key}", "urgent": True})

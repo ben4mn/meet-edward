@@ -1,5 +1,5 @@
-// Set type that fits its box (2026-09-28): Edward's words step down until
-// they no longer overflow — never below 12 px, never more than 14 steps.
+// Set type that fits its box: Edward's words step down until they no longer
+// overflow — never below 12 px, never more than 14 steps.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -51,5 +51,70 @@ describe("fitText", () => {
     fitText(f.box, f.text);
     assert.equal(f.text.style.fontSize, "");
     f.done();
+  });
+});
+
+// at a 1280×800 tab "A thought" (a words piece) still overflowed at 12 px
+// and was cut mid-line. Words that cannot fit whole are clamped to the lines
+// that do, ending in an ellipsis — never half a line.
+import { readFileSync } from "node:fs";
+import { wholeLines } from "../app/(display)/display/hooks/useFitText.ts";
+
+describe("wholeLines", () => {
+  it("counts the lines that fit whole", () => {
+    assert.equal(wholeLines(100, 24), 4);
+    assert.equal(wholeLines(96, 24), 4);
+    assert.equal(wholeLines(95.5, 24), 4, "sub-pixel rounding forgiven");
+    assert.equal(wholeLines(70, 24), 2);
+  });
+  it("always keeps one line, and nothing when not laid out", () => {
+    assert.equal(wholeLines(10, 24), 1);
+    assert.equal(wholeLines(0, 24), 0);
+    assert.equal(wholeLines(100, 0), 0);
+  });
+});
+
+describe("fitText with a clamp", () => {
+  it("clamps words that still overflow at the floor to whole lines", () => {
+    const f = fixture(60, () => 50);
+    f.text.style.lineHeight = "20px";
+    fitText(f.box, f.text, { clamp: true });
+    assert.equal(f.text.dataset.clamped, "true");
+    assert.equal(f.text.style.getPropertyValue("--clamp-lines"), "3");
+    f.done();
+  });
+  it("a unitless line height is read against the font size", () => {
+    const f = fixture(60, () => 50);
+    f.text.style.lineHeight = "1.25";
+    fitText(f.box, f.text, { clamp: true });
+    const px = f.px();
+    assert.equal(f.text.style.getPropertyValue("--clamp-lines"), String(Math.max(1, Math.floor(61 / (px * 1.25)))));
+    f.done();
+  });
+  it("words that fit are never clamped, and a refit lifts an old clamp", () => {
+    const f = fixture(300, () => 2);
+    f.text.dataset.clamped = "true";
+    f.text.style.setProperty("--clamp-lines", "2");
+    fitText(f.box, f.text, { clamp: true });
+    assert.equal(f.text.dataset.clamped, undefined);
+    assert.equal(f.text.style.getPropertyValue("--clamp-lines"), "");
+    f.done();
+  });
+  it("without the option nothing is clamped (the speech lane)", () => {
+    const f = fixture(60, () => 50);
+    fitText(f.box, f.text);
+    assert.equal(f.text.dataset.clamped, undefined);
+    f.done();
+  });
+  it("the stage's words clamp with an ellipsis", () => {
+    const css = readFileSync(new URL("../app/(display)/display/display.css", import.meta.url), "utf8");
+    const m = /\.st-words-text\[data-clamped="true"\]\s*\{([^}]*)\}/.exec(css);
+    assert.ok(m, "a clamped rule");
+    assert.match(m![1], /display:\s*-webkit-box/);
+    assert.match(m![1], /-webkit-box-orient:\s*vertical/);
+    assert.match(m![1], /-webkit-line-clamp:\s*var\(--clamp-lines\)/);
+    assert.match(m![1], /overflow:\s*hidden/);
+    const tiles = readFileSync(new URL("../app/(display)/display/components/AuthoredTiles.tsx", import.meta.url), "utf8");
+    assert.match(tiles, /useFitText\(boxRef, textRef, `\$\{piece\.size\}\|\$\{piece\.text\}[^`]*`, \{ clamp: true \}\)/);
   });
 });

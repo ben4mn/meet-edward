@@ -1,3 +1,5 @@
+"""Request and response shapes the routes share."""
+
 from .schemas import (
     Message,
     MessageRole,

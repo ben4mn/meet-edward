@@ -1,8 +1,6 @@
 """services/screen_window_service.py — Edward's screen lives in Ellis's own
-Chrome (2026-09-07, Ellis: "check if a browser is open with a tab on
-edward.example.com/screen; if so make it full screen, else open a new tab — no
-other Spaces, I'm on a mouse"). The AppleScript is built here; running it
-is the I/O."""
+Chrome: an open /screen tab is found and brought up, else a new tab is opened,
+never a separate Space. The AppleScript is built here; running it is the I/O."""
 
 import pytest
 

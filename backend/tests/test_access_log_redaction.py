@@ -1,13 +1,5 @@
-"""The access log never carries a secret from a query string (2026-09-27, L10).
-
-uvicorn logs every request line, query string included, into the
-world-readable /tmp/edward-backend.log: the Scriptable widget's
-``GET /api/widget?token=…`` put the widget token there several times a
-minute, and ``/api/presence/stream?token=…`` does the same. The access
-logger now runs every record through ``services.access_log`` before it is
-written, and ``backend/start.sh`` starts uvicorn with ``log_config.json``,
-which installs it.
-"""
+"""The access log never carries a secret from a query string. uvicorn logs every request line, query string
+included, into the world-readable /tmp/edward-backend.log."""
 
 import json
 import logging
@@ -51,7 +43,7 @@ def test_redact_query(target, expected):
 
 def test_the_gmail_callbacks_code_and_state_are_redacted():
     # Google redirects the browser to the public callback with both; the
-    # state is the one thing that makes a code Ellis's (2026-10-11).
+    # State is the one thing that makes a code Ellis's.
     target = "/api/gmail/oauth/callback?state=s7aTe-v4lue&code=4/0AbCd&scope=https://www.googleapis.com/auth/gmail.readonly"
     assert redact_query(target) == (
         "/api/gmail/oauth/callback?state=[redacted]&code=[redacted]"
@@ -94,14 +86,13 @@ def test_filter_leaves_other_records_alone():
 
 
 def test_start_sh_starts_uvicorn_with_the_log_config():
-    # By absolute path (the venv's own uvicorn, review 2026-10-12), still a
-    # command line restart.sh's pattern finds.
+    # The venv's uvicorn by absolute path.
     exec_lines = [l for l in START_SH.read_text().splitlines()
-                  if re.match(r'\s*exec "\$VENV"/bin/uvicorn main:app', l)]
+                  if l.strip().startswith('exec "$VENV"/bin/uvicorn main:app')]
     assert len(exec_lines) == 1, exec_lines
     assert re.search(r"--log-config\s+log_config\.json\b", exec_lines[0]), exec_lines[0]
-    # restart.sh finds stragglers with `uvicorn main:app.*--port 8000`.
-    assert re.search(r"uvicorn main:app.*--port 8000", exec_lines[0])
+    # Restart.sh finds stragglers with `uvicorn main:app.*--port 8000`: the running argv says 8000.
+    assert re.search(r'uvicorn main:app.*--port 8000', exec_lines[0]), exec_lines[0]
     assert LOG_CONFIG.is_file()
     json.loads(LOG_CONFIG.read_text())
 

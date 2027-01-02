@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from services import approvals_service, host_config, owner_channel, reach_service
+from services import approvals_service, host_config, owner_channel, quiet_hours
 from services import speak_gate as g
 
 pytestmark = pytest.mark.unit
@@ -20,18 +20,18 @@ def at(h, m=0):
 
 
 @pytest.mark.parametrize("raw,expected", [
-    ("22-7", (22, 7)), (" 23 - 6 ", (23, 6)), ("1–5", (1, 5)), ("0-0", (0, 0)),
+    ("22-7", (22, 7)), (" 23 - 6 ", (23, 6)), ("0-0", (0, 0)), ("off", (0, 0)),
     ("", None), (None, None), ("22", None), ("25-7", None), ("ten-seven", None),
 ])
 def test_parse_quiet_hours(raw, expected):
-    assert g.parse_quiet_hours(raw) == expected
+    assert quiet_hours.parse(raw) == expected
 
 
 def test_the_default_is_ten_to_seven(monkeypatch):
     monkeypatch.delenv("EDWARD_QUIET_HOURS", raising=False)
-    assert g.quiet_hours() == (22, 7) == g.DEFAULT_QUIET_HOURS
+    assert quiet_hours.window() == (22, 7) == quiet_hours.DEFAULT
     monkeypatch.setenv("EDWARD_QUIET_HOURS", "not hours")
-    assert g.quiet_hours() == (22, 7)
+    assert quiet_hours.window() == (22, 7)
 
 
 @pytest.mark.parametrize("hour,start,end,quiet", [
@@ -39,32 +39,22 @@ def test_the_default_is_ten_to_seven(monkeypatch):
     (1, 1, 6, True), (6, 1, 6, False), (0, 1, 6, False), (5, 0, 0, False),
 ])
 def test_in_quiet_hours(hour, start, end, quiet):
-    assert g.in_quiet_hours(hour, start, end) is quiet
-
-
-def _household_push(closes_at):
-    src = g.Source(ref="hb:1", chat="courier", at=at(closes_at.hour - 1 if closes_at.hour else 0, 0), from_me=False)
-    return g.Noticing(id="n", kind="household", category="household", claim="c", sources=(src,), chat="courier",
-                      who=("Courier",), closes_at=closes_at, suggested="push", dedupe_key="k", sensitive=False)
-
-
-def _ctx(now):
-    return g.GateContext(now=now, push_scope="gate", quota="ok")
+    assert quiet_hours.inside(hour, (start, end)) is quiet
 
 
 def test_the_gate_reads_the_configured_window(monkeypatch):
     monkeypatch.delenv("EDWARD_QUIET_HOURS", raising=False)
-    n = _household_push(at(23, 55))
-    assert g.decide(n, _ctx(at(23, 10))).reason == "quiet hours"
+    assert g._in_quiet(at(23, 10)) and not g._in_quiet(at(12, 0))
+    assert "10 pm–7 am" in g.night_fact(at(23, 10))
     monkeypatch.setenv("EDWARD_QUIET_HOURS", "0-6")
-    assert g.decide(n, _ctx(at(23, 10))).channel == "push"
+    assert not g._in_quiet(at(23, 10)) and g._in_quiet(at(5, 0))
 
 
-def test_reach_says_the_configured_window(monkeypatch):
+def test_the_configured_window_in_words(monkeypatch):
     monkeypatch.delenv("EDWARD_QUIET_HOURS", raising=False)
-    assert reach_service.quiet_hours_label() == "10 pm–7 am"
+    assert quiet_hours.words() == "10 pm–7 am"
     monkeypatch.setenv("EDWARD_QUIET_HOURS", "23-6")
-    assert reach_service.quiet_hours_label() == "11 pm–6 am"
+    assert quiet_hours.words() == "11 pm–6 am"
 
 
 def test_own_app_urls_follow_the_public_base_url(monkeypatch):

@@ -1,15 +1,4 @@
-"""``eval_guards`` — the process guards every eval runs under (review of
-AREA 1, 2026-10-11).
-
-``notice_eval --speak`` once ran the speaker with no process guard, and its
-``lookup_contact`` runs ``open -ga Contacts`` and AppleScript on the live
-Mac. The judgement check, the ping eval and the noticer eval now all run
-under these guards (``install_for_eval``), after taking production's model
-settings from ``.env`` (``productions_model_env``).
-
-Nothing here can start a process: every install puts a fake spawner
-*beneath* the guard, so a guard bug can never run osascript from a test.
-"""
+"""``eval_guards`` — the process guards every eval runs under."""
 
 from __future__ import annotations
 
@@ -49,6 +38,8 @@ def test_the_live_local_services_are_off_limits():
     assert eg.connect_refusal(socket.AF_INET, ("127.0.0.1", 8000))
     assert eg.connect_refusal(socket.AF_INET, ("localhost", 8080))      # the WhatsApp bridge sends
     assert eg.connect_refusal(socket.AF_INET, ("127.0.0.1", 5433)) is None
+    assert eg.connect_refusal(socket.AF_INET, ("127.0.0.1", 5432))      # Production Postgres
+    assert eg.connect_refusal(socket.AF_INET, ("localhost", 5432))
     assert eg.connect_refusal(socket.AF_INET, ("api.anthropic.com", 443)) is None
 
 
@@ -70,9 +61,8 @@ class _FakeSpawner(eg.Spawner):
 
 def _real_popen():
     """``subprocess.Popen`` itself. conftest's ``_never_run_osascript``
-    (AREA 2) swaps in a subclass that refuses osascript in ``__init__`` —
-    before the guard under test is ever reached (met at the AREA 1 + 2
-    merge). The fake spawner beneath the guard starts nothing either way."""
+    swaps in a subclass that refuses osascript in ``__init__`` —
+    before the guard under test is ever reached. The fake spawner beneath the guard starts nothing either way."""
     return next(c for c in subprocess.Popen.__mro__
                 if c.__module__ == "subprocess" and c.__name__ == "Popen")
 
@@ -104,6 +94,29 @@ def test_installed_guards_refuse_osascript_and_open(guarded):
     assert spawner.calls == [["echo", "fine"]], "only the harmless one reached the (fake) spawner"
     assert len(g.refused) == 3
     assert env["EDWARD_HOME"].startswith(str(g.home)) and env["EDWARD_COMPUTER_DIR"] == str(g.state_dir)
+
+
+    assert "EDWARD_COMPUTER_STATE_DIR" not in env, "a name nothing reads"
+
+
+def test_edwards_computer_reads_the_scratch_state_dir(tmp_path, monkeypatch):
+    """``services/computer/home.py::computer_dir`` reads ``EDWARD_COMPUTER_DIR``."""
+    import os
+
+    from services.computer import home
+
+    monkeypatch.setattr(eg, "_INSTALLED", None)
+    monkeypatch.setattr(subprocess, "Popen", _real_popen())
+    monkeypatch.delenv("EDWARD_COMPUTER_DIR", raising=False)
+    monkeypatch.delenv("EDWARD_HOME", raising=False)
+    g = eg.install(run="c", spawner=_FakeSpawner(), scratch_root=tmp_path, network=False, chrome=False)
+    try:
+        assert home.computer_dir() == g.state_dir.resolve()
+        assert home.edward_home() == g.home.resolve()
+        assert home.computer_dir() != (home.host_home() / ".edward-computer").resolve()
+    finally:
+        g.uninstall()
+    assert "EDWARD_COMPUTER_DIR" not in os.environ and "EDWARD_HOME" not in os.environ
 
 
 def test_installed_guards_refuse_the_live_backend(guarded):
@@ -146,51 +159,8 @@ async def test_the_chrome_helpers_are_faked(tmp_path, monkeypatch):
         g.uninstall()
 
 
-def _env_file(tmp_path, name, text):
-    path = tmp_path / name
-    path.write_text(text)
-    return path
-
-
-def test_the_gate_runs_on_productions_provider(monkeypatch, tmp_path):
-    """2026-10-11: a gate run from a bare shell once scored every scenario
-    on the code default while production ran another provider. A gate run
-    takes production's ``EDWARD_LLM_PROVIDER`` (and the Anthropic key) from
-    ``.env`` — this checkout's first, then the live one's — when the shell
-    did not choose them, and nothing else from there."""
-    here = _env_file(tmp_path, "worktree.env", "SOMETHING_ELSE=1\n")
-    live = _env_file(tmp_path, "live.env", "ANTHROPIC_API_KEY=sk-ant-x\nEDWARD_LLM_PROVIDER=codex\n"
-                                           "DATABASE_URL=postgresql+asyncpg://e:e@localhost:5432/edward\n")
-    env = {}
-    assert eg.productions_model_env([here, live], env) == "codex"
-    assert env == {"EDWARD_LLM_PROVIDER": "codex", "ANTHROPIC_API_KEY": "sk-ant-x"}
-
-
-def test_a_provider_the_shell_chose_wins(monkeypatch, tmp_path):
-    """The shell's choice (an empty value too) is never overwritten."""
-    live = _env_file(tmp_path, "live.env", "EDWARD_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-x\n")
-    env = {"EDWARD_LLM_PROVIDER": "codex", "ANTHROPIC_API_KEY": ""}
-    assert eg.productions_model_env([live], env) == "codex"
-    assert env == {"EDWARD_LLM_PROVIDER": "codex", "ANTHROPIC_API_KEY": ""}
-
-
-def test_no_provider_in_env_leaves_the_code_default(monkeypatch, tmp_path):
-    """No provider anywhere: none is set, and the code default — Anthropic —
-    is what the run uses."""
-    from services import claude_routing
-
-    live = _env_file(tmp_path, "live.env", "ANTHROPIC_API_KEY=sk-ant-x\n")
-    env = {}
-    assert eg.productions_model_env([live, tmp_path / "missing.env"], env) is None
-    assert env == {"ANTHROPIC_API_KEY": "sk-ant-x"}
-    monkeypatch.delenv("EDWARD_LLM_PROVIDER", raising=False)
-    assert claude_routing.llm_provider() == "anthropic"
-
-
-def test_install_for_eval_takes_productions_model_then_installs_the_guards(monkeypatch):
+def test_install_for_eval_installs_the_guards_under_the_evals_name(monkeypatch):
     calls = []
-    monkeypatch.setattr(eg, "productions_model_env", lambda *a, **kw: calls.append("model"))
     monkeypatch.setattr(eg, "install", lambda **kw: calls.append(kw))
     assert eg.install_for_eval("notice") == "in-repo"
-    assert calls[0] == "model", "the model settings are read before the guards go on"
-    assert len(calls) == 2 and calls[1]["run"].startswith("notice-")
+    assert len(calls) == 1 and calls[0]["run"].startswith("notice-")

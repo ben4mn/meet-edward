@@ -7,8 +7,11 @@
  * what it is about in his words (never a raw reason), lines that fade with
  * age, receipts labelled the way Chat labels them, and the last fold.
  *
- * Round 2 (2026-09-28: "it should always show what he is thinking or
- * dreaming"): when no turn runs and nothing folded in the last ten minutes,
+ * Read-along (2026-12-22): steps share a row so they never push a thought off, the tool
+ * running now has its own line, and a finished turn stays up — its lines and
+ * what he concluded — before it folds. lib/readAlong.ts paces the lines.
+ *
+ * Round 2 (2026-09-28): when no turn runs and nothing folded in the last ten minutes,
  * the lane drifts through his own recent thoughts (`recent`, from durable
  * rows: wakes' closing notes, free time's notes) — one at a time, chosen at
  * random, each labelled with its own time so a past thought never reads as
@@ -53,6 +56,9 @@ export interface ThoughtFold {
   about: string | null;
   at: string;
   tools: number;
+  /** The turn, and what it thought: on the newest fold only (an older backend has neither). */
+  turn?: string;
+  lines?: LiveLine[];
 }
 
 /** One of his own recent thoughts (services/screen_thoughts.py `recent`). */
@@ -74,13 +80,18 @@ export interface ScreenLive {
 
 export const EMPTY_LIVE: ScreenLive = { thinking: null, folded: [], recent: [], now: "" };
 
-/** A `speak` wake is about something he noticed in the owner's messages; the
- *  stage is a screen anyone in the room can read. The backend never sends its
- *  words (services/wake_state.py::SPEAK_LINE, which services/screen_thoughts.py
- *  serves); this holds the line on this side too: no lines while it runs, one
- *  fixed line after (2026-10-11). It must equal the backend's exactly. */
+/** A `speak` wake is about something he noticed in the owner's messages; the stage
+ *  is a screen anyone in the room can read. The backend never sends its
+ *  words (services/screen_thoughts.py::SPEAK_LINE); this holds the line on
+ *  this side too: no lines while it runs, a fixed line after (2026-10-11). */
 export const PRIVATE_ABOUTS: ReadonlySet<string> = new Set(["speak"]);
-export const SPEAK_LINE = "Something came up — I left a note.";
+export const SPEAK_LINE = "Something came up — I looked into it";
+export const SPEAK_QUIET_LINE = "Something came up — I looked, and it can wait";
+
+/** One of the two fixed lines (services/wake_state.py::speak_line), whatever was sent. */
+function privateLine(text: string): string {
+  return text === SPEAK_QUIET_LINE ? SPEAK_QUIET_LINE : SPEAK_LINE;
+}
 
 function isPrivate(about: string | null | undefined): boolean {
   return !!about && PRIVATE_ABOUTS.has(about);
@@ -128,7 +139,7 @@ export const FOLD_WITHIN_MS = 10 * 60_000;
  * footnote was nearly always what the lane showed. The pulse's own notes about his
  * screens (about "surfaces") are not thoughts to put up large.
  */
-export const JUST_THOUGHT_MS = 90_000;
+export const JUST_THOUGHT_MS = 4 * 60_000;
 
 export function justThoughtOf(fold: ThoughtView["fold"], nowMs: number): RecentThought | null {
   if (!fold || fold.about === "surfaces") return null;
@@ -136,8 +147,16 @@ export function justThoughtOf(fold: ThoughtView["fold"], nowMs: number): RecentT
   if (!at || nowMs - at > JUST_THOUGHT_MS) return null;
   return { text: fold.text, at: fold.at, about: fold.about };
 }
-/** The oldest line on screen is this faint; the newest is fully there. */
-export const OLDEST_OPACITY = 0.35;
+/** A finished turn keeps the lane this long, its thoughts and what he concluded still up to read. */
+export const SETTLED_MS = 2 * 60_000;
+/** The pulse tidied his screens: a moment to finish reading, no more. */
+export const SETTLED_SURFACES_MS = 20_000;
+/** screen_thoughts.FOLD_FALLBACK / FOLD_UNFINISHED: how a turn with nothing to say, or cut off, folds. */
+const FOLD_FALLBACK = "I looked things over.";
+const FOLD_UNFINISHED = "I didn't get to finish that.";
+
+/** No line on screen is fainter than this: an earlier thought can still be read. */
+export const OLDEST_OPACITY = 0.6;
 
 export interface ThoughtLine {
   key: string;
@@ -152,13 +171,20 @@ export interface ThoughtReceipt {
   state: ReceiptState;
 }
 
-/** Lines and receipts in the order they happened: what the lane draws. */
+export interface ThoughtStep extends ThoughtReceipt {
+  /** The same step this many times in a row. */
+  count: number;
+}
+
+/** Lines, and the finished steps between them, in the order they happened: what the lane draws. */
 export type StreamItem =
   | { type: "line"; key: string; text: string; opacity: number; newest: boolean }
-  | { type: "receipt"; key: string; label: string; state: ReceiptState; opacity: number };
+  | { type: "steps"; key: string; steps: ThoughtStep[]; more: number; opacity: number };
 
-/** The lane keeps the last few moments; older ones have scrolled away. */
-export const MAX_STREAM = 9;
+/** The lane keeps the last few thoughts; older ones have scrolled away. */
+export const MAX_STREAM_LINES = 8;
+/** Steps shown between two thoughts: the last few, and how many came before them. */
+export const MAX_STEPS = 3;
 
 export interface ThoughtView {
   active: boolean;
@@ -169,12 +195,20 @@ export interface ThoughtView {
   lines: ThoughtLine[];
   receipts: ThoughtReceipt[];
   stream: StreamItem[];
+  /** The tool running right now, and for how long once that is worth saying ("40 s"). */
+  now: { label: string; elapsed: string | null } | null;
+  /** Before his first thought: what he is starting on ("Reading your messages…"). */
+  opening: string | null;
+  /** The turn is over and its thoughts are still up (`since` is when it ended). */
+  settled: boolean;
   /** The last finished turn, "Earlier · 2:10 pm — …" (`at`: when it ended). */
   fold: { text: string; line: string; at: string; about: string | null } | null;
 }
 
+/** The newest is fully there; each one before it a step fainter, never past reading. */
 function fade(i: number, n: number): number {
-  return n <= 1 ? 1 : Number((OLDEST_OPACITY + ((1 - OLDEST_OPACITY) * i) / (n - 1)).toFixed(2));
+  const back = n - 1 - i;
+  return back <= 0 ? 1 : Number(Math.max(OLDEST_OPACITY, 0.92 - 0.08 * back).toFixed(2));
 }
 
 function timeOf(iso: string): number {
@@ -200,69 +234,135 @@ function receiptLabel(r: LiveReceipt, describe?: DescribeTool): string {
   return d.title;
 }
 
+const flat = (text: string) => text.replace(/\s+/g, " ").trim().toLowerCase();
+
+function readable(lines: LiveLine[] | undefined): LiveLine[] {
+  return (lines ?? []).filter((l) => l && typeof l.text === "string" && !!l.text.trim());
+}
+
+/** The newest finished turn, within the ten minutes a fold is kept. */
+function newestFold(live: ScreenLive | null | undefined, nowMs: number): ThoughtFold | null {
+  const newest = (live?.folded ?? [])
+    .map((f) => ({ f, at: parseIso(f.at).getTime() }))
+    .filter((x) => Number.isFinite(x.at) && x.f.text)
+    .sort((a, b) => b.at - a.at)[0];
+  return newest && nowMs - newest.at <= FOLD_WITHIN_MS ? newest.f : null;
+}
+
+/** His closing note for that turn, once it is written (`recent`, seconds after the end); else null. */
+function conclusionOf(fold: ThoughtFold, live: ScreenLive | null | undefined): string | null {
+  if (isPrivate(fold.about) || fold.text === FOLD_UNFINISHED || !fold.about) return null;
+  const end = timeOf(fold.at);
+  const note = [...(live?.recent ?? [])]
+    .reverse()
+    .find((r) => r && typeof r.text === "string" && !!r.text.trim() && r.about === fold.about && timeOf(r.at) >= end - 5_000 && timeOf(r.at) <= end + 60_000);
+  return note ? note.text.replace(/\s+/g, " ").trim() : null;
+}
+
+/** What there is to read of a turn, oldest first: a running one, else the last one that ended with its lines. */
+export interface Reading {
+  turn: string;
+  ended: boolean;
+  lines: { key: string; text: string; at: string }[];
+}
+
+export function readingOf(live: ScreenLive | null | undefined, nowMs: number): Reading | null {
+  const keyed = (lines: LiveLine[]) => {
+    const keys = stableKeys(lines, (l) => (typeof l.n === "number" ? `#${l.n}` : `${l.at}|${l.text}`));
+    return lines.map((l, i) => ({ key: keys[i], text: l.text, at: l.at }));
+  };
+  const t = live?.thinking ?? null;
+  if (t && !(timeOf(t.since) > 0 && nowMs - timeOf(t.since) > LIVE_STALE_AFTER_MS)) {
+    return { turn: t.turn, ended: false, lines: keyed(isPrivate(t.about) ? [] : readable(t.lines)) };
+  }
+  const fold = newestFold(live, nowMs);
+  if (!fold?.turn || !Array.isArray(fold.lines)) return null;
+  const priv = isPrivate(fold.about);
+  const lines = keyed(priv ? [] : readable(fold.lines));
+  const last = priv ? privateLine(fold.text) : conclusionOf(fold, live) ?? fold.text;
+  const said = lines.length > 0 && (flat(last) === flat(lines[lines.length - 1].text) || last === FOLD_FALLBACK);
+  if (!said) lines.push({ key: `end|${last}`, text: last, at: fold.at });
+  return { turn: fold.turn, ended: true, lines };
+}
+
+/** How long the running step has taken, once a glance would wonder: "20 s", "2 min". */
+function elapsedOf(at: string, nowMs: number): string | null {
+  const s = timeOf(at) ? Math.floor((nowMs - timeOf(at)) / 1000) : 0;
+  if (s < 10) return null;
+  return s < 60 ? `${Math.floor(s / 10) * 10} s` : `${Math.floor(s / 60)} min`;
+}
+
+/** Finished steps in a row, twins counted once, the last few of them. */
+function stepsOf(receipts: { r: LiveReceipt; key: string }[], describe?: DescribeTool): { steps: ThoughtStep[]; more: number } {
+  const all: ThoughtStep[] = [];
+  for (const { r, key } of receipts) {
+    const label = receiptLabel(r, describe);
+    const last = all[all.length - 1];
+    if (last && last.label === label && last.state === r.state) last.count += 1;
+    else all.push({ key, label, state: r.state, count: 1 });
+  }
+  const steps = all.slice(-MAX_STEPS);
+  return { steps, more: all.slice(0, all.length - steps.length).reduce((n, x) => n + x.count, 0) };
+}
+
+const sentence = (words: string) => `${words[0].toUpperCase()}${words.slice(1)}…`;
+
+/** `waiting`: lines (by key) not come to yet (lib/readAlong.ts); they and the steps after them hold back. */
 export function thoughtView(
   live: ScreenLive | null | undefined,
   nowMs: number,
-  { tz, describe }: { tz?: string; describe?: DescribeTool } = {},
+  { tz, describe, waiting, linger = false }: { tz?: string; describe?: DescribeTool; waiting?: ReadonlySet<string>; linger?: boolean } = {},
 ): ThoughtView {
   const raw = live?.thinking ?? null;
-  const stale = !!raw?.since && nowMs - timeOf(raw.since) > LIVE_STALE_AFTER_MS && timeOf(raw.since) > 0;
-  const t = stale ? null : raw;
-  const lines: ThoughtLine[] = [];
-  const receipts: ThoughtReceipt[] = [];
-  let stream: StreamItem[] = [];
-  if (t) {
-    const texts = isPrivate(t.about) ? [] : (t.lines ?? []).filter((l) => l && typeof l.text === "string" && l.text.trim());
-    const n = texts.length;
-    const lineKeys = stableKeys(texts, (l) => (typeof l.n === "number" ? `#${l.n}` : `${l.at}|${l.text}`));
-    texts.forEach((l, i) => {
-      const opacity = fade(i, n);
-      lines.push({ key: lineKeys[i], text: l.text, opacity, newest: i === n - 1 });
-    });
-    const valid = (t.receipts ?? []).filter((r) => r && typeof r.tool === "string" && r.tool);
-    const receiptKeys = stableKeys(valid, (r) => (typeof r.n === "number" ? `#${r.n}` : `${r.tool}|${r.at}`));
-    valid.forEach((r, i) => {
-      receipts.push({ key: receiptKeys[i], label: receiptLabel(r, describe), state: r.state });
-    });
+  const reading = readingOf(live, nowMs);
+  const t = raw && reading && !reading.ended ? raw : null;
+  const last = t ? null : newestFold(live, nowMs);
+  const settledFor = last?.about === "surfaces" ? SETTLED_SURFACES_MS : SETTLED_MS;
+  const settled = !!last && !!reading?.ended && (linger || nowMs - timeOf(last.at) <= settledFor);
 
-    const timed: { at: number; order: number; item: StreamItem }[] = [];
-    texts.forEach((l, i) =>
-      timed.push({ at: timeOf(l.at), order: i, item: { type: "line", key: `l|${lineKeys[i]}`, text: l.text, opacity: 1, newest: false } }),
-    );
-    valid.forEach((r, i) => {
-      timed.push({ at: timeOf(r.at), order: 100 + i, item: { type: "receipt", key: `r|${receiptKeys[i]}`, label: receiptLabel(r, describe), state: r.state, opacity: 1 } });
-    });
-    timed.sort((a, b) => a.at - b.at || a.order - b.order);
-    stream = timed.slice(-MAX_STREAM).map((x, i, all) => ({ ...x.item, opacity: fade(i, all.length) }));
-    const lastLine = [...stream].reverse().find((x) => x.type === "line");
-    stream = stream.map((x) => (x === lastLine && x.type === "line" ? { ...x, newest: true } : x));
-  }
+  const shown = t || settled ? reading!.lines.filter((l) => !waiting?.has(l.key)) : [];
+  const n = shown.length;
+  const lines: ThoughtLine[] = shown.map((l, i) => ({ key: l.key, text: l.text, opacity: fade(i, n), newest: i === n - 1 }));
 
-  let fold: ThoughtView["fold"] = null;
-  if (!t) {
-    const newest = (live?.folded ?? [])
-      .map((f) => ({ f, at: parseIso(f.at).getTime() }))
-      .filter((x) => Number.isFinite(x.at) && x.f.text)
-      .sort((a, b) => b.at - a.at)[0];
-    if (newest && nowMs - newest.at <= FOLD_WITHIN_MS) {
-      const text = isPrivate(newest.f.about) ? SPEAK_LINE : newest.f.text;
-      fold = {
-        text,
-        line: `Earlier · ${formatClock(newest.f.at, { tz })} — ${text}`,
-        at: newest.f.at,
-        about: newest.f.about ?? null,
-      };
-    }
-  }
+  const valid = (t?.receipts ?? []).filter((r) => r && typeof r.tool === "string" && r.tool);
+  const receiptKeys = stableKeys(valid, (r) => (typeof r.n === "number" ? `#${r.n}` : `${r.tool}|${r.at}`));
+  const receipts: ThoughtReceipt[] = valid.map((r, i) => ({ key: receiptKeys[i], label: receiptLabel(r, describe), state: r.state }));
 
+  // The steps finished after each thought (index 0: before the first one shown).
+  const from = Math.max(0, n - MAX_STREAM_LINES);
+  const held = t ? reading!.lines.find((l) => waiting?.has(l.key)) : undefined;
+  const after: { r: LiveReceipt; key: string }[][] = Array.from({ length: n + 1 }, () => []);
+  valid.forEach((r, i) => {
+    const at = timeOf(r.at);
+    if (r.state === "running" || (held && at >= timeOf(held.at))) return;
+    let slot = 0;
+    while (slot < n && timeOf(shown[slot].at) <= at) slot += 1;
+    after[slot].push({ r, key: receiptKeys[i] });
+  });
+  const stream: StreamItem[] = [];
+  const addSteps = (slot: number, opacity: number) => {
+    if (after[slot].length) stream.push({ type: "steps", key: `s|${slot ? lines[slot - 1].key : "start"}`, ...stepsOf(after[slot], describe), opacity });
+  };
+  if (from === 0) addSteps(0, n ? lines[0].opacity : 1);
+  lines.slice(from).forEach((l, i) => {
+    stream.push({ type: "line", key: `l|${l.key}`, text: l.text, opacity: l.opacity, newest: l.newest });
+    addSteps(from + i + 1, l.opacity);
+  });
+
+  const running = [...valid].reverse().find((r) => r.state === "running");
+  const about = t ? reasonPhrase(t.about) : null;
+  const text = last ? (isPrivate(last.about) ? privateLine(last.text) : conclusionOf(last, live) ?? last.text) : "";
   return {
     active: !!t,
-    about: t ? reasonPhrase(t.about) : null,
-    since: t?.since ? formatClock(t.since, { tz }) : null,
+    about,
+    since: t?.since ? formatClock(t.since, { tz }) : settled ? formatClock(last!.at, { tz }) : null,
     lines,
     receipts,
     stream,
-    fold,
+    now: running ? { label: receiptLabel(running, describe), elapsed: elapsedOf(running.at, nowMs) } : null,
+    opening: t && !n && !running ? sentence(about ?? "gathering my thoughts") : null,
+    settled,
+    fold: last ? { text, line: `Earlier · ${formatClock(last.at, { tz })} — ${text}`, at: last.at, about: last.about ?? null } : null,
   };
 }
 
@@ -291,7 +391,7 @@ export function mindPool(live: ScreenLive | null | undefined, nowMs: number): Re
   const out: { t: RecentThought; at: number }[] = [];
   for (const r of live?.recent ?? []) {
     if (!r || typeof r.text !== "string" || typeof r.at !== "string") continue;
-    const text = isPrivate(r.about) ? SPEAK_LINE : r.text.replace(/\s+/g, " ").trim();
+    const text = isPrivate(r.about) ? privateLine(r.text) : r.text.replace(/\s+/g, " ").trim();
     const at = timeOf(r.at);
     if (!text || !at || nowMs - at > MIND_WITHIN_MS) continue;
     const twin = text.toLowerCase();
@@ -319,9 +419,10 @@ export function nextMindDelayMs(rand: Rand): number {
   return Math.floor(MIND_MIN_MS + rand() * (MIND_MAX_MS - MIND_MIN_MS));
 }
 
-// The backend's `about` for free time was "free" (the surplus queue's free_time job mapped to it,
-// and a free wake's own reason is "free"); "free_time" is kept for older payloads. The queue is
-// retired (2026-10-11), so these only label thoughts from before it.
+// The backend's `about` for free time was "free" (the surplus queue's free_time
+// job mapped to it, and a free wake's own reason is "free"); "free_time" is kept
+// for older payloads. The queue is retired, so these only label thoughts from
+// before it.
 const FREE_TIME = new Set(["free", "free_time", "free time"]);
 
 /** "On my mind · 3:10 pm", "Daydreaming · …" for his free time, "Dreaming · …" at night. */

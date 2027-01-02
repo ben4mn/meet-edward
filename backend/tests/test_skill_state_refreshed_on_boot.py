@@ -1,12 +1,4 @@
-"""R/G TDD for Phase B — skill last_error must refresh at boot.
-
-5 skills in prod still show last_connected_at=2026-05-09 because
-init_skills only ensures rows exist — it never runs get_all_skills(),
-which is the function that actually pings each skill's status getter
-and clears stale last_error on success.
-
-Fix: init_skills awaits get_all_skills() after seeding rows.
-"""
+"""A skill's ``last_error`` refreshes at boot."""
 
 from __future__ import annotations
 

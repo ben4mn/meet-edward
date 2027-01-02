@@ -2,8 +2,8 @@
 
 // Settings → Mind → Journal: the week as Edward saw himself — what he
 // noticed (tools that failed, messages he misjudged, pushes you ignored)
-// and how his wakes went. The wake-by-wake detail and your verdicts live
-// in Thoughts; this is the week at a glance. Wording: lib/journal.ts.
+// and how his wakes went. The wake-by-wake detail lives in Thoughts; this
+// is the week at a glance. Wording: lib/journal.ts.
 
 import React, { useCallback, useEffect, useState } from "react";
 import { getJournalWeek, type JournalWeek } from "@/lib/panelsApi";
@@ -102,7 +102,7 @@ export function JournalPanel(_props: { isExpanded?: boolean; hideHeader?: boolea
         ) : (
           <Card className="px-4 py-1">
             {wakes.recent.slice(0, 6).map((w) => {
-              const wake: MindWake = { ...w, turn_id: null, pushes: [], verdict: null };
+              const wake: MindWake = { ...w, turn_id: null, pushes: [] };
               return (
                 <div key={w.id} className="border-b border-border py-3 last:border-b-0">
                   <p className="text-body text-text-primary [overflow-wrap:anywhere]">{wakeTitle(wake)}</p>

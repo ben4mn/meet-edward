@@ -1,4 +1,4 @@
-"""The tool loop's small decisions, as pure functions (tools-spec §5.3–§5.5).
+"""The tool loop's small decisions, as pure functions.
 
 Kept from Part D: invalid JSON is answered, never run as ``{}``; a turn
 that stops early says why and what ran, never "I completed the requested
@@ -6,7 +6,7 @@ actions"; the loop's scaffolding never reaches a checkpoint.
 
 New with the toolset: the identical-failure stop (the old circuit breaker,
 now working on the uniform failure contract — it was blind to ~80% of
-failures), and the reply check (§5.5) that replaced the required-tool
+failures), and the reply check that replaced the required-tool
 nudge and forced ``tool_choice``.
 
 Gone, with their tests: the generic "you MUST use your tools" nudge, the
@@ -54,7 +54,8 @@ class TestIdenticalFailureStop:
         assert t.refusal("memory", {"id": "m1", "action": "update"}) is not None
 
     def test_a_change_is_a_new_call(self):
-        t = tp.FailureTracker()
+        # The exact-call rule alone; the same-error streak is tests/test_tool_use_guidance.py's.
+        t = tp.FailureTracker(streak_allowed=99)
         for _ in range(2):
             t.record("bash", {"command": "ls /x"}, is_error=True, text="Tool error: no")
         assert t.refusal("bash", {"command": "ls /y"}) is None
@@ -95,18 +96,17 @@ class TestReplyCheck:
         assert not tp.reply_satisfied(self.POLICY, [("messages", {"action": "recent"}, True)])
 
     def test_tell_owner_does_not_answer_someone_elses_chat(self):
-        """Critique #23 (review 2026-10-11): a note to Ellis leaves the person
+        """Critique #23: a note to Ellis leaves the person
         who asked with nothing — in someone else's chat only a send there
         or a stand-down answers it."""
         assert not tp.reply_satisfied(self.POLICY, [("tell_owner", {"message": "Not mine to answer"}, True)])
         friend = TurnPolicy(source="ping", may_reach_people=True, reply_to=("chat123",), third_party=True)
         assert not tp.reply_satisfied(friend, [("tell_owner", {"message": "Matt asked about dinner"}, True)])
 
-    def test_a_legacy_mention_wake_is_not_answered_by_a_note(self):
-        from services import mind_service
-        from services.toolset.policy import legacy_policy
+    def test_a_mention_wake_is_not_answered_by_a_note(self):
+        from services.toolset.policy import policy_for
 
-        p = legacy_policy("mind", allowed_tools=list(mind_service.LEGACY_WAKE_TOOLS), required_tools=["send_imessage"])
+        p = policy_for("mind", must_answer=True)
         for name in ("tell_owner", "leave_note", "send_push_notification"):
             assert not tp.reply_satisfied(p, [(name, {"message": "Matt asked about dinner"}, True)]), name
         assert tp.reply_satisfied(p, [("send_imessage", {"chat_id": "chat-family", "message": "7pm"}, True)])

@@ -1,13 +1,14 @@
 "use client";
 
-// A helper's coding session, as a node of the work rail's timeline
-// (2026-09-26): what it was asked, its status, and its log — prose in Inter,
-// tool names and inputs in mono — following the tail while it runs.
+// A helper's coding session, as a node of the work rail's timeline: what it was
+// asked, its status, and its log — prose in Inter, tool names and inputs in mono
+// — following the tail while it runs.
 
 import React, { useEffect, useRef } from "react";
 import { Code2 } from "lucide-react";
 import type { CCSession, CCSessionEvent } from "@/lib/ChatContext";
 import { NodeRow, NodeStatus, RailNode } from "./ToolActivityBlock";
+import type { ReasoningStep } from "@/lib/workRail";
 
 function EventLine({ event }: { event: CCSessionEvent }) {
   switch (event.type) {
@@ -27,7 +28,7 @@ function EventLine({ event }: { event: CCSessionEvent }) {
   }
 }
 
-export function SessionNode({ session, last }: { session: CCSession; last?: boolean }) {
+export function SessionNode({ session, last, lead }: { session: CCSession; last?: boolean; lead?: ReasoningStep }) {
   const logRef = useRef<HTMLDivElement>(null);
   const state = session.status === "running" ? "running" : session.status === "failed" ? "error" : "done";
 
@@ -38,7 +39,7 @@ export function SessionNode({ session, last }: { session: CCSession; last?: bool
 
   const title = session.description ? `A helper is coding: ${session.description}` : "A helper is writing code";
   return (
-    <RailNode chip={<Code2 />} tone={state === "running" ? "running" : state === "error" ? "error" : "neutral"} last={last} testId="rail-session">
+    <RailNode chip={<Code2 />} tone={state === "running" ? "running" : state === "error" ? "error" : "neutral"} last={last} testId="rail-session" lead={lead}>
       <NodeRow
         title={state === "running" ? title : session.description ? `A helper coded: ${session.description}` : "A helper wrote code"}
         status={<NodeStatus state={state} />}

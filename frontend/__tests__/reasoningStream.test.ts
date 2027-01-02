@@ -1,4 +1,4 @@
-// R/G TDD for the frontend half of N4 — surfacing Codex's reasoning
+// Surfacing Codex's reasoning
 // summary stream into the chat UI.
 //
 // Backend now emits SSE events of type "reasoning" carrying delta text

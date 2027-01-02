@@ -23,7 +23,7 @@ async def test_spawn_post_turn_work_returns_promptly(monkeypatch) -> None:
     must still return in well under 1 second — it just schedules the work."""
     from services.graph import streaming
 
-    slow_calls = {"extract": 0, "search_tag": 0, "reflection": 0, "implication": 0}
+    slow_calls = {"extract": 0, "search_tag": 0, "reflection": 0}
 
     async def slow_extract(*args, **kwargs):
         slow_calls["extract"] += 1
@@ -38,21 +38,15 @@ async def test_spawn_post_turn_work_returns_promptly(monkeypatch) -> None:
         slow_calls["reflection"] += 1
         await asyncio.sleep(5)
 
-    async def slow_implication(*args, **kwargs):
-        slow_calls["implication"] += 1
-        await asyncio.sleep(5)
-
     # Patch every blocking call _spawn_post_turn_work touches.
     import services.memory_service
     import services.search_tag_service
     import services.reflection_service
-    import services.implication_service
 
     monkeypatch.setattr(services.memory_service, "extract_and_store_memories", slow_extract)
     monkeypatch.setattr(services.search_tag_service, "generate_search_tags_safe", slow_search_tag)
     monkeypatch.setattr(services.reflection_service, "should_reflect", lambda *a, **k: True)
     monkeypatch.setattr(services.reflection_service, "run_reflection_safe", slow_reflection)
-    monkeypatch.setattr(services.implication_service, "run_implication_safe", slow_implication)
 
     start = time.monotonic()
     await streaming._spawn_post_turn_work(

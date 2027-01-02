@@ -1,13 +1,11 @@
 """Weekly Journal aggregator.
 
 Pulls a 7-day window of the learn-loop's exhaust — observations,
-the mind's wakes, contradiction flags — into a single
+the mind's wakes — into a single
 shape the frontend renders as Edward's "what I did and noticed this
 week" panel.
 
-This is the social-proof layer of the Jarvis roadmap: without it the
-system can be learning loudly and feel invisible. Surfacing the journal
-makes the work observable.
+Without it he can be learning loudly and feel invisible.
 """
 
 from __future__ import annotations
@@ -63,7 +61,7 @@ async def _observation_summary() -> dict[str, Any]:
 
 
 async def _wakes_summary() -> dict[str, Any]:
-    """What the mind decided this week, from its ledger (mind rebuild Phase 3)."""
+    """What the mind decided this week, from its ledger."""
     from services.database import LedgerEventModel
     from services.mind_service import recent
 

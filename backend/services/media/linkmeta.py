@@ -1,4 +1,4 @@
-"""iMessage's own link previews, read from chat.db (2026-10-11).
+"""iMessage's own link previews, read from chat.db.
 
 When someone sends a link, Messages fetches a preview on the sender's phone
 and stores it with the message: ``message.payload_data`` is an

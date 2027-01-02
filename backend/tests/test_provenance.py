@@ -1,4 +1,4 @@
-"""Provenance — "how do you know that?" answered from records (plan Phase 5).
+"""Provenance — "how do you know that?" answered from records.
 
 Muse lost a user's trust in one sentence: asked how it knew something from
 their texts, it said it only saw "the incoming notification stream", when
@@ -56,8 +56,8 @@ def test_merge_source_ref_keeps_the_first_and_notes_later_sources():
 def test_a_row_without_provenance_stays_unrecorded_when_merged(existing):
     """merge_source_ref(None, new) returned ``new``, so the first source to
     repeat a pre-provenance row became where it came from (e213dba7, from
-    Ellis's chat, came to read as a wake's). Batch A1 guarded its own call in
-    memory_service; the helper now does it for every caller (2026-09-27)."""
+    Ellis's chat, came to read as a wake's). An earlier fix guarded its own call in
+    memory_service; the helper now does it for every caller."""
     second = ps.dump_source_ref({"kind": "remember", "conversation_id": "c-2", "turn_id": "t-9",
                                  "turn_source": "mind"})
     merged = ps.parse_source_ref(ps.merge_source_ref(existing, second))
@@ -95,7 +95,7 @@ def test_format_provenance_cites_stored_fields_and_ends_with_the_rule():
     }
     text = ps.format_provenance([record], claim="where does my sister live")
     for needle in ("m-1", "Ellis's sister lives in Boston", "heard/owner", "user_stated", "2026-09-12",
-                   "0.90", "belief", "3", "Weekend plans", "c-1", "source user", "channel text",
+                   "0.90", "3", "Weekend plans", "c-1", "source user", "channel text",
                    '"profile": "chat"', "t-9"):
         assert needle in text, needle
     assert text.rstrip().endswith(ps.PROVENANCE_RULE)
@@ -103,12 +103,7 @@ def test_format_provenance_cites_stored_fields_and_ends_with_the_rule():
 
 @pytest.mark.unit
 def test_the_stored_time_is_owners_clock_with_its_zone(monkeypatch):
-    """``created_at`` is UTC. ``_memory_dict`` marks it with a Z so the record
-    would say "UTC", but the old formatter clipped at 20 characters and cut
-    the " UTC" off: a find stored at 6:58 pm in Springfield read "stored:
-    2026-10-07 23:58:00" — a time Edward took as Ellis's, five hours ahead of
-    the clock in his system prompt, or the next day's date after 7 pm
-    (judgement check, 2026-10-11). It is Ellis's local time, named."""
+    """``created_at`` is UTC; the record says it in Ellis's local time, with the zone named."""
     from services import timezone_utils
 
     monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
@@ -182,7 +177,7 @@ async def test_remember_records_where_it_was_written(clean_db):
     from services.memory_service import get_memory_by_id
 
     set_current_conversation_id("conv-remember")
-    rec = turn_ledger.begin_turn(conversation_id="conv-remember", source="chat", model=None, provider=None)
+    rec = turn_ledger.begin_turn(conversation_id="conv-remember", source="chat", model=None)
     try:
         with ps.source_context(url="https://example.com/rates"):
             out = await remember.ainvoke({"content": "Mortgage rates dipped to 5.9% this week",
@@ -216,7 +211,7 @@ async def test_extraction_records_the_turn_and_profile(clean_db, monkeypatch):
     monkeypatch.setattr(memory_service, "build_background_llm", lambda **kw: _L())
     monkeypatch.setattr("services.entity_service.extract_entities", _noop)
 
-    rec = turn_ledger.begin_turn(conversation_id="c-heartbeat", source="heartbeat", model=None, provider=None)
+    rec = turn_ledger.begin_turn(conversation_id="c-heartbeat", source="heartbeat", model=None)
     try:
         with ps.source_context(event_ids=["hb-1", "hb-2"], chat_identifier="chat-777", rowids=[1234]):
             stored = await memory_service.extract_and_store_memories(

@@ -1,5 +1,4 @@
-"""The scheduler never blocks on work, and the watchdog can see it
-(plan 2026-09-24, C1 "silent stoppers" and D4).
+"""The scheduler never blocks on work, and the watchdog can see it.
 
 * ``_process_due_events`` used to ``await asyncio.gather`` every due event
   inline, so one slow event — a pulse awaiting a hung calendar, a wake —
@@ -20,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -59,14 +58,19 @@ def test_event_routes():
 def test_event_bounds():
     from services import mind_service
 
-    assert ss.EVENT_TIMEOUT_SECONDS == 600
-    assert ss.event_timeout_for(None) == 600
-    assert ss.event_timeout_for({"type": "memory_health_report"}) == 600
-    assert ss.event_timeout_for({"type": "expression_pulse"}) == 600
-    assert ss.event_timeout_for({"type": "wakeup_tick", "kind": "morning"}) == 600
-    nightly = ss.event_timeout_for({"type": "wakeup_tick", "kind": "nightly"})
-    reason = ss.wake_reason_for_tick("nightly")
-    assert nightly > mind_service.wake_timeout_for(reason) + mind_service.PACK_TIMEOUT_SECONDS
+    assert ss.EVENT_TIMEOUT_SECONDS == 3600              # An hour (was 600)
+    # An ordinary event keeps the flat bound.
+    assert ss.event_timeout_for(None) == 3600
+    assert ss.event_timeout_for({"type": "memory_health_report"}) == 3600
+    for meta, reason in (({"type": "expression_pulse"}, "surfaces"),
+                         ({"type": "mind_wake"}, "self"),
+                         ({"type": "wakeup_tick", "kind": "morning"},
+                          ss.wake_reason_for_tick("morning")),
+                         ({"type": "wakeup_tick", "kind": "nightly"},
+                          ss.wake_reason_for_tick("nightly"))):
+        bound = ss.event_timeout_for(meta)
+        assert bound >= ss.EVENT_TIMEOUT_SECONDS
+        assert bound > mind_service.wake_timeout_for(reason) + mind_service.PACK_TIMEOUT_SECONDS, meta
 
 
 def test_liveness_path(monkeypatch, tmp_path):
@@ -275,6 +279,7 @@ async def test_a_failed_boot_is_retried_and_the_loop_stamps_liveness(monkeypatch
 
     monkeypatch.setattr(ss, "recover_stale_processing_events", recover)
     monkeypatch.setattr(ss, "_ensure_wakeup_events", nothing)
+    monkeypatch.setattr(ss, "_resume_paused_at_boot", nothing)
     monkeypatch.setattr(ss, "_process_due_events", poll)
     monkeypatch.setattr(ss, "check_timezone", lambda: _tz({}))
     monkeypatch.setattr(ss, "BOOT_RETRY_INITIAL_SECONDS", 0.01)
@@ -293,6 +298,53 @@ async def test_a_failed_boot_is_retried_and_the_loop_stamps_liveness(monkeypatch
         assert (datetime.now(timezone.utc) - stamped).total_seconds() < 5
     finally:
         await ss.stop_scheduler()
+
+
+def _quiet_loop(monkeypatch, tmp_path, polls):
+    """The real loop with nothing to do; each look is noted with its time."""
+    monkeypatch.setenv("EDWARD_SCHEDULER_ALIVE_PATH", str(tmp_path / "scheduler.alive"))
+
+    async def none(*_a, **_k):
+        return 0
+
+    async def poll():
+        polls.append(asyncio.get_running_loop().time())
+
+    monkeypatch.setattr(ss, "recover_stale_processing_events", none)
+    monkeypatch.setattr(ss, "_ensure_wakeup_events", none)
+    monkeypatch.setattr(ss, "_resume_paused_at_boot", none)
+    monkeypatch.setattr(ss, "_process_due_events", poll)
+    monkeypatch.setattr(ss, "check_timezone", lambda: _tz({}))
+
+
+async def _until(polls, n, seconds=2.0):
+    for _ in range(int(seconds / 0.02)):
+        if len(polls) >= n:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"only {len(polls)} look(s) in {seconds} s, wanted {n}")
+
+
+async def test_an_event_booked_for_the_next_moment_is_not_left_for_the_next_look(monkeypatch, tmp_path):
+    """What is due wakes the loop."""
+    polls = []
+    _quiet_loop(monkeypatch, tmp_path, polls)
+    await ss.start_scheduler()
+    try:
+        await _until(polls, 1)
+        now = datetime.now(timezone.utc)
+        booked = asyncio.get_running_loop().time()
+        assert ss.look_by(now + timedelta(seconds=0.3)) is True
+        await _until(polls, 2)
+        assert polls[1] - booked >= 0.3, "at its time, not before: a look that early finds nothing due"
+        assert await asyncio.to_thread(ss.look_by, now.replace(tzinfo=None)) is True, "naive is UTC; past is now"
+        await _until(polls, 3)
+        assert ss.look_by(now + timedelta(hours=1)) is False, "the ordinary look is in time for that one"
+        await asyncio.sleep(0.3)
+        assert len(polls) == 3, "and nothing else makes it look early"
+    finally:
+        await ss.stop_scheduler()
+    assert ss.look_by(datetime.now(timezone.utc)) is False, "no loop here (a script, a stopped one): no error"
 
 
 async def test_no_liveness_while_boot_keeps_failing(monkeypatch, tmp_path):

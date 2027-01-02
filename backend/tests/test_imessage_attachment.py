@@ -1,23 +1,4 @@
-"""Sending a file over iMessage (2026-10-11, the integrations audit's
-contacts track): ``imessage_service.send_attachment``.
-
-``send_message(files=[...])`` already looped over
-``imessage_service.send_attachment``, which did not exist, so every file
-answered "attaching files isn't wired yet". Now:
-
-- the file is **copied** (never moved) to a staging folder Messages can read
-  (``~/Library/Messages/Attachments/Edward/<uuid>/<name>``;
-  ``EDWARD_IMESSAGE_OUTBOX`` overrides it), and staged folders older than
-  24 h are pruned;
-- the AppleScript is ``send POSIX file "<staged>"`` to the chat (or the
-  participant), routed exactly like a text (``applescript_targets``), one
-  minute at most, never a second target after a timeout;
-- **the read-back decides**: success only when a from-me message after the
-  send, in that chat, carries an attachment with that file name and no
-  error. osascript saying ok is not enough.
-
-osascript is stubbed in every test; chat.db is a fake.
-"""
+"""Sending a file over iMessage: ``imessage_service.send_attachment``."""
 
 from __future__ import annotations
 
@@ -54,6 +35,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(im, "is_available", lambda: True)
     monkeypatch.setattr(im, "ATTACHMENT_READBACK_TIMEOUT_S", 0.2)
     monkeypatch.setattr(im, "READBACK_INTERVAL_S", 0.01)
+    monkeypatch.setattr(im, "FILE_SENT_WAIT_S", 0.1)
+    monkeypatch.setattr(im, "TEXT_SENT_WAIT_S", 0.1)
     recorded: list = []
     monkeypatch.setattr(im, "_record_outgoing_send", lambda chat, text, **f: recorded.append((chat, text, f)))
     imessage_sent.reset_for_tests()
@@ -230,12 +213,65 @@ class TestTheSend:
         assert f'participant "{FRIEND}"' in world["scripts"][0][0]
 
 
+class TestARowIsNotASend:
+    """A picture's row can be in chat.db with no error while it was never sent."""
+
+    def _lands(self, world, monkeypatch, column, value):
+        import sqlite3
+
+        world["osascript"]()
+        lands = im._run_osascript
+
+        def run(script, timeout=30):
+            out = lands(script, timeout)
+            conn = sqlite3.connect(world["db"].path)
+            conn.execute(f"UPDATE message SET is_sent = 0, {column} = ? "
+                         "WHERE ROWID = (SELECT MAX(ROWID) FROM message)", (value,))
+            conn.commit()
+            conn.close()
+            return out
+
+        monkeypatch.setattr(im, "_run_osascript", run)
+
+    def test_a_sent_row_says_sent(self, world):
+        world["osascript"]()
+        assert im.send_attachment(GROUP, str(world["original"]))["sent"] is True
+
+    def test_a_row_still_waiting_is_said_as_waiting(self, world, monkeypatch):
+        self._lands(world, monkeypatch, "is_sent", 0)
+        res = im.send_attachment(GROUP, str(world["original"]))
+        assert res["success"] is True and res["sent"] is False, "a second send would arrive twice"
+
+    def test_a_row_messages_failed_is_a_failure(self, world, monkeypatch):
+        rows = iter([(False, 3)])
+        world["osascript"]()
+        monkeypatch.setattr(im, "_wait_sent", lambda rowid, timeout: next(rows))
+        res = im.send_attachment(GROUP, str(world["original"]))
+        assert res["success"] is False and "error 3" in res["error"]
+        assert world["recorded"] == []
+
+    def test_wait_sent_reads_messages_own_error(self, world):
+        rowid = world["db"].add_message(GROUP, "x", is_from_me=True, error=3)
+        assert im._wait_sent(rowid, 0) == (False, 3)
+
+    async def test_the_tool_does_not_call_a_waiting_file_sent(self, world, guards, monkeypatch):
+        from services.toolset import messaging as M, policy as P
+
+        self._lands(world, monkeypatch, "is_sent", 0)
+        monkeypatch.setattr(im, "send_to_chat", lambda chat, text, **k: {
+            "success": True, "confirmed": True, "sent": True, "message_rowid": 1})
+        owner = P.TurnPolicy(source="chat", owner_asked=True, may_reach_people=True, may_push=True)
+        with P.policy_scope(owner):
+            out = await M.send_message_impl(message="here", chat_id=GROUP, files=[str(world["original"])])
+        assert "NOT SENT YET: chart.png" in out and "Sent: chat.db" not in out
+
+
 class TestTheChatAsChatDbSpellsIt:
     """The read-back looks for the chat as chat.db spells it. A contact's
     number comes as the address book stores it ("(201) 555-0111") and an
     Apple ID in its own capitals, while chat.db holds "+12015550111" and
     the address in lower case: the file went out and was reported failed,
-    inviting a second send from Ellis's number (review, 2026-10-11)."""
+    inviting a second send from Ellis's number."""
 
     @pytest.mark.parametrize("spelling", ["(201) 555-0111", "+1 (201) 555-0111", "201.555.0111"])
     def test_a_formatted_number_reads_back_from_its_chat(self, world, spelling):
@@ -291,7 +327,7 @@ def guards(monkeypatch):
     from services.graph import tools as legacy
     from services.toolset import policy as P
 
-    legacy.reset_send_history()
+    legacy._SEND_HISTORY.clear()
 
     async def none(*a, **k):
         return None
@@ -354,7 +390,7 @@ class TestThroughSendMessage:
             await M.send_message_impl(message="the chart", chat_id=GROUP, files=[str(world["original"])])
         assert "the text went out" in str(e.value) and "no message appeared" in str(e.value)
 
-    async def test_an_autonomous_turn_attaches_only_from_edward_home(self, world, guards, monkeypatch, tmp_path):
+    async def test_someone_elses_turn_attaches_only_from_edward_home(self, world, guards, monkeypatch, tmp_path):
         from services.toolset import messaging as M, policy as P
         from services.toolset.result import ToolFailure
 
@@ -364,7 +400,7 @@ class TestThroughSendMessage:
         mine.write_bytes(b"\x89PNG plot")
         monkeypatch.setenv("EDWARD_HOME", str(home))
         world["osascript"]()
-        wake = P.TurnPolicy(source="mind", may_reach_people=True, reply_to=(GROUP,))
+        wake = P.TurnPolicy(source="ping", may_reach_people=True, reply_to=(GROUP,))
         with P.policy_scope(wake), pytest.raises(ToolFailure, match="edward-home"):
             await M.send_message_impl(message="look", chat_id=GROUP, files=[str(world["original"])])
         assert world["scripts"] == []
@@ -377,7 +413,7 @@ class TestAFileSendIsOneUnit:
     """A file goes through the same cancellation-safe send as a text
     (``_send_and_note``): a step cut while Messages is sending finishes that
     file and records it, and a re-ask sends only what didn't go — never the
-    text or a file twice from Ellis's number (review, 2026-10-11)."""
+    text or a file twice from Ellis's number."""
 
     @pytest.fixture
     def turn(self, monkeypatch, tmp_path):
@@ -481,7 +517,7 @@ class TestEchoAndConfirmation:
         a file-only message). The listener compares a from-me row's caption,
         which a file-only row doesn't have — its text is the placeholder —
         so without this a row the listener reached before the read-back read
-        as Ellis's own message (in his self-chat: a new ping)."""
+        as Ellis's own message (in their self-chat: a new ping)."""
         from services.heartbeat import listener_imessage as listener
 
         imessage_sent.reset_for_tests()

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Checkout</title>
+<style>iframe { border: 0; display: block; margin: 6px 0 } section { margin: 12px 0 } .gone { display: none }</style></head>
+<body>
+<main>
+  <h1>Checkout</h1>
+  <p>2 x Toy mouse. Subtotal: $38.00</p>
+  <p>Order total: <b id="total">$42.10</b></p>
+  <section id="wallets" class="gone"><button type="button" aria-label="Buy with Apple Pay"></button> <button type="button">PayPal</button>
+    <button type="button">Buy now</button></section>
+  <form id="form">
+    <section><h2>Delivery</h2>
+      <p><label>Street <input name="address1" id="to"></label> <label>ZIP code <input name="zip" id="to-zip"></label></p></section>
+    <section id="saved" class="gone"><h2>Payment method</h2>
+      <p><label><input type="radio" name="method" value="saved" checked> Visa ending in 1111</label></p>
+      <p><label><input type="radio" name="method" value="new"> Use a different card</label></p></section>
+    <section id="review" class="gone"><h2>Payment</h2><p>Visa ending in <span id="last4">4242</span> <a href="#card">Change</a></p></section>
+    <section id="card"></section>
+    <button type="submit" id="pay">Place order</button>
+  </form>
+  <p>Orders sent: <span id="sent">0</span></p>
+  <div id="said"></div>
+</main>
+<script>
+  // One shop, its checkout as shops build them. ?card= plain (one page of
+  // fields), split (dropdowns), frames (each field a frame of the payment
+  // provider's), saved (somebody's card preselected), review (the page only
+  // names the card), none. ?end= what the last button does. ?other= the port
+  // the provider is on; ?provider=site puts it on another site. ?mask= hides
+  // most of the number and the whole code once the cursor has left them.
+  const ask = new URLSearchParams(location.search), $ = (id) => document.getElementById(id), kind = ask.get("card") || "plain";
+  const TEST = { number: "4242424242424242", cvc: "123" };
+  if (ask.has("wallets")) $("wallets").className = "";
+  const typed = {};                                   // what the shop knows: only what somebody typed
+  const field = (name, label, attrs = "") => `<p><label>${label} <input name="${name}" id="${name}" ${attrs}></label></p>`;
+  const PLAIN = field("cardnumber", "Card number", 'autocomplete="cc-number" placeholder="1234 1234 1234 1234" inputmode="numeric"')
+    + field("exp-date", "Expiration date", 'autocomplete="cc-exp" placeholder="MM / YY"') + field("cvc", "Security code", 'autocomplete="cc-csc"')
+    + field("ccname", "Name on card", 'autocomplete="cc-name"')
+    + `<h3>Billing address</h3>` + field("billing_address", "Address") + field("billing_address2", "Apartment (optional)") + field("billing_city", "City")
+    + `<p><label>State <select name="billing_state" id="billing_state"><option value="">Choose</option><option value="CA">California</option><option value="IL">Illinois</option></select></label></p>`
+    + field("billing_zip", "ZIP");
+  const SPLIT = field("ccNum", "Credit card #", 'maxlength="19" autocomplete="off"')
+    + `<p>Expires <select name="expMonth" id="expMonth"><option value="">Month</option>${[...Array(12)].map((_, i) => `<option value="${i + 1}">${String(i + 1).padStart(2, "0")} - ${new Date(2026, i, 1).toLocaleString("en", { month: "long" })}</option>`).join("")}</select>
+       <select name="expYear" id="expYear"><option value="">Year</option>${[...Array(12)].map((_, i) => `<option>${2026 + i}</option>`).join("")}</select></p>`
+    + field("cardCode", "Card code", 'type="password" maxlength="4"') + field("holder", "Cardholder name") + field("postal", "Billing postal code");
+  const from = ask.get("provider") === "site" ? "http://localhost:" + location.port : "http://127.0.0.1:" + (ask.get("other") || location.port);
+  const FRAMES = ["number", "expiry", "code", "postal"].map((f) => `<p>${f}</p><iframe title="Secure ${f} field" width="320" height="19" src="${from}/card-field.html?field=${f}"></iframe>`).join("");
+  if (kind === "review") $("review").className = ""; else if (kind !== "none" && kind !== "saved") $("card").innerHTML = { split: SPLIT, frames: FRAMES }[kind] || PLAIN;
+  if (kind === "saved") {
+    $("saved").className = "";
+    $("saved").addEventListener("change", (e) => { $("card").innerHTML = e.target.value === "new" ? PLAIN : ""; });
+  }
+  if (ask.get("last4")) $("last4").textContent = ask.get("last4");
+  // As React does: the form's state follows trusted input, and the field shows the state.
+  const digits = (s) => s.replace(/\D/g, "");
+  addEventListener("input", (e) => {
+    if (!e.isTrusted && e.target.tagName !== "SELECT") return;
+    const el = e.target;
+    if (el.name === "cardnumber" || el.name === "ccNum") el.value = digits(el.value).slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 ");
+    if (el.name === "exp-date") { const d = digits(el.value).slice(0, 4); el.value = d.length > 2 || (d.length === 2 && e.inputType !== "deleteContentBackward") ? d.slice(0, 2) + " / " + d.slice(2) : d; }
+    typed[el.name] = el.value;
+    if (el.name === "billing_zip" && ask.get("then") && digits(el.value).length === 5) $("total").textContent = "$" + ask.get("then");
+  }, true);
+  const MASK = { cardnumber: (v) => digits(v).replace(/^(\d{6})\d+(\d{4})$/, "$1XXXXXX$2"), cvc: (v) => v.replace(/./g, "•") };
+  if (ask.has("mask")) for (const [kind, turn] of [["focusin", (v, el) => typed[el.name] || ""], ["focusout", (v, el) => MASK[el.name](v)]])
+    addEventListener(kind, (e) => { if (MASK[e.target.name]) e.target.value = turn(e.target.value, e.target); }, true);
+  const inFrames = {};
+  addEventListener("message", (e) => { if (e.data && e.data.field) inFrames[e.data.field] = e.data.ok; });
+  const got = () => kind === "frames" ? Object.keys(inFrames).filter((f) => inFrames[f]).sort().join(", ")
+    : [digits(typed.cardnumber || typed.ccNum || "") === TEST.number && "number", ((digits(typed["exp-date"] || "") === "0429") || (typed.expMonth === "4" && typed.expYear === "2029")) && "expiry",
+       (typed.cvc || typed.cardCode) === TEST.cvc && "code", (typed.ccname || typed.holder) === "Ada Lane" && "name", typed.billing_address === "1 Main St" && "address",
+       typed.billing_city === "Springfield" && "city", typed.billing_state === "IL" && "state", (typed.billing_zip || typed.postal) === "60601" && "zip"].filter(Boolean).join(", ");
+  const say = (html) => { $("said").innerHTML = html; };
+  const thanks = () => { document.querySelector("form").remove(); say(`<h2>Thank you for your order!</h2><p>Order number 7001. We charged ${$("total").textContent}.</p><p>The shop got: ${got() || "nothing"}</p>`); };
+  const ends = {
+    thanks, slow: () => { $("pay").disabled = true; setTimeout(thanks, 4000); },
+    page: () => { location.href = "thanks.html?got=" + encodeURIComponent(got()); },
+    declined: () => say("<p role=alert>Your card was declined. Try a different card.</p>"),
+    code: () => { say(`<h2>Your bank wants to be sure</h2><iframe title="Bank" width="420" height="160" src="bank.html"></iframe>`); addEventListener("message", (e) => { if (e.data === "bank says yes") thanks(); }); },
+    required: () => say("<p role=alert>Please select a delivery date.</p>"),
+    nothing: () => { $("pay").disabled = true; },
+  };
+  $("form").addEventListener("submit", (e) => { e.preventDefault(); $("sent").textContent = +$("sent").textContent + 1; setTimeout(ends[ask.get("end")] || thanks, 300); });
+</script>
+</body>
+</html>

@@ -76,7 +76,7 @@ def test_selftest_proves_the_plist_is_embedded(built):
 def test_selftest_counts_invitees_only_from_the_saved_event(built):
     """The pure rule the helper applies after a save: an invitee a fresh
     read of the event still has is saved, one it lost failed, and with no
-    read-back at all every one is unverified (review 2026-10-11)."""
+    read-back at all every one is unverified."""
     code, out = _call(built, "selftest")
     assert code == 0 and out["checks"].get("invites") is True, out
 
@@ -100,7 +100,7 @@ def test_invitees_are_read_back_through_a_fresh_store():
 def test_a_repeating_event_without_an_occurrence_is_asked_about(built):
     """With no occurrence to go on, EventKit hands back a repeating event's
     master, and changing "this" one would change its first occurrence —
-    maybe years back. The helper asks which instead (review 2026-10-11)."""
+    maybe years back. The helper asks which instead."""
     code, out = _call(built, "selftest")
     assert code == 0 and out["checks"].get("occurrence") is True, out
     src = SOURCE.read_text()

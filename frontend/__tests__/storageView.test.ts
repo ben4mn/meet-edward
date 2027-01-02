@@ -1,4 +1,4 @@
-// Settings → Memory → Files (2026-09-26). Pure.
+// Settings → Memory → Files. Pure.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

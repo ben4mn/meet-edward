@@ -4,13 +4,13 @@ and into ``can_read``/``can_write``/``open_checked`` (for the in-process
 editor, ``look`` and ``send_message``'s files). A parity test keeps the two
 in step.
 
-Design decision (2026-10-11): Edward gets broad access. So the rails here
+Design decision: Edward gets broad access. So the rails here
 are only the ones that stop real, unattended harm; the cautious read/write
 blocklists of the original design are gone. Reads are allowed everywhere
 (output is redacted before the model reads it) but for one narrow
 exception, Edward's own credentials. What remains:
 
-- **No reading his own credentials** (2026-10-12 review): the backend's
+- **No reading his own credentials**: the backend's
   session-signing key (``backend/.jwt_secret``), the first-password setup
   code (``backend/.setup_code``) and ``.env`` (``<repo>/.env``,
   ``backend/.env``). Redaction hides a key from the model, but code run in
@@ -34,9 +34,11 @@ exception, Edward's own credentials. What remains:
   and its credentials out from under every rule. Files can still be
   created, renamed and removed *inside* those ancestors.
 - **Never launch or script Google Chrome** (a second instance hijacks
-  ``open -a`` and AppleScript), and no app launches or AppleScript control
-  of any app at all — sends go through ``send_message``'s guard, never the
-  shell.
+  ``open -a`` and AppleScript): the profile refuses its binary and its
+  Apple events. No command is refused for naming it; a second
+  Chrome, or none, is told after the fact (:mod:`services.computer.facts`).
+  Other apps are his to launch and script in his own turns'
+  shells; a friend's ping keeps no app launches and no AppleScript at all.
 - **Signal only his own processes** — never Postgres, the backend, the
   frontend, the tunnel or Chrome.
 - **Never a database of Edward's**: production on :5432, nor the test
@@ -48,7 +50,7 @@ exception, Edward's own credentials. What remains:
   precheck, since the kegs must stay writable for a legitimate reinstall by
   the owner).
 
-**Identity, not spelling** (review 2026-10-12): macOS volumes usually
+**Identity, not spelling**: macOS volumes usually
 compare names case-insensitively, and ``realpath`` keeps the case the
 caller typed, so ``<repo>/BACKEND/.JWT_SECRET`` opened the real key while
 a string comparison let it through. Every check here compares what is on
@@ -148,8 +150,8 @@ _HOMEBREW_CORE_DIRS = tuple(
     f"{_HOMEBREW}/{d}" for d in ("Cellar", "opt", "bin", "lib", "include", "share", "etc", "var")
 )
 
-# Free space below which heavy commands are refused (Postgres and the
-# nightly pg_dump need the disk).
+# Free space below which he is told so, and a command still filling the disk
+# is ended (Postgres and the nightly pg_dump need it).
 MIN_FREE_GB = float(os.getenv("EDWARD_SHELL_MIN_FREE_GB", "5"))
 
 _DARWIN = sys.platform == "darwin"
@@ -315,6 +317,9 @@ def write_deny_roots() -> List[str]:
         str(_CODE_CHECKOUT),
         str(home.releases_dir()),
         str(home.computer_dir()),
+        # The live one too when a test or an eval points EDWARD_COMPUTER_DIR
+        # at scratch: every new live shell runs under its profile.sb.
+        os.path.join(str(home.host_home()), ".edward-computer"),
         _test_pgdata(),
     ]
     roots.extend(PROTECTED_WRITE_PATHS)
@@ -380,7 +385,12 @@ def can_read(path: str | os.PathLike) -> bool:
     """Reads are allowed everywhere (by design; output is redacted before
     the model sees it) except Edward's own credentials (``read_deny_files``),
     however the path is spelled (case, links, hard links). Mirrors the
-    Seatbelt read-deny (parity-tested). Fails closed."""
+    Seatbelt read-deny (parity-tested). Fails closed. With
+    ``EDWARD_GUARDRAILS=off`` every file reads."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return True
     try:
         ident = identity(path)
         return ident not in _deny_identities()
@@ -410,11 +420,16 @@ def _write_rail(path: str | os.PathLike) -> Optional[str]:
 
 
 def can_write(path: str | os.PathLike) -> bool:
-    """Whether the in-process editor may write ``path``. Mirrors the
-    Seatbelt write-deny (parity-tested): the protected roots, his own
+    """Whether the in-process editor may write ``path``. With
+    ``EDWARD_GUARDRAILS=off``: anywhere the user can. With it on it mirrors
+    the Seatbelt write-deny (parity-tested): the protected roots, his own
     credentials, which can't be replaced either, and the directories above
     them, which can't be replaced themselves. Compared by identity, so no
     spelling gets around it. Fails closed."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return True
     try:
         return _write_rail(path) is None
     except Exception:  # noqa: BLE001
@@ -585,7 +600,6 @@ def read_fd(fd: int, limit: Optional[int] = None) -> bytes:
 
 # -------------------------------------------------------- the precheck --
 
-_BREW_RE = re.compile(r"\bbrew\s+(?P<sub>upgrade|reinstall|uninstall|remove|rm)\b(?P<rest>[^\n;|&]*)")
 _RM_RF_RE = re.compile(r"\brm\s+(?:-[A-Za-z]*\s+)*-?[A-Za-z]*r[A-Za-z]*f?[A-Za-z]*\b")
 
 
@@ -597,14 +611,17 @@ def precheck(command: str) -> Optional[str]:
     if not command or not command.strip():
         return None
     cmd = command
+    from services.guardrails import guardrails_on
+
+    guarded = guardrails_on()
 
     # A named rule: never upgrade/reinstall the FDA Python or the
     # pgvector-bearing Postgres. A bare ``brew upgrade`` (no formula) upgrades
     # everything, so it is refused too.
     # ``rm`` is brew's alias of uninstall; ``unlink``/``link``/``pin``/``unpin``
     # move the links production runs through (the backups' python3.12).
-    for m in re.finditer(r"\bbrew\s+(upgrade|reinstall|uninstall|remove|rm|unlink|link|pin|unpin)\b([^\n;|&]*)",
-                         cmd):
+    for m in (re.finditer(r"\bbrew\s+(upgrade|reinstall|uninstall|remove|rm|unlink|link|pin|unpin)\b([^\n;|&]*)",
+                         cmd) if guarded else ()):
         sub, rest = m.group(1), m.group(2)
         formulae = [w for w in rest.split() if w and not w.startswith("-")]
         if sub == "upgrade" and not formulae:
@@ -620,39 +637,27 @@ def precheck(command: str) -> Optional[str]:
                             f"(postgresql@16). Not allowed.")
 
     # Mistake guard: rm -rf of a Homebrew core directory.
-    if _RM_RF_RE.search(cmd):
+    if guarded and _RM_RF_RE.search(cmd):
         for core in _HOMEBREW_CORE_DIRS:
             if re.search(r"(^|\s)" + re.escape(core) + r"(/\*|\b)", cmd):
                 return f"refusing rm on {core}: that is Homebrew's install tree, not yours"
-
-    # Disk rail: when space is low, refuse everything that is not cleanup.
-    low = _disk_is_low()
-    if low is not None:
-        first = _first_word(cmd)
-        if first not in ("rm", "du", "ls", "df"):
-            return (f"the disk is nearly full ({low:.1f} GB free) — Postgres and the "
-                    f"backups need it; clean ~/edward-home first (rm/du/ls still run)")
     return None
 
 
-def _first_word(command: str) -> str:
-    for seg in re.split(r"[|;&]", command):
-        for word in seg.strip().split():
-            if "=" in word and not word.startswith("-"):
-                continue  # env assignment prefix
-            return os.path.basename(word)
-    return ""
-
-
-def _disk_is_low() -> Optional[float]:
-    """Free GB on the data volume when below ``MIN_FREE_GB``, else ``None``."""
+def free_gb() -> Optional[float]:
+    """Free GB on the data volume, or None when it can't be read."""
     for vol in ("/System/Volumes/Data", "/"):
         try:
-            free_gb = shutil.disk_usage(vol).free / (1024 ** 3)
-            return free_gb if free_gb < MIN_FREE_GB else None
+            return shutil.disk_usage(vol).free / (1024 ** 3)
         except OSError:
             continue
     return None
+
+
+def low_disk_gb() -> Optional[float]:
+    """Free GB when below ``MIN_FREE_GB``, else ``None``."""
+    free = free_gb()
+    return free if free is not None and free < MIN_FREE_GB else None
 
 
 # ----------------------------------------------------------- rail hint --
@@ -704,8 +709,8 @@ def _hints() -> Tuple[Tuple[re.Pattern, str], ...]:
          "[rail] the session key, the setup code and .env are the backend's own credentials — "
          "your shell and editor can't read them"),
         (_app_port_re(),
-         "[rail] your shell can't call Edward's own API (ports 8000 and 3000) or the WhatsApp bridge — "
-         "use your tools"),
+         "[rail] your shell can't reach ports 8000, 3000 or 8080 on any host — Edward's own API and the WhatsApp "
+         "bridge use them here. Use your tools; web_fetch or browser opens a site on those ports"),
         (re.compile(r"(?i)google chrome|/Applications/Google"),
          "[rail] you can't launch or script Google Chrome from the shell — use the chrome or browser tool"),
         (re.compile(r"(?i)\bopen\b.*(-a|application)|lsopen|launchservices"),
@@ -716,7 +721,7 @@ def _hints() -> Tuple[Tuple[re.Pattern, str], ...]:
         (re.compile(r"(?i)sudo|/usr/bin/security|launchctl|crontab"),
          "[rail] sudo/launchctl/crontab are off — recurring work goes through the schedule tool"),
         (_live_code_re(),
-         "[rail] that path is your live code or a release — read it; change it in a clone under ~/edward-evolve"),
+         "[rail] that path is your live code — read it; change it in a clone under ~/edward-evolve"),
     )
 
 

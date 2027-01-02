@@ -1,20 +1,10 @@
-"""Unit tests for conversation history windowing.
-
-Regression origin (2026-08-25): the per-contact heartbeat conversation for
-Rowan had grown to 2,333 messages / 3.73M characters because the chat path
-sent `[system] + messages` in full on every tool-loop iteration with no
-trimming. At that size gpt-5.4 returned empty completions — no text, no tool
-calls — and the required-tool nudge loop appended two more messages per
-retry, so each failure made the next one worse (296 empty AI turns and 198
-nudges accumulated). An @edward mention from Rowan then burned the full
-300s respond timeout twice and never sent a reply.
-"""
+"""Unit tests for conversation history windowing."""
 
 import pytest
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from services.graph.history_window import dead_turn_ids, drop_dead_turns, trim_history
+from services.graph.history_window import drop_dead_turns, trim_history
 
 pytestmark = pytest.mark.unit
 
@@ -129,44 +119,12 @@ class TestTrimHistory:
         assert trim_history([], max_chars=100) == []
 
 
-class TestDeadTurnIds:
-    """`add_messages` is a merge reducer: omitting a message from a state
-    update leaves it in the checkpoint. Persistently pruning a poisoned
-    thread means emitting an explicit RemoveMessage per dead turn, which
-    needs their ids."""
-
-    def test_returns_ids_of_dead_turns_and_their_nudges(self):
-        msgs = [
-            HumanMessage(content="real", id="h1"),
-            AIMessage(content="", id="a1"),
-            HumanMessage(content="[SYSTEM] You have tools available but didn't use any.", id="h2"),
-            AIMessage(content="answer", id="a2"),
-        ]
-        assert dead_turn_ids(msgs) == ["a1", "h2"]
-
-    def test_ignores_messages_without_ids(self):
-        msgs = [AIMessage(content=""), AIMessage(content="", id="a9")]
-        assert dead_turn_ids(msgs) == ["a9"]
-
-    def test_returns_nothing_for_a_clean_thread(self):
-        msgs = [
-            HumanMessage(content="hi", id="h1"),
-            AIMessage(content="hello", id="a1"),
-        ]
-        assert dead_turn_ids(msgs) == []
-
-    def test_does_not_target_tool_calling_turns(self):
-        call = AIMessage(content="", id="a1", tool_calls=[{"id": "c1", "name": "x", "args": {}}])
-        msgs = [call, ToolMessage(content="ok", tool_call_id="c1", id="t1")]
-        assert dead_turn_ids(msgs) == []
-
-
 class TestWindowingIsActuallyWired:
     """Pin the call sites. The old loop guard had this test; the
     windowing did not, so dropping a windowing call would have failed
     nothing while silently re-opening the 3.7M-char thread.
 
-    Updated 2026-09-24 to the current shape: dead turns (and every other
+    Updated to the current shape: dead turns (and every other
     nudge) are removed by ``strip_scaffolding`` on load, and every LLM call
     is windowed by ``turn_window.window_for_call`` (history before the
     trigger bounded, the trigger never evicted). The original assertions
@@ -190,7 +148,7 @@ class TestWindowingIsActuallyWired:
             )
 
     def test_every_llm_call_in_both_paths_sends_a_windowed_history(self):
-        """Both paths run ``tool_loop.run_tool_loop`` (2026-10-11): every
+        """Both paths run ``tool_loop.run_tool_loop``: every
         model call there — the main one and the closing call — goes through
         ``_window``, which is ``turn_window.window_for_call``."""
         import inspect
@@ -217,10 +175,10 @@ class TestWindowingIsActuallyWired:
 
 
 class TestStaleMessageIds:
-    """Regression origin (2026-09-12): `trim_history` bounded what went over
+    """`trim_history` bounded what went over
     the wire, but the checkpoint kept every message — Rowan's heartbeat
-    thread wrote a 9.5 MB `messages` blob on every turn and the checkpoint
-    tables grew from 1.1 GB to 1.3 GB in two days. The ids returned here are
+    thread wrote a `messages` blob of several MB on every turn and the
+    checkpoint tables kept growing. The ids returned here are
     what a RemoveMessage update needs to make the checkpoint match the window.
     """
 

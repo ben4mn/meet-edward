@@ -1,11 +1,15 @@
+"""Every table's model, the engine, and ``init_db``'s migrations, run at each start."""
+
 import os
 import uuid
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import declarative_base
-from sqlalchemy import Column, String, Float, Text, DateTime, Integer, BigInteger, Boolean, func, Index, Time, text, Numeric
+from sqlalchemy import Column, String, Float, Text, DateTime, Integer, BigInteger, Boolean, func, Index, Time, text, Numeric, LargeBinary
+from sqlalchemy.dialects.postgresql import JSONB
 from pgvector.sqlalchemy import Vector
 
 from models.schemas import DEFAULT_CHAT_MODEL, DEFAULT_SYSTEM_PROMPT
+from services.owner import owner_name
 from services.timezone_utils import FALLBACK_TZ, default_timezone
 
 DATABASE_URL = os.getenv(
@@ -61,13 +65,14 @@ class SettingsModel(Base):
     # at compose time (graph/streaming.compose_system_prompt): the name itself
     # is never stored.
     system_prompt = Column(Text, default=DEFAULT_SYSTEM_PROMPT)
-    provider = Column(String, default="anthropic")  # "anthropic" or "openai" (the Codex fallback)
+    provider = Column(String, default="anthropic")  # read by the apps; nothing else
     password_hash = Column(String, nullable=True)  # Hashed password for web authentication
     debug_streaming = Column(Boolean, default=False, server_default="false", nullable=False)
     # A fresh install's row takes TIMEZONE from .env (setup.sh writes it),
     # else America/Chicago (``timezone_utils.default_timezone``); the
     # server default only fills rows that predate the column.
     timezone = Column(String, default=default_timezone, server_default=FALLBACK_TZ, nullable=False)
+    home_city = Column(String, nullable=True)  # "Springfield, Illinois": where the owner lives, for searches and every turn
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
@@ -92,6 +97,10 @@ class ConversationModel(Base):
     # actually thinking about. Without it the conversation is amnesiac
     # after the opener.
     context_pack = Column(Text, nullable=True)
+    # The owner's last words here and when (2026-12-26): a thread Edward began is
+    # theirs together once the owner has written in it (``flow_service``).
+    owner_said = Column(Text, nullable=True)
+    owner_said_at = Column(DateTime, nullable=True)
 
 
 class MemoryModel(Base):
@@ -112,6 +121,11 @@ class MemoryModel(Base):
     # used_count answers the second and feeds the tier ladder.
     used_count = Column(Integer, default=0, nullable=False, server_default="0")
     last_used_at = Column(DateTime, nullable=True)
+    # times the row reached a turn's final context (his own rows in his
+    # own wakes included, unlike last_used_at), and the latest such time.
+    # used_count stays citation.
+    shown_count = Column(Integer, default=0, nullable=False, server_default="0")
+    last_shown_at = Column(DateTime, nullable=True)
     temporal_nature = Column(String, default="timeless")  # timeless, temporary, evolving
     tier = Column(String, default="observation")  # observation, belief, knowledge
     reinforcement_count = Column(Integer, default=0)
@@ -130,12 +144,15 @@ class MemoryModel(Base):
     # the turn, the extraction profile, event ids / chat identifiers when the
     # caller knew them. ``how_do_i_know`` answers from this, never from narration.
     source_ref = Column(Text, nullable=True)
+    # When sleep last read this row again (services/memory_tidy.py). NULL: not
+    # since it was written or reworded, so tonight's tidy reads it.
+    reviewed_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
-        # Index for vector similarity search (using HNSW for fast approximate search)
-        Index('ix_memories_embedding', 'embedding', postgresql_using='hnsw',
-              postgresql_with={'m': 16, 'ef_construction': 64},
-              postgresql_ops={'embedding': 'vector_cosine_ops'}),
+        # No vector index, on purpose: an approximate one hands back its ~40
+        # nearest rows and drops the retired ones after, so with nine rows in
+        # ten retired a question found almost no live rows. Read
+        # exactly, the few thousand rows take 10 ms.
         # GIN index for full-text search on content
         Index('ix_memories_content_fts', text("to_tsvector('english', content)"),
               postgresql_using='gin'),
@@ -143,6 +160,24 @@ class MemoryModel(Base):
         # common case (valid memories, i.e. NULL or future).
         Index('ix_memories_valid_until', 'valid_until'),
     )
+
+
+class MemoryChangeModel(Base):
+    """What changed one memory or page, with what stood there before
+    (services/change_history.py). A tidy or an audit (services/memory_tidy.py)
+    writes one ``stamp`` a pass, which ``revert`` puts back whole; any other
+    edit has its own, and ``memory(action="undo")`` puts the last one back."""
+    __tablename__ = "memory_changes"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    stamp = Column(DateTime, nullable=False, index=True)
+    memory_id = Column(String, nullable=False, index=True)
+    action = Column(String(16), nullable=False)  # fix, merge, retire, edit, page
+    into_id = Column(String, nullable=True)  # merge: the row that stays
+    by = Column(String(24), nullable=False)  # tidy, audit, edit
+    why = Column(Text, nullable=True)
+    before_json = Column(Text, nullable=False)
+    after = Column(Text, nullable=True)  # fix: the new text, when it changed
 
 
 class DocumentModel(Base):
@@ -244,7 +279,7 @@ class FileModel(Base):
 
 
 class WidgetStateModel(Base):
-    """Single-row table storing current widget content for iOS Scriptable widget."""
+    """Single-row table storing current content for the owner's iPhone widget (the native app's)."""
     __tablename__ = "widget_state"
 
     id = Column(String, primary_key=True, default="default")
@@ -252,13 +287,49 @@ class WidgetStateModel(Base):
     subtitle = Column(String, nullable=True)
     theme = Column(Text, nullable=True)  # JSON: {backgroundColor, textColor, secondaryTextColor, accentColor}
     sections = Column(Text, nullable=True)  # JSON array of section objects
-    script = Column(Text, nullable=True)  # Raw Scriptable JS code (overrides structured data when set)
+    script = Column(Text, nullable=True)  # Scriptable JS (retired ): never served; writes clear it
+    # Picture mode (2026-10-24): Edward's HTML scene, rendered once to a PNG at
+    # the widget's size; the phone shows it edge to edge under any sections.
+    picture_html = Column(Text, nullable=True)
+    picture_png = Column(LargeBinary, nullable=True)
+    picture_note = Column(String, nullable=True)
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     updated_by = Column(String, default="system")  # "edward" or "system"
 
 
+class WidgetCardModel(Base):
+    """One card Edward drew on the owner's widget — his memory of the surface
+    (2026-11-09). ``widget_state`` is one row that the next card overwrites,
+    so he could not tell that he had drawn the same riddle three times in two
+    weeks. A row per card: his own word for its kind, a few words to remember
+    it by, his note, the spark he took up, and for a riddle the answer he kept
+    off the card (``answered_at`` is when the reveal went up). Never the
+    picture itself. Bounded to the newest ``widget_cards.KEEP_CARDS`` by the
+    write that adds one (``services/widget_card_store.py``); the pulse reads
+    it into its trigger, never into ``signal_parts``. A new table only
+    (create_all makes it and its index); no ALTERs. Naive UTC timestamps
+    stamped from Python. Undo = ``DROP TABLE widget_cards``."""
+    __tablename__ = "widget_cards"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, nullable=False, index=True, default=lambda: _utcnow_naive(),
+                        server_default=func.now())
+    kind = Column(String(32), nullable=False, default="other")
+    title = Column(String(80), nullable=True)
+    note = Column(String(300), nullable=True)
+    spark = Column(String(160), nullable=True)
+    answer = Column(String(200), nullable=True)
+    answered_at = Column(DateTime, nullable=True)
+    # pulse | chat | … (the turn's source), or backfill (read from the ledger)
+    source = Column(String(32), nullable=False, default="pulse")
+    # Where the card came from (2026-12-20), JSON: what he said it
+    # drew on, the memory ids that exist, the turn, the pulse's trigger,
+    # what the turn looked at. Server-side only: never on GET /api/widget.
+    provenance = Column(Text, nullable=True)
+
+
 class WidgetTokenModel(Base):
-    """API tokens for Scriptable widget access."""
+    """API tokens for the iPhone widget's access."""
     __tablename__ = "widget_tokens"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -269,13 +340,16 @@ class WidgetTokenModel(Base):
 
 
 class PushSubscriptionModel(Base):
-    """Web Push notification subscriptions."""
+    """Where a push can land: a Web Push subscription, or — ``kind="ios-native"``
+    (Edward for iPhone, 2026-11-09) — an APNs device, whose device token is
+    in ``endpoint`` and whose two key columns are empty strings (they are
+    NOT NULL on the live table; nothing reads them for a native row)."""
     __tablename__ = "push_subscriptions"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    endpoint = Column(String, unique=True, nullable=False)  # Push service URL
-    p256dh_key = Column(String, nullable=False)  # Client public key
-    auth_key = Column(String, nullable=False)  # Shared auth secret
+    endpoint = Column(String, unique=True, nullable=False)  # Push service URL, or the APNs device token
+    p256dh_key = Column(String, nullable=False)  # Client public key ("" for ios-native)
+    auth_key = Column(String, nullable=False)  # Shared auth secret ("" for ios-native)
     user_agent = Column(String, nullable=True)
     # Session E (2026-09-02): device identity so a push can be *targeted*.
     device_id = Column(String(120), nullable=True)
@@ -286,6 +360,60 @@ class PushSubscriptionModel(Base):
     last_used_at = Column(DateTime, server_default=func.now())
     failed_count = Column(Integer, default=0)  # Track failed deliveries
     is_active = Column(Boolean, default=True)  # Soft disable on repeated failures
+    # The owner's say over one device (2026-11-09, push_targeting.plan_delivery):
+    # NULL = the rule decides (the phone's PWA stands by while the native app
+    # can ring), TRUE = never ring this one, FALSE = always ring it. Separate
+    # from is_active, which is the transport saying the row is dead.
+    muted = Column(Boolean, nullable=True)
+    # ios-native only: the app's bundle id (the APNs topic) and which APNs
+    # the token belongs to ("production" | "sandbox" — a development build's
+    # token is refused by the production host).
+    apns_topic = Column(String(120), nullable=True)
+    apns_env = Column(String(12), nullable=True)
+    # ios-native only (Live Activities, 2026-11-09): the ActivityKit
+    # push-to-start token — what lets Edward start a Live Activity on this
+    # phone while the app is closed (services/live_activity.py). One per
+    # device, gone with the row; NULL = this phone cannot be started on.
+    live_start_token = Column(String(200), nullable=True)
+    live_start_token_at = Column(DateTime, nullable=True)
+
+
+class LiveActivityTokenModel(Base):
+    """One Live Activity's update token on one phone (2026-11-09,
+    services/live_activity.py). ActivityKit hands the app a token per
+    running activity, changes it when it likes, and the app sends each one
+    here; an update or an end is pushed to it. A table, not columns on
+    ``push_subscriptions``: a phone holds several at once and each lives for
+    hours, not for the life of the device. Rows are found by ``device_id``
+    and only ever used through a live ``ios-native`` row with that id, so a
+    signed-out phone's leftovers are inert; they are swept after a day.
+    A new table only (create_all makes it and its indexes); no ALTERs."""
+    __tablename__ = "live_activity_tokens"
+
+    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
+    activity_id = Column(String(120), nullable=False, index=True)
+    device_id = Column(String(120), nullable=False, index=True)
+    token = Column(String(200), nullable=False)
+    # Naive UTC from Python (the column convention); the lambdas because
+    # ``_utcnow_naive`` is defined further down this file.
+    created_at = Column(DateTime, nullable=False, default=lambda: _utcnow_naive(), server_default=func.now())
+    updated_at = Column(DateTime, nullable=False, default=lambda: _utcnow_naive(), server_default=func.now())
+
+
+class MessageReactionModel(Base):
+    """An emoji the owner or Edward put on a message of a chat (2026-12-30,
+    ``services/reactions.py``). ``message_id`` is the checkpoint's id for it;
+    ``said`` its first words, kept for when the thread is trimmed. A new table
+    only (create_all makes it and its indexes); no ALTERs."""
+    __tablename__ = "message_reactions"
+
+    conversation_id = Column(String, primary_key=True)
+    message_id = Column(String, primary_key=True)
+    by = Column(String(16), primary_key=True)       # owner | edward
+    emoji = Column(String(32), primary_key=True)
+    role = Column(String(16), nullable=False, default="assistant")  # whose message: assistant | user
+    said = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, nullable=False, default=lambda: _utcnow_naive(), index=True)
 
 
 class PushLogModel(Base):
@@ -311,6 +439,15 @@ class PushLogModel(Base):
     # "Snooze 1h" on the notification: re-sent once when snoozed_until passes.
     snoozed_until = Column(DateTime, nullable=True, index=True)
     resent_at = Column(DateTime, nullable=True)
+    # Which wire it went out on (2026-11-09): "web", "apns" or "web+apns" —
+    # the transports that were asked. NULL on rows from before, on a held
+    # push, and on a text to the owner (owner_channel).
+    transport = Column(String(20), nullable=True)
+    # The pursuit an update is about (``tell_owner(pursuit=…)``): a Reply
+    # to it lands on that task.
+    pursuit_id = Column(String, nullable=True)
+    # The question card it announced (2026-12-21): a Reply of "2" is its answer.
+    note_id = Column(String, nullable=True)
 
 
 class EdwardNoteModel(Base):
@@ -330,6 +467,21 @@ class EdwardNoteModel(Base):
     # The owner pressed "Done" on it (2026-10-11): a dismissal, not an expiry —
     # the noticing ladder reads it (services/noticing_service.py).
     dismissed_at = Column(DateTime, nullable=True)
+    # It resolved itself (2026-12-19): off Today because the owner answered
+    # (``answered``: their turn in the thread it opened, or their own message in
+    # the chat it was about) or Edward said it is settled (``edward``,
+    # ``tell_owner(resolve=…)``). Never the owner's "Done" — that is dismissed_at.
+    resolved_at = Column(DateTime, nullable=True)
+    resolved_reason = Column(String(16), nullable=True)
+    # How it was settled, in Edward's words (2026-12-20):
+    # ``tell_owner(resolve=<id>, message=<outcome>)``; null for ``answered``.
+    resolution = Column(String(300), nullable=True)
+    # The pursuit an update is about (``tell_owner(pursuit=…)``).
+    pursuit_id = Column(String, nullable=True)
+    # The note asks the owner something (2026-12-21; ``services/question_card.py``):
+    # {choices, pick, why, thread} and, once they answered, {answer}. NULL = it
+    # asks nothing.
+    ask_json = Column(Text, nullable=True)
 
 
 def _utcnow_naive():
@@ -352,7 +504,7 @@ class NoticingModel(Base):
     updated_at = Column(DateTime, nullable=True)
     origin = Column(String(16), nullable=False, default="noticer")      # noticer | care | code | sweep
     pass_id = Column(String(36), nullable=True)
-    kind = Column(String(24), nullable=False)       # deadline|conflict|unanswered|security|household|follow_through
+    kind = Column(String(24), nullable=False)       # deadline|conflict|unanswered|security|household|follow_through|misstatement|answerable|prep
     category = Column(String(24), nullable=True)
     claim = Column(Text, nullable=False)
     sensitive = Column(Boolean, nullable=False, default=False)
@@ -375,8 +527,19 @@ class NoticingModel(Base):
     note_id = Column(String(36), nullable=True)
     thought_id = Column(String(36), nullable=True)
     ledger_id = Column(Integer, nullable=True)
-    outcome = Column(String(16), nullable=True)     # opened|acted|seen|dismissed|ignored|rejected
+    outcome = Column(String(16), nullable=True)     # opened|acted|seen|dismissed|ignored
     outcome_at = Column(DateTime, nullable=True)
+    # The ``mem:<id>`` rows a misstatement or an answerable question rests on
+    # (2026-10-31), kept apart from ``sources_json`` (messages only).
+    knowledge_json = Column(Text, nullable=True)
+    # (2026-12-20): the chime-in decision, made once per state of the
+    # chat (``reply_state``: its newest inbound line's id, or ``none``); a
+    # re-gate of the same noticing in the same state never drafts again, and
+    # ``sending``/``sent``/``shadow`` close it for good
+    # (``proactive_reply_service.consider``).
+    reply_state = Column(String(64), nullable=True)
+    reply_outcome = Column(String(16), nullable=True)
+    reply_considered_at = Column(DateTime, nullable=True)
 
 
 class PersistentDatabaseModel(Base):
@@ -519,7 +682,9 @@ class HubCanvasModel(Base):
 
 
 class PresenceBeaconModel(Base):
-    """Last beacon per device/surface (see services/presence_logic.py)."""
+    """The device record: one row per surface — what it is, whose, when last
+    seen (its beacon, services/presence_logic.py) and where, if it shares that
+    or stands somewhere (services/device_service.py)."""
     __tablename__ = "presence_beacons"
 
     device_id = Column(String(120), primary_key=True)
@@ -531,227 +696,24 @@ class PresenceBeaconModel(Base):
     capabilities = Column(Text, nullable=True)
     last_seen_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, server_default=func.now())
-
-
-class TriageDecisionModel(Base):
-    """One row per triage decision stage — the trail behind an act/hold/skip.
-
-    Added 2026-09-02 so the settle-before-act work is measurable (see
-    services/heartbeat/decision_trail.py).
-    """
-    __tablename__ = "triage_decisions"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    event_id = Column(String, nullable=False, index=True)
-    cycle_id = Column(String, nullable=True)
-    stage = Column(String(20), nullable=False)          # settle | layer2 | layer3 | dispatch | delivery
-    decision = Column(String(30), nullable=False)       # hold | act_now | handled_by_owner | acted | push | ...
-    reason_code = Column(String(60), nullable=False)
-    reason = Column(Text, nullable=True)
-    attention = Column(Text, nullable=True)             # JSON AttentionState snapshot
-    owner_replied_since = Column(Boolean, nullable=True)
-    latency_ms = Column(Integer, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class CoordinationThreadStateModel(Base):
-    """Compact per-chat state for active logistics/meetup coordination."""
-    __tablename__ = "coordination_thread_state"
-
-    state_key = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    status = Column(String(20), default="active", nullable=False)
-    meeting_place_mentioned = Column(Boolean, default=False, nullable=False)
-    time_window_active = Column(Boolean, default=False, nullable=False)
-    transport_or_arrival_active = Column(Boolean, default=False, nullable=False)
-    constraint_negotiation_active = Column(Boolean, default=False, nullable=False)
-    state_type = Column(String(40), nullable=True)
-    open_question_present = Column(Boolean, default=False, nullable=False)
-    proposed_next_step = Column(Text, nullable=True)
-    last_plan_change_at = Column(DateTime, nullable=True)
-    awaiting_actor = Column(String(20), nullable=True)
-    closure_evidence = Column(Text, nullable=True)
-    confidence = Column(Float, default=0.0, nullable=False)
-    seeded_at = Column(DateTime, nullable=True)
-    last_activity_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=False)
-    closed_at = Column(DateTime, nullable=True)
-    seed_event_id = Column(String, nullable=True)
-    last_event_id = Column(String, nullable=True)
-    provenance = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_coordination_thread_state_chat", "source", "chat_identifier"),
-        Index("ix_coordination_thread_state_expires", "expires_at"),
-    )
-
-
-class LiveConversationSessionModel(Base):
-    """Short-lived per-chat state for hot reciprocal conversation sessions."""
-    __tablename__ = "live_conversation_sessions"
-
-    session_key = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    contact_key = Column(String(255), nullable=True, index=True)
-    session_active = Column(Boolean, default=False, nullable=False, index=True)
-    started_at = Column(DateTime, nullable=False)
-    last_turn_at = Column(DateTime, nullable=False)
-    recent_turn_count = Column(Integer, default=0, nullable=False)
-    owner_last_outbound_at = Column(DateTime, nullable=True)
-    reciprocal_burst_score = Column(Float, default=0.0, nullable=False)
-    last_question_or_proposal_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=False, index=True)
-    last_event_id = Column(String, nullable=True)
-    recent_turns_json = Column(Text, nullable=True)
-    reason_codes = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_live_conversation_sessions_chat", "source", "chat_identifier"),
-        Index("ix_live_conversation_sessions_active_expires", "session_active", "expires_at"),
-    )
-
-
-class ConversationMomentumRecordModel(Base):
-    """Short-lived per-chat momentum state for low-content continuation rescue."""
-    __tablename__ = "conversation_momentum_records"
-
-    momentum_key = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    active = Column(Boolean, default=False, nullable=False, index=True)
-    started_at = Column(DateTime, nullable=False)
-    last_turn_at = Column(DateTime, nullable=False)
-    last_owner_turn_at = Column(DateTime, nullable=True)
-    last_inbound_turn_at = Column(DateTime, nullable=True)
-    recent_turn_count = Column(Integer, default=0, nullable=False)
-    exchange_density = Column(Float, default=0.0, nullable=False)
-    turn_taking_recency_score = Column(Float, default=0.0, nullable=False)
-    participant_count = Column(Integer, default=0, nullable=False)
-    unresolved_question_to_owner = Column(Boolean, default=False, nullable=False)
-    unresolved_question_from_owner = Column(Boolean, default=False, nullable=False)
-    latest_followup_type = Column(String(80), nullable=True)
-    latest_followup_to_owner = Column(Boolean, default=False, nullable=False)
-    momentum_score = Column(Float, default=0.0, nullable=False)
-    expires_at = Column(DateTime, nullable=False, index=True)
-    last_event_id = Column(String, nullable=True)
-    evidence_json = Column(Text, nullable=True)
-    reason_codes_json = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_conversation_momentum_chat", "source", "chat_identifier"),
-        Index("ix_conversation_momentum_active_expires", "active", "expires_at"),
-    )
-
-
-class CoordinationCaseModel(Base):
-    """Bounded extracted state for high-confidence multi-party coordination."""
-    __tablename__ = "coordination_cases"
-
-    case_id = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    proposal_type = Column(String(40), nullable=False, index=True)
-    status = Column(String(30), default="active", nullable=False, index=True)
-    confidence = Column(Float, default=0.0, nullable=False)
-    participants = Column(Text, nullable=True)
-    options = Column(Text, nullable=True)
-    participant_states = Column(Text, nullable=True)
-    last_summary = Column(Text, nullable=True)
-    next_required_action = Column(Text, nullable=True)
-    blocking_party = Column(String(255), nullable=True)
-    deadline_at = Column(DateTime, nullable=True)
-    resolved_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=False, index=True)
-    seed_event_id = Column(String, nullable=True)
-    last_event_id = Column(String, nullable=True)
-    provenance = Column(Text, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False, index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_coordination_cases_chat_status", "source", "chat_identifier", "status"),
-        Index("ix_coordination_cases_expires", "expires_at"),
-    )
-
-
-class CoordinationContextStateModel(Base):
-    """Short-lived per-chat marker for same-day logistics coordination."""
-    __tablename__ = "coordination_context_state"
-
-    state_key = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    status = Column(String(20), default="active", nullable=False)
-    last_coordination_at = Column(DateTime, nullable=False)
-    coordination_topic = Column(String(120), nullable=True)
-    expires_at = Column(DateTime, nullable=False)
-    seed_event_id = Column(String, nullable=True)
-    last_event_id = Column(String, nullable=True)
-    reason_codes = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_coordination_context_state_chat", "source", "chat_identifier"),
-        Index("ix_coordination_context_state_expires", "expires_at"),
-    )
-
-
-class ActionEpisodeTrackerModel(Base):
-    """Short-lived action episodes seeded from the owner's outbound instructions."""
-    __tablename__ = "action_episode_tracker"
-
-    episode_id = Column(String(320), primary_key=True)
-    state_key = Column(String(320), nullable=False, index=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    status = Column(String(20), default="active", nullable=False, index=True)
-    episode_type = Column(String(40), nullable=False, index=True)
-    started_by_outbound_id = Column(String, nullable=False)
-    counterparty = Column(String(255), nullable=True)
-    started_at = Column(DateTime, nullable=False)
-    last_activity_at = Column(DateTime, nullable=False)
-    expires_at = Column(DateTime, nullable=False, index=True)
-    expected_reply_signals = Column(Text, nullable=True)
-    referenced_entities = Column(Text, nullable=True)
-    summary = Column(Text, nullable=True)
-    provenance = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_action_episode_tracker_chat_status", "source", "chat_identifier", "status"),
-        Index("ix_action_episode_tracker_state_expires", "state_key", "expires_at"),
-    )
-
-
-class AdminObligationStateModel(Base):
-    """Compact per-chat state for active administrative/financial obligations."""
-    __tablename__ = "admin_obligation_state"
-
-    state_key = Column(String(320), primary_key=True)
-    source = Column(String(50), nullable=False)
-    chat_identifier = Column(String(255), nullable=False)
-    status = Column(String(20), default="open", nullable=False)
-    topic = Column(String(160), nullable=True)
-    vendor_label = Column(String(255), nullable=True)
-    last_due_at = Column(DateTime, nullable=True)
-    seeded_at = Column(DateTime, nullable=True)
-    last_activity_at = Column(DateTime, nullable=True)
-    expires_at = Column(DateTime, nullable=False)
-    closed_at = Column(DateTime, nullable=True)
-    seed_event_id = Column(String, nullable=True)
-    last_event_id = Column(String, nullable=True)
-    provenance = Column(Text, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_admin_obligation_state_chat", "source", "chat_identifier"),
-        Index("ix_admin_obligation_state_expires", "expires_at"),
-    )
+    # The owner's name for the device ("Work MacBook Pro"); wins over device_name (2026-10-26)
+    alias = Column(String(120), nullable=True)
+    # 2026-12-29, services/device_service.py. owner | house; NULL = by its kind
+    owner = Column(String(20), nullable=True)
+    account = Column(String(80), nullable=True)              # who is signed in on that computer (its last beacon)
+    set_place = Column(String(300), nullable=True)           # where a screen that doesn't move stands
+    sharing = Column(String(10), nullable=True)              # on | paused | off (NULL)
+    paused_until = Column(DateTime, nullable=True)           # NULL while paused = until resumed
+    sharing_changed_at = Column(DateTime, nullable=True)
+    apns_token = Column(String(200), nullable=True)          # for a silent "where are you now", nothing else
+    apns_topic = Column(String(120), nullable=True)
+    apns_env = Column(String(20), nullable=True)
+    lat = Column(Float, nullable=True)                       # the latest fix only
+    lon = Column(Float, nullable=True)
+    accuracy_m = Column(Float, nullable=True)
+    place = Column(String(300), nullable=True)               # named on the device
+    fix_at = Column(DateTime, nullable=True)
+    received_at = Column(DateTime, nullable=True)
 
 
 class ContactIdentityAliasModel(Base):
@@ -772,10 +734,8 @@ class ContactIdentityAliasModel(Base):
 
 
 class HeartbeatFeedbackModel(Base):
-    """The owner's verdict on a heartbeat decision, from the heartbeat digest view.
-
-    Not yet consumed by triage; see services/heartbeat_feedback_service.py.
-    """
+    """What the owner said of a heartbeat decision while they were asked to grade
+    them. Nothing asks since 2026-12-21, or reads it; the rows stay."""
     __tablename__ = "heartbeat_feedback"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -784,29 +744,6 @@ class HeartbeatFeedbackModel(Base):
     triage_status = Column(String(20), nullable=True)
     contact_key = Column(String(255), nullable=True, index=True)
     note = Column(Text, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class TriageResultModel(Base):
-    """Results of each heartbeat triage cycle."""
-    __tablename__ = "triage_results"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    cycle_number = Column(Integer, nullable=False)
-    events_total = Column(Integer, default=0)
-    events_rule_filtered = Column(Integer, default=0)
-    events_dismissed = Column(Integer, default=0)
-    events_noted = Column(Integer, default=0)
-    events_acted = Column(Integer, default=0)
-    events_escalated = Column(Integer, default=0)
-    layer_reached = Column(Integer, default=1)
-    classification = Column(Text, nullable=True)
-    digest_tokens = Column(Integer, default=0)
-    haiku_input_tokens = Column(Integer, default=0)
-    haiku_output_tokens = Column(Integer, default=0)
-    sonnet_wakes = Column(Integer, default=0)
-    duration_ms = Column(Integer, default=0)
-    summary = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
 
@@ -970,7 +907,7 @@ class HeartbeatConfigModel(Base):
     # Reading every iMessage on this Mac is opt-in (needs Full Disk Access
     # for chat.db): off until the owner turns Listening on.
     imessage_enabled = Column(Boolean, default=False)
-    imessage_poll_seconds = Column(Integer, default=10)
+    imessage_poll_seconds = Column(Integer, default=3)
     calendar_enabled = Column(Boolean, default=False)
     calendar_poll_seconds = Column(Integer, default=300)
     calendar_lookahead_minutes = Column(Integer, default=30)
@@ -1021,550 +958,6 @@ class MemoryEnrichmentModel(Base):
     query_source = Column(String, nullable=True)
     score = Column(Float, default=0.0)
     consumed = Column(Boolean, default=False)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class HeartbeatFalseDismissalSignalModel(Base):
-    """Recorded when an auto-dismissed inbound later gets an outbound reply
-    in the same chat within the configured review window."""
-    __tablename__ = "heartbeat_false_dismissal_signals"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    chat_identifier = Column(String(255), nullable=False, index=True)
-    normalized_chat_key = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True)
-    contact_name = Column(String(255), nullable=True)
-    dismissed_event_id = Column(String, nullable=False, unique=True, index=True)
-    reply_event_id = Column(String, nullable=False, index=True)
-    dismissed_at = Column(DateTime, nullable=False)
-    reply_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-
-
-class HeartbeatChatBackoffModel(Base):
-    """Rolling per-chat false-dismissal counts used to soften future dismissals."""
-    __tablename__ = "heartbeat_chat_backoffs"
-
-    chat_identifier = Column(String(255), primary_key=True)
-    rolling_false_dismissal_count = Column(Integer, default=0)
-    last_false_dismissal_at = Column(DateTime, nullable=True)
-    last_reply_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatAdaptiveDismissalCounterModel(Base):
-    """Persisted dismiss→reply counters keyed by chat when possible, else sender."""
-    __tablename__ = "heartbeat_adaptive_dismissal_counters"
-
-    counter_key = Column(String(255), primary_key=True)
-    key_type = Column(String(20), nullable=False)  # "chat_identifier" | "sender"
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    dismissed_but_replied_count = Column(Integer, default=0, nullable=False)
-    last_dismissed_at = Column(DateTime, nullable=True)
-    last_reply_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatContactAffinityModel(Base):
-    """Rolling per-contact dismiss audit counters keyed by normalized chat identifier."""
-    __tablename__ = "heartbeat_contact_affinity"
-
-    contact_key = Column(String(255), primary_key=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    dismissed_but_replied_count = Column(Integer, default=0, nullable=False)
-    audited_dismissal_count = Column(Integer, default=0, nullable=False)
-    reply_after_dismiss_count = Column(Integer, default=0, nullable=False)
-    reply_after_dismiss_rate = Column(Float, default=0.0, nullable=False)
-    keep_prior_score = Column(Float, default=0.0, nullable=False)
-    reply_propensity_inbound_count = Column(Integer, default=0, nullable=False)
-    reply_propensity_replied_count = Column(Integer, default=0, nullable=False)
-    reply_propensity_raw_rate = Column(Float, default=0.0, nullable=False)
-    reply_propensity_smoothed_rate = Column(Float, default=0.0, nullable=False)
-    reply_propensity_boost = Column(Float, default=0.0, nullable=False)
-    last_mismatch_at = Column(DateTime, nullable=True)
-    last_audited_at = Column(DateTime, nullable=True)
-    last_reply_at = Column(DateTime, nullable=True)
-    reply_propensity_computed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatContactTriageCalibrationModel(Base):
-    """Per-contact matured triage outcomes used to calibrate future dismisses."""
-    __tablename__ = "heartbeat_contact_triage_calibration"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    contact_key = Column(String(255), nullable=False, index=True)
-    person_key = Column(String(255), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    event_id = Column(String, nullable=False, unique=True, index=True)
-    triage_status = Column(String(40), nullable=False)
-    outcome = Column(String(80), nullable=False, index=True)
-    user_replied = Column(Boolean, default=False, nullable=False)
-    event_at = Column(DateTime, nullable=False, index=True)
-    outcome_at = Column(DateTime, nullable=False, index=True)
-    reply_event_id = Column(String, nullable=True)
-    reply_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatDismissCalibrationProfileModel(Base):
-    """Compact rolling false-dismiss profile keyed by person, then chat/contact."""
-    __tablename__ = "heartbeat_dismiss_calibration_profiles"
-
-    profile_key = Column(String(255), primary_key=True)
-    key_type = Column(String(40), nullable=False)  # "person" | "chat"
-    person_key = Column(String(255), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    dismiss_false_positive_count = Column(Integer, default=0, nullable=False)
-    dismiss_true_negative_count = Column(Integer, default=0, nullable=False)
-    decayed_false_positive_count = Column(Float, default=0.0, nullable=False)
-    decayed_true_negative_count = Column(Float, default=0.0, nullable=False)
-    recent_false_dismiss_rate = Column(Float, default=0.0, nullable=False)
-    message_volume = Column(Integer, default=0, nullable=False)
-    last_false_dismiss_at = Column(DateTime, nullable=True)
-    last_outcome_at = Column(DateTime, nullable=True)
-    active_calibration_until = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatContactShorthandProfileModel(Base):
-    """Bounded per-contact profile for compressed result/update shorthand."""
-    __tablename__ = "heartbeat_contact_shorthand_profiles"
-
-    profile_key = Column(String(255), primary_key=True)
-    pattern_key = Column(String(80), primary_key=True)
-    key_type = Column(String(40), nullable=False)  # "person" | "chat"
-    person_key = Column(String(255), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    positive_count = Column(Integer, default=0, nullable=False)
-    negative_count = Column(Integer, default=0, nullable=False)
-    decayed_positive_count = Column(Float, default=0.0, nullable=False)
-    decayed_negative_count = Column(Float, default=0.0, nullable=False)
-    confidence = Column(Float, default=0.0, nullable=False)
-    feature_counts = Column(Text, nullable=True)
-    exemplar_tokens = Column(Text, nullable=True)
-    last_positive_at = Column(DateTime, nullable=True)
-    last_negative_at = Column(DateTime, nullable=True)
-    last_observed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatReciprocityStyleProfileModel(Base):
-    """Rolling per-contact/class profile for low-content social closures."""
-    __tablename__ = "heartbeat_reciprocity_style_profiles"
-
-    profile_key = Column(String(255), primary_key=True)
-    ack_class = Column(String(40), primary_key=True)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    decayed_observed_count = Column(Float, default=0.0, nullable=False)
-    decayed_replied_count = Column(Float, default=0.0, nullable=False)
-    smoothed_reply_rate = Column(Float, default=0.0, nullable=False)
-    raw_observed_count = Column(Integer, default=0, nullable=False)
-    raw_replied_count = Column(Integer, default=0, nullable=False)
-    decayed_recent_thread_observed_count = Column(Float, default=0.0, nullable=False)
-    decayed_recent_thread_replied_count = Column(Float, default=0.0, nullable=False)
-    raw_recent_thread_observed_count = Column(Integer, default=0, nullable=False)
-    raw_recent_thread_replied_count = Column(Integer, default=0, nullable=False)
-    last_observed_at = Column(DateTime, nullable=True)
-    last_replied_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatSenderReplyAfterDismissModel(Base):
-    """Small per-sender counter for dismissed inbound messages the user later replied to.
-
-    ``decayed_count`` is maintained with exponential time decay when new feedback
-    arrives and when profiles are loaded for triage.
-    """
-    __tablename__ = "heartbeat_sender_reply_after_dismiss"
-
-    sender_key = Column(String(255), primary_key=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    decayed_count = Column(Float, default=0.0, nullable=False)
-    event_count = Column(Integer, default=0, nullable=False)
-    last_event_at = Column(DateTime, nullable=True)
-    last_dismissed_at = Column(DateTime, nullable=True)
-    last_reply_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatServiceInteractionProfileModel(Base):
-    """Compact per-service sender profile for transactional reply prompts."""
-    __tablename__ = "heartbeat_service_interaction_profiles"
-
-    service_key = Column(String(255), primary_key=True)
-    key_type = Column(String(40), nullable=False)
-    source = Column(String(50), nullable=True)
-    sender = Column(String(255), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    service_category = Column(String(80), nullable=True)
-    known_transactional_sender = Column(Boolean, default=False, nullable=False)
-    transactional_prompt_count = Column(Integer, default=0, nullable=False)
-    actioned_prompt_count = Column(Integer, default=0, nullable=False)
-    reply_prompt_rate = Column(Float, default=0.0, nullable=False)
-    last_prompt_at = Column(DateTime, nullable=True)
-    last_actioned_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatConversationalArchetypeProfileModel(Base):
-    """Small rolling profile of inbound message styles the user tends to reply to."""
-    __tablename__ = "heartbeat_conversational_archetype_profiles"
-
-    contact_key = Column(String(255), primary_key=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    sample_count = Column(Integer, default=0, nullable=False)
-    profile_json = Column(Text, nullable=True)
-    archetype_counts_json = Column(Text, nullable=True)
-    last_replied_at = Column(DateTime, nullable=True)
-    computed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatInteractionStyleProfileModel(Base):
-    """Bounded per-chat/contact profile of reportive styles the owner tends to answer."""
-    __tablename__ = "heartbeat_interaction_style_profiles"
-
-    profile_key = Column(String(255), primary_key=True)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    raw_replied_count = Column(Integer, default=0, nullable=False)
-    raw_ignored_count = Column(Integer, default=0, nullable=False)
-    profile_json = Column(Text, nullable=True)
-    class_counts_json = Column(Text, nullable=True)
-    artifact_terms_json = Column(Text, nullable=True)
-    computed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatReplyExpectationProfileModel(Base):
-    """Compact reply-expectation profile keyed by stable contact and channel."""
-    __tablename__ = "heartbeat_reply_expectation_profiles"
-
-    profile_key = Column(String(320), primary_key=True)
-    stable_contact_key = Column(String(255), nullable=False, index=True)
-    channel_type = Column(String(40), nullable=False, index=True)
-    thread_context_key = Column(String(255), nullable=True, index=True)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    observed_inbound_count = Column(Integer, default=0, nullable=False)
-    replied_inbound_count = Column(Integer, default=0, nullable=False)
-    decayed_observed_count = Column(Float, default=0.0, nullable=False)
-    decayed_replied_count = Column(Float, default=0.0, nullable=False)
-    reply_rate = Column(Float, default=0.0, nullable=False)
-    median_reply_latency_minutes = Column(Float, nullable=True)
-    terse_confirmation_observed_count = Column(Integer, default=0, nullable=False)
-    terse_confirmation_replied_count = Column(Integer, default=0, nullable=False)
-    terse_confirmation_reply_rate = Column(Float, default=0.0, nullable=False)
-    ack_based_rate = Column(Float, default=0.0, nullable=False)
-    active_coordination_score = Column(Float, default=0.0, nullable=False)
-    mismatch_count = Column(Integer, default=0, nullable=False)
-    expectation_score = Column(Float, default=0.0, nullable=False)
-    profile_json = Column(Text, nullable=True)
-    last_observed_at = Column(DateTime, nullable=True)
-    last_replied_at = Column(DateTime, nullable=True)
-    computed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_hb_reply_expectation_contact_channel", "stable_contact_key", "channel_type"),
-        Index("ix_hb_reply_expectation_contact_context", "stable_contact_key", "thread_context_key"),
-    )
-
-
-class HeartbeatEngagementProfileModel(Base):
-    """Compact contact/chat engagement prior used as a bounded triage input."""
-    __tablename__ = "heartbeat_engagement_profiles"
-
-    profile_key = Column(String(320), primary_key=True)
-    stable_contact_key = Column(String(255), nullable=False, index=True)
-    channel_type = Column(String(40), nullable=False, index=True)
-    thread_context_key = Column(String(255), nullable=True, index=True)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    observed_inbound_count = Column(Integer, default=0, nullable=False)
-    replied_inbound_count = Column(Integer, default=0, nullable=False)
-    decayed_observed_count = Column(Float, default=0.0, nullable=False)
-    decayed_replied_count = Column(Float, default=0.0, nullable=False)
-    reply_rate = Column(Float, default=0.0, nullable=False)
-    decayed_reply_rate = Column(Float, default=0.0, nullable=False)
-    median_reply_latency_minutes = Column(Float, nullable=True)
-    dismissed_observed_count = Column(Integer, default=0, nullable=False)
-    dismissed_then_replied_count = Column(Integer, default=0, nullable=False)
-    dismissed_then_replied_fraction = Column(Float, default=0.0, nullable=False)
-    thread_participation_breadth = Column(Integer, default=0, nullable=False)
-    context_signal_count = Column(Integer, default=0, nullable=False)
-    context_signal_replied_count = Column(Integer, default=0, nullable=False)
-    context_signal_reply_rate = Column(Float, default=0.0, nullable=False)
-    interpersonal_signal_count = Column(Integer, default=0, nullable=False)
-    interpersonal_signal_replied_count = Column(Integer, default=0, nullable=False)
-    interpersonal_signal_reply_rate = Column(Float, default=0.0, nullable=False)
-    engagement_score = Column(Float, default=0.0, nullable=False)
-    sufficient_evidence = Column(Boolean, default=False, nullable=False)
-    reset_generation = Column(Integer, default=0, nullable=False)
-    profile_json = Column(Text, nullable=True)
-    last_observed_at = Column(DateTime, nullable=True)
-    last_replied_at = Column(DateTime, nullable=True)
-    computed_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_hb_engagement_contact_channel", "stable_contact_key", "channel_type"),
-        Index("ix_hb_engagement_contact_context", "stable_contact_key", "thread_context_key"),
-    )
-
-
-class CommunicationStyleProfileModel(Base):
-    """Compact observable communication-format preferences for drafting."""
-    __tablename__ = "communication_style_profiles"
-
-    profile_key = Column(String(255), primary_key=True)
-    person_key = Column(String(160), nullable=False, index=True)
-    channel_type = Column(String(40), nullable=False, index=True)
-    interaction_context = Column(String(80), nullable=False, default="general", index=True)
-    contact_name = Column(String(255), nullable=True)
-    style_profile_json = Column(Text, nullable=True)
-    evidence_confidence = Column(Float, default=0.0, nullable=False)
-    raw_evidence_count = Column(Integer, default=0, nullable=False)
-    decayed_evidence_count = Column(Float, default=0.0, nullable=False)
-    last_confirmed_at = Column(DateTime, nullable=True)
-    provenance_json = Column(Text, nullable=True)
-    computed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_comm_style_person_channel", "person_key", "channel_type"),
-        Index("ix_comm_style_person_context", "person_key", "interaction_context"),
-    )
-
-
-class CommunicationPreferenceRecordModel(Base):
-    """Explicit stakeholder communication preferences and constraints.
-
-    Unlike communication style profiles, these rows are only created from
-    direct instruction/preference language and are used as bounded drafting
-    guidance, not autonomous permission.
-    """
-    __tablename__ = "communication_preference_records"
-
-    preference_id = Column(String(320), primary_key=True)
-    stakeholder = Column(String(255), nullable=False, index=True)
-    scope = Column(String(40), nullable=False, index=True)
-    scope_key = Column(String(255), nullable=True, index=True)
-    preference_type = Column(String(40), nullable=False, index=True)
-    preference_value = Column(Text, nullable=False)
-    conditions = Column(Text, nullable=True)
-    applies_to_recipient_classes = Column(Text, nullable=True)
-    status = Column(String(20), default="active", nullable=False, index=True)
-    strength = Column(String(24), default="medium", nullable=False)
-    confidence = Column(Float, default=0.0, nullable=False)
-    evidence_count = Column(Integer, default=1, nullable=False)
-    provenance = Column(Text, nullable=True)
-    first_seen_at = Column(DateTime, nullable=False, server_default=func.now())
-    last_confirmed_at = Column(DateTime, nullable=False, server_default=func.now(), index=True)
-    superseded_by = Column(String(320), nullable=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_comm_pref_stakeholder_scope_active", "stakeholder", "scope", "scope_key", "last_confirmed_at",
-              postgresql_where=text("status = 'active'")),
-        Index("ix_comm_pref_type_active", "preference_type", "confidence",
-              postgresql_where=text("status = 'active'")),
-    )
-
-
-class HeartbeatContactExemplarModel(Base):
-    """Compact per-contact examples of dismissed messages the owner later answered."""
-    __tablename__ = "heartbeat_contact_exemplars"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    contact_key = Column(String(255), nullable=False, index=True)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    event_id = Column(String, nullable=False, unique=True, index=True)
-    polarity = Column(String(16), nullable=False, index=True)
-    normalized_text = Column(Text, nullable=False)
-    token_features_json = Column(Text, nullable=True)
-    rare_terms_json = Column(Text, nullable=True)
-    phrase_features_json = Column(Text, nullable=True)
-    shape_json = Column(Text, nullable=True)
-    thread_topic_terms_json = Column(Text, nullable=True)
-    event_at = Column(DateTime, nullable=False, index=True)
-    outcome_at = Column(DateTime, nullable=False, index=True)
-    reply_event_id = Column(String, nullable=True)
-    reply_at = Column(DateTime, nullable=True)
-    weight = Column(Float, default=1.0, nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class HeartbeatContactTopicAffinityModel(Base):
-    """Bounded per-contact topic clusters the owner tends to answer despite low salience."""
-    __tablename__ = "heartbeat_contact_topic_affinity"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    contact_key = Column(String(255), nullable=False, index=True)
-    topic_key = Column(String(255), nullable=False, index=True)
-    topic_type = Column(String(40), nullable=False, index=True)
-    label = Column(String(255), nullable=False)
-    person_key = Column(String(160), nullable=True, index=True)
-    chat_identifier = Column(String(255), nullable=True, index=True)
-    sender = Column(String(255), nullable=True, index=True)
-    contact_name = Column(String(255), nullable=True)
-    positive_count = Column(Integer, default=0, nullable=False)
-    negative_count = Column(Integer, default=0, nullable=False)
-    decayed_positive_count = Column(Float, default=0.0, nullable=False)
-    decayed_negative_count = Column(Float, default=0.0, nullable=False)
-    reply_rate = Column(Float, default=0.0, nullable=False)
-    baseline_reply_rate = Column(Float, default=0.0, nullable=False)
-    confidence = Column(Float, default=0.0, nullable=False)
-    last_observed_at = Column(DateTime, nullable=True)
-    last_positive_at = Column(DateTime, nullable=True)
-    last_negative_at = Column(DateTime, nullable=True)
-    active_window_json = Column(Text, nullable=True)
-    seasonality_json = Column(Text, nullable=True)
-    examples_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, server_default=func.now(), index=True)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-    __table_args__ = (
-        Index("ix_heartbeat_contact_topic_affinity_contact_topic", "contact_key", "topic_key", unique=True),
-    )
-
-
-class GraphIngestQueueModel(Base):
-    """Queue for the out-of-process Graphiti worker (C Phase 2 v2).
-
-    The main backend INSERTs a row here whenever ``store_memory`` fires
-    (dual-write). The separate ``graph-worker`` LaunchAgent polls this
-    table, runs Graphiti's add_episode in its own Python interpreter,
-    and marks rows processed. If the worker segfaults (Kuzu/torch C
-    crash), only the worker respawns — the backend is untouched.
-    """
-    __tablename__ = "graph_ingest_queue"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    memory_id = Column(String, nullable=False, index=True)
-    content = Column(Text, nullable=False)
-    source_description = Column(Text, nullable=True)
-    reference_time = Column(DateTime, nullable=True)
-    status = Column(String(20), default="pending", index=True)  # pending/processing/done/failed
-    attempts = Column(Integer, default=0)
-    error_msg = Column(Text, nullable=True)
-    enqueued_at = Column(DateTime, server_default=func.now(), index=True)
-    processed_at = Column(DateTime, nullable=True)
-
-    __table_args__ = (
-        # Cheap partial index for the worker's "grab the oldest pending
-        # row" query — avoids scanning done/failed rows.
-        Index(
-            'ix_graph_ingest_queue_pending',
-            'enqueued_at',
-            postgresql_where=text("status = 'pending'"),
-        ),
-    )
-
-
-class MemoryConnectionModel(Base):
-    """Links between related memories discovered by consolidation."""
-    __tablename__ = "memory_connections"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    memory_id_a = Column(String, nullable=False, index=True)
-    memory_id_b = Column(String, nullable=False, index=True)
-    connection_type = Column(String, nullable=False)  # same_person, same_topic, same_event, related
-    strength = Column(Float, default=0.5)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class MemoryFlagModel(Base):
-    """Flags for memory quality issues (contradictions, staleness, etc.)."""
-    __tablename__ = "memory_flags"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    memory_id = Column(String, nullable=False, index=True)
-    flag_type = Column(String, nullable=False)  # contradiction, low_confidence, stale
-    description = Column(Text, nullable=False)
-    related_memory_id = Column(String, nullable=True)
-    resolved = Column(Boolean, default=False)
-    resolved_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class ConsolidationCycleModel(Base):
-    """Metrics for each consolidation cycle run."""
-    __tablename__ = "consolidation_cycles"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    memories_reviewed = Column(Integer, default=0)
-    clusters_found = Column(Integer, default=0)
-    connections_created = Column(Integer, default=0)
-    flags_created = Column(Integer, default=0)
-    contradictions_found = Column(Integer, default=0)
-    merges_performed = Column(Integer, default=0)
-    promotions = Column(Integer, default=0)
-    haiku_calls = Column(Integer, default=0)
-    duration_ms = Column(Integer, default=0)
-    created_at = Column(DateTime, server_default=func.now())
-
-
-class ConsolidationConfigModel(Base):
-    """Configuration for the memory consolidation service."""
-    __tablename__ = "consolidation_config"
-
-    id = Column(String, primary_key=True, default="default")
-    enabled = Column(Boolean, default=True)
-    interval_seconds = Column(Integer, default=3600)
-    lookback_hours = Column(Integer, default=2)
-    # Cost caps — prevent runaway LLM spend / O(n^2) pair work when a cycle
-    # sees a lot of related memories. See Track A3 in the dreaming redesign.
-    max_cluster_size = Column(Integer, default=20)
-    max_pairs_per_cluster = Column(Integer, default=30)
-    max_llm_calls_per_cycle = Column(Integer, default=15)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
-class ClaudeCodeSessionModel(Base):
-    """Claude Code session records."""
-    __tablename__ = "claude_code_sessions"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    conversation_id = Column(String, nullable=True, index=True)
-    task = Column(Text, nullable=False)
-    status = Column(String, default="running")  # running, completed, failed, cancelled
-    cwd = Column(String, nullable=True)
-    output_summary = Column(Text, nullable=True)  # JSON
-    error = Column(Text, nullable=True)
-    started_at = Column(DateTime, server_default=func.now())
-    completed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
 
 
@@ -1665,10 +1058,74 @@ class LedgerEventModel(Base):
     created_at = Column(DateTime, server_default=func.now(), nullable=False, index=True)
 
 
+class OwnRuleVersionModel(Base):
+    """Every version of the words Edward runs on (2026-12-29,
+    ``services/own_rules.py``), never pruned. ``content`` NULL: back to the
+    text in his code, or gone."""
+    __tablename__ = "own_rule_versions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    rule = Column(String(300), nullable=False, index=True)
+    content = Column(Text, nullable=True)
+    why = Column(Text, nullable=False)
+    thread = Column(String(80), nullable=True)
+    default_sha = Column(String(16), nullable=True)
+    created_at = Column(DateTime, server_default=text("(now() at time zone 'utc')"), nullable=False)
+
+
+class WakeRecordModel(Base):
+    """What one wake thought, for its record in the flow (2026-12-26,
+    ``services/flow_service.py``): the reasoning summaries, what it did in
+    words, his whole closing note. One row per ``mind`` ledger row, pruned
+    with it (30 days). Secrets are scrubbed before it is written."""
+    __tablename__ = "wake_records"
+
+    ledger_id = Column(Integer, primary_key=True, autoincrement=False)
+    created_at = Column(DateTime, nullable=False, index=True)
+    woke_for = Column(Text, nullable=True)
+    thinking_json = Column(Text, nullable=False, default="[]")
+    did_json = Column(Text, nullable=False, default="[]")
+    closing = Column(Text, nullable=True)
+    tools_json = Column(Text, nullable=False, default="[]")
+    model = Column(String, nullable=True)
+    seconds = Column(Integer, nullable=True)
+
+
+class StoryModel(Base):
+    """One thing the flow's records are about, named by Edward
+    (2026-12-29, ``services/story_service.py``): "Cabin weekend", its icon,
+    and where it stands. ``scope`` is whose list it is in (owner)."""
+    __tablename__ = "stories"
+
+    id = Column(String(36), primary_key=True, default=lambda: uuid.uuid4().hex[:12])
+    scope = Column(String(16), nullable=False, default="owner", index=True)
+    title = Column(String(80), nullable=False)
+    icon = Column(String(24), nullable=False)
+    hue = Column(Integer, nullable=False, default=0)
+    line = Column(String(200), nullable=True)
+    # "edward": he named it himself, so filing leaves the name and icon.
+    set_by = Column(String(16), nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    at = Column(DateTime, nullable=False, index=True)  # its newest record
+
+
+class StoryRecordModel(Base):
+    """Which story a record of the flow is in. ``ref`` is the flow's own name
+    for it (``chat:<id>``, ``wake:<id>`` …)."""
+    __tablename__ = "story_records"
+
+    ref = Column(String(120), primary_key=True)
+    story_id = Column(String(36), nullable=False, index=True)  # "" = in none, it stands on its own
+    # The owner asked for something in it: a request, not only a chat.
+    asks = Column(Boolean, nullable=False, default=False)
+    stamp = Column(String(16), nullable=False)  # what it said when filed
+    at = Column(DateTime, nullable=False)
+
+
 class UserSignalModel(Base):
-    """The owner's implicit verdicts from the UI (a Today need acted on, an
-    action that failed, …). Small rows, allowlisted kinds, pruned with
-    the turn ledger."""
+    """What the owner did in the apps (a Today need acted on, an action that
+    failed, …). Small rows, allowlisted kinds, pruned with the turn
+    ledger."""
     __tablename__ = "user_signals"
 
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
@@ -1679,58 +1136,180 @@ class UserSignalModel(Base):
     created_at = Column(DateTime, server_default=func.now(), nullable=False, index=True)
 
 
-# --- codex call ledger (2026-09-24) ---
-# New tables only (create_all makes them and their indexes); no ALTERs.
+# --- pursuits: a goal he works at over days (2026-11-08) ---
+# A new table only (create_all makes it and its indexes); no ALTERs.
 
-class CodexCallModel(Base):
-    """One row per Codex HTTP request, success or failure — the spend
-    ledger (2026-09-24).
+class PursuitModel(Base):
+    """One thing Edward is working at over days, with a running log.
 
-    Written only by ``services/codex_call_ledger.py``: by
-    ``ChatCodexResponses`` for every request and by ``codex_cli_service``
-    for each ``codex exec`` turn (``turn_source="codex_exec"``). The quota
-    is one weekly window shared by every model; ``usage_events`` labelled
-    every turn ``chat`` and dropped cached and reasoning tokens, so nothing
-    said who spent it. No prompt or response text. Pruned with the turn
-    ledger (30 days)."""
-    __tablename__ = "codex_calls"
+    A task that loops and takes a while (tracking a price, say).
+    Everything before this was one turn long — a wake read its pack, acted and
+    forgot, and ``wake_me`` could bring him back at a time but not back to a
+    *thing*. The thing is this row: a goal, a cadence, a budget, and
+    ``notes_json``, his own stamped log, which is what he reads to pick the
+    work up where he left it.
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False, index=True)
-    purpose = Column(String(60), nullable=True)       # rate-gate caller label (build_background_llm / pick_caller)
-    priority = Column(String(20), nullable=True)      # interactive | triage | background (None: codex exec, ungated)
-    turn_source = Column(String(40), nullable=True)   # turn_ledger's source of the turn that caused the call
-    conversation_id = Column(String, nullable=True)
-    turn_id = Column(String(40), nullable=True)
-    model = Column(String(60), nullable=True)
-    effort = Column(String(20), nullable=True)
-    input_tokens = Column(Integer, nullable=True)     # includes cached_tokens
-    cached_tokens = Column(Integer, nullable=True)
-    output_tokens = Column(Integer, nullable=True)    # includes reasoning_tokens
-    reasoning_tokens = Column(Integer, nullable=True)
-    latency_ms = Column(Integer, nullable=True)
-    ttft_ms = Column(Integer, nullable=True)          # first answer delta (text or tool arguments)
-    status = Column(String(20), nullable=False, default="ok")  # ok | error | rate_limited | timeout | cancelled
-    error_class = Column(String(160), nullable=True)
-    http_status = Column(Integer, nullable=True)
+    The sweep (``*/5``, no model) finds the rows whose ``next_check_at`` has
+    passed and asks for one ``pursuit`` wake for all of them; it also closes
+    in code the ones that are out of deadline, budget or checks, so an
+    indefinite loop with indefinite tool usage cannot quietly spend a day's
+    cap. Logic in ``services/pursuit_logic.py`` (pure), I/O in
+    ``services/pursuit_service.py``, the tool in ``services/toolset/pursue.py``.
+
+    Never deleted by the sweep: a finished or abandoned pursuit keeps its log,
+    because what came of it is what he learns from (``services/outcomes.py``).
+    Naive UTC timestamps stamped from Python."""
+    __tablename__ = "pursuits"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    created_at = Column(DateTime, nullable=False, default=lambda: _utcnow_naive(), server_default=func.now())
+    updated_at = Column(DateTime, nullable=True)
+    # owner | edward — whose idea it was; the owner's are never closed by a wake.
+    created_by = Column(String(16), nullable=False, default="owner")
+    title = Column(String(120), nullable=False)
+    goal = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False, default="active", index=True)  # active|paused|done|given_up
+    cadence_seconds = Column(Integer, nullable=False, default=6 * 3600)
+    next_check_at = Column(DateTime, nullable=True, index=True)
+    last_check_at = Column(DateTime, nullable=True)
+    checks = Column(Integer, nullable=False, default=0)
+    max_checks = Column(Integer, nullable=False, default=200)
+    budget_usd = Column(Float, nullable=False, default=10.0)
+    spent_usd = Column(Float, nullable=False, default=0.0)
+    deadline = Column(DateTime, nullable=True)
+    # His stamped log, newest last, bounded by pursuit_logic.append_note.
+    notes_json = Column(Text, nullable=False, default="[]")
+    result = Column(Text, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    # The thread it was asked in, so a pursuit started in a ping can answer
+    # there; None means it reports through tell_owner and Today.
+    conversation_id = Column(String(64), nullable=True)
+    # What the loop watches (2026-11-11, ``services/watch_logic.py``): people,
+    # chats, mail senders, subjects, keywords — his own data. A stored event
+    # that matches goes on the log and makes the loop due.
+    watch_json = Column(Text, nullable=True)
+    # How many pursuits the wake at ``last_check_at`` was handed (
+    # 2026-12-19): the next look charges this pursuit that wake's
+    # ``llm_calls`` cost divided by it (``pursuit_service._wake_cost``).
+    look_share = Column(Integer, nullable=True)
+    # Per chat, how the watch's matches have gone (2026-12-19,
+    # ``watch_logic.churn_*``): after 3 wakes in a row that did nothing,
+    # that chat's matches come together, one wake every 3 h.
+    watch_churn_json = Column(Text, nullable=True)
+    # A goal, not only a reply-watcher (2026-12-19, ``pursuit_logic``
+    # ``clean_sources`` / ``upsert_counterparty``): where he looks (sites,
+    # chats, inboxes), who he is dealing with ({name, channel, state, offer,
+    # offer_usd, note, since, updated}; state contacted|replied|negotiating|
+    # holding|dropped), the most the owner will pay and on what terms, and the
+    # script jobs (scheduled event ids) it owns. NULL on older rows.
+    sources_json = Column(Text, nullable=True)
+    counterparties_json = Column(Text, nullable=True)
+    ceiling_usd = Column(Float, nullable=True)
+    terms = Column(Text, nullable=True)
+    jobs_json = Column(Text, nullable=True)
+    # What each owned script job last printed (2026-12-19,
+    # ``pursuit_logic.record_job_run``): {job id: {label, runs, last_run,
+    # exit, output, hash, changed_at}}. Only a change in it wakes him.
+    job_runs_json = Column(Text, nullable=True)
+    # Whose goal it is (2026-12-20): ``edward`` = something he wants
+    # for himself (learn a thing, make something, a project of his), ``owner``
+    # or NULL (older rows) = work for the owner. ``created_by`` is only whose idea
+    # it was: he starts many of the owner's errands himself.
+    owner = Column(String(16), nullable=True)
+    # What a hunt turned up for the owner (2026-12-20, ``pursuit_logic.upsert_find``):
+    # [{key, title, price, price_usd, market, market_usd, url, image, source,
+    # why, state: new|told|dismissed|gone, first_seen, updated}], ≤ 30.
+    finds_json = Column(Text, nullable=True)
+    # Who closed it (2026-12-21): ``owner`` (their word in a turn they asked,
+    # their page's Stop), ``edward`` (a wake's own done / give_up) or ``sweep``
+    # (out of budget, deadline or checks). NULL on open rows and older ones.
+    closed_by = Column(String(16), nullable=True)
+    # When the owner last heard about it: a reach naming it after an
+    # automatic stop, or the floor's plain note — the floor's "never twice".
+    last_told_at = Column(DateTime, nullable=True)
+    # A pause with an end (2026-12-21): the sweep makes it active and
+    # due at this time ("pause until January"). NULL = open-ended.
+    resume_at = Column(DateTime, nullable=True)
+    # Waiting on the owner (2026-12-21): the one question that blocks a
+    # step, ``{"question", "asked_at"}`` (Z-suffixed UTC) and, since
+    # 2026-12-21, its card: the note's ``id``, ``choices``, ``pick``, ``why``.
+    # NULL = nothing asked. His answer clears it.
+    waiting_json = Column(Text, nullable=True)
+    # How often the owner wants to hear (2026-12-21): their words ("every few
+    # days", "only when there's one to buy"). NULL = they said nothing.
+    updates = Column(Text, nullable=True)
+    # What he does next (2026-12-21): one line he sets with a note
+    # (``pursue(note, next_step=…)``), shown on the owner's page and Today. NULL =
+    # none said.
+    next_step = Column(Text, nullable=True)
 
 
-class LLMMeterSampleModel(Base):
-    """The Codex usage meter as a time series: each reading the rate gate
-    adopts (``x-codex-*`` headers or ``wham/usage``), at most one row a
-    minute per window. ``llm_rate_gate_state`` keeps only the latest; the
-    spend report regresses these deltas on ``codex_calls`` tokens. Pruned
-    with the turn ledger."""
-    __tablename__ = "llm_meter_samples"
-    __table_args__ = (Index("ix_llm_meter_samples_window_sampled_at", "window", "sampled_at"),)
+# --- phone calls ---
+# A new table only (create_all makes it and its indexes); no ALTERs.
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    sampled_at = Column(DateTime, nullable=False, index=True)
-    window = Column(String(20), nullable=False)       # primary | secondary
-    used_percent = Column(Float, nullable=False)
-    window_minutes = Column(Integer, nullable=True)
-    resets_at = Column(DateTime, nullable=True)
-    source = Column(String(20), nullable=False, default="headers")  # headers | wham
+class CallModel(Base):
+    """One phone call through ElevenLabs Agents: one Edward placed
+    (``services/call_service.py``: who, why, the conversation that asked) or
+    one that came in (``services/call_answer.py``), and what came back on the
+    signed post-call webhook — transcript, summary, duration, cost. Never deleted: what a call said is what the
+    follow-up reads. Naive UTC timestamps stamped from Python."""
+    __tablename__ = "calls"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    created_at = Column(DateTime, nullable=False, index=True, default=lambda: _utcnow_naive())
+    updated_at = Column(DateTime, nullable=True)
+    ended_at = Column(DateTime, nullable=True)
+    # starting | ringing | done | failed
+    status = Column(String(20), nullable=False, default="starting", index=True)
+    # ``inbound``: somebody rang him (2026-12-21); NULL: he placed it.
+    direction = Column(String(10), nullable=True)
+    to_number = Column(String(40), nullable=True)     # the other person's number, both ways
+    goal = Column(Text, nullable=True)
+    context = Column(Text, nullable=True)
+    max_minutes = Column(Integer, nullable=True)
+    conversation_id = Column(String, nullable=True, index=True)          # Edward's thread that asked
+    el_conversation_id = Column(String(80), nullable=True, index=True)   # ElevenLabs' conversation id
+    call_sid = Column(String(64), nullable=True)
+    call_result = Column(String(30), nullable=True)   # answered | voicemail | busy | no-answer | failed …
+    summary = Column(Text, nullable=True)
+    transcript_json = Column(Text, nullable=True)
+    # What he was asked and looked up while the line was open (2026-12-21,
+    # ``services/call_ask.py``): [{question, at_s, answer, failed, took_s, told}].
+    asks_json = Column(Text, nullable=True)
+    duration_s = Column(Integer, nullable=True)
+    cost_credits = Column(Float, nullable=True)       # ElevenLabs' metadata.cost
+    cost_usd = Column(Float, nullable=True)           # metadata.cost_fiat when present
+    cost_per_min_usd = Column(Float, nullable=True)
+    error = Column(Text, nullable=True)
+    # The ``call`` tool: his reason in his words, the turn's source,
+    # the wake and journal entry it ran in, the ping chat that asked (its
+    # stamp), and the one follow-up wake the result asked for.
+    reason = Column(Text, nullable=True)
+    source = Column(String(40), nullable=True)
+    wake_reason = Column(String(40), nullable=True)
+    thought_id = Column(String(64), nullable=True)
+    asked_json = Column(Text, nullable=True)
+    followup_event_id = Column(String(64), nullable=True)
+    followup_thought_id = Column(String(64), nullable=True)
+    polled_at = Column(DateTime, nullable=True)
+    # The pursuit it was for (``call(loop=…)``): its transcript lands
+    # on that log and makes it due instead of a separate wake. NULL = none.
+    pursuit_id = Column(String(36), nullable=True)
+    # Learning from calls (2026-12-20): his own review after the call
+    # (``call(action="review")``). ``verdict`` is what the owner marked while they
+    # was asked to; nothing asks or reads it since 2026-12-21.
+    goal_met = Column(Boolean, nullable=True)
+    lesson = Column(Text, nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    verdict = Column(String(8), nullable=True)        # right | wrong
+    verdict_at = Column(DateTime, nullable=True)
+    # Closing the loop (2026-12-21): when whoever asked (a ping's chat,
+    # The owner's chat, voice) was told what came of it, and how — ``thread``
+    # (his own words there), ``fallback`` (code's plain line after two
+    # silent wakes), ``next call <id8>`` (a call placed in the follow-up
+    # carries the duty). ``services/loop_close.py``.
+    reported_at = Column(DateTime, nullable=True)
+    report_via = Column(String(40), nullable=True)
 
 
 # --- the pay-per-token ledger (2026-10-10) ---
@@ -1741,10 +1320,8 @@ class LLMCallModel(Base):
     dollars — the ledger the daily spend cap reads
     (``services/llm_spend.py``; prices in ``services/llm_pricing.py``).
 
-    Under ``EDWARD_LLM_PROVIDER=anthropic`` there is no weekly window to
-    pace against: every token is paid from a prepaid balance, so the cap
-    sums ``cost_usd`` over the owner's local day and the credits view sums it
-    since the balance was bought. ``input_tokens`` is the uncached
+    Every token is paid from a prepaid balance; the credits view sums
+    ``cost_usd`` since the grant. ``input_tokens`` is the uncached
     remainder of the prompt (the API's meaning); ``output_tokens``
     includes ``thinking_tokens``. No prompt or response text.
     ``created_at`` is stamped in UTC by Python, never by the server. Kept
@@ -1756,7 +1333,7 @@ class LLMCallModel(Base):
     created_at = Column(DateTime, nullable=False, index=True)
     provider = Column(String(20), nullable=False, default="anthropic")
     model = Column(String(60), nullable=True)
-    purpose = Column(String(60), nullable=True)       # the spend label: mind:<reason>, pulse, surplus:<job>, turn:<source>, a caller
+    purpose = Column(String(60), nullable=True)       # the spend label: mind:<reason>, pulse, turn:<source>, a caller
     priority = Column(String(20), nullable=True)      # interactive | triage | background
     input_tokens = Column(Integer, nullable=False, default=0)        # uncached remainder
     cache_read_tokens = Column(Integer, nullable=False, default=0)
@@ -1772,6 +1349,39 @@ class LLMCallModel(Base):
     conversation_id = Column(String, nullable=True)
     turn_source = Column(String(40), nullable=True)   # turn_ledger's source of the turn that caused the call
     turn_id = Column(String(40), nullable=True)
+
+
+# --- the commitment ledger (memory redesign Phase 1, 2026-10-23) ---
+# A new table only (create_all makes it and its index); no ALTERs. A
+# commitment is something the owner owes or is owed — the real unit of noticing
+# (Dot's integrity check runs between two of these rows, not between two
+# paraphrased memories). In Phase 1 it is written log-only by
+# ``services/commitment_service.py``'s shadow extraction, alongside memory
+# extraction; the nightly closes the ones it can confirm done. Nothing here
+# ever mutates or deletes a memory row. ``source_ref`` is the same provenance
+# JSON the memory rows carry. Undo = ``DROP TABLE commitments``.
+
+class CommitmentModel(Base):
+    """One commitment the owner owns (or that someone owes them)."""
+    __tablename__ = "commitments"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    what = Column(Text, nullable=False)
+    owner = Column(String(40), nullable=False, default="owner", server_default="owner")
+    due = Column(DateTime, nullable=True)                         # naive UTC; nullable
+    source_ref = Column(JSONB, nullable=True)                     # provenance (turn, profile, ids)
+    status = Column(String(16), nullable=False, default="open",
+                    server_default="open")                        # open | done | dropped
+    created_at = Column(DateTime, nullable=False, default=_utcnow_naive, server_default=func.now())
+    updated_at = Column(DateTime, nullable=True, default=_utcnow_naive, onupdate=_utcnow_naive)
+    # Why and when it closed (2026-12-19): the janitor's and Edward's
+    # closes keep their reason on the row; nothing is deleted.
+    closed_reason = Column(Text, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("ix_commitments_status_due", "status", "due"),
+    )
 
 
 # --- taint and approvals (2026-09-24) ---
@@ -1802,31 +1412,10 @@ class PendingApprovalModel(Base):
     result_text = Column(Text, nullable=True)
 
 
-class OrchestratorTaskModel(Base):
-    """Tasks spawned by the orchestrator for parallel worker execution."""
-    __tablename__ = "orchestrator_tasks"
-
-    id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
-    parent_conversation_id = Column(String, nullable=False, index=True)
-    worker_conversation_id = Column(String, nullable=True, index=True)
-    task_description = Column(Text, nullable=False)
-    task_type = Column(String, default="internal_worker")  # internal_worker, cc_session
-    model = Column(String, default="gpt-5.6-terra")
-    status = Column(String, default="pending")  # pending, running, completed, failed, cancelled
-    context_mode = Column(String, default="scoped")  # full, scoped, none
-    context_data = Column(Text, nullable=True)  # JSON context for scoped mode
-    result_summary = Column(Text, nullable=True)
-    error = Column(Text, nullable=True)
-    timeout_seconds = Column(Integer, default=300)
-    cc_session_id = Column(String, nullable=True)  # Claude Code session ID if task_type=cc_session
-    started_at = Column(DateTime, nullable=True)
-    completed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, server_default=func.now())
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
 class GmailCredentialsModel(Base):
-    """OAuth credentials for Gmail API access."""
+    """One connected Gmail account (2026-12-20: one row per account;
+    the first account kept its ``id="default"`` row in place): its OAuth
+    tokens, history cursor, the owner's label for it and its last clean sync."""
     __tablename__ = "gmail_credentials"
 
     id = Column(String, primary_key=True, default="default")
@@ -1835,6 +1424,8 @@ class GmailCredentialsModel(Base):
     token_expiry = Column(DateTime, nullable=True)
     email_address = Column(String(255), nullable=True)
     last_history_id = Column(String(50), nullable=True)  # For incremental sync
+    label = Column(String(80), nullable=True)  # The owner's name for it ("work"); None = the address
+    last_sync_at = Column(DateTime, nullable=True)  # the listener's last clean poll (naive UTC)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -1997,19 +1588,6 @@ class ProactiveConfigModel(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
 
-class OrchestratorConfigModel(Base):
-    """Configuration for the orchestrator system."""
-    __tablename__ = "orchestrator_config"
-
-    id = Column(String, primary_key=True, default="default")
-    enabled = Column(Boolean, default=False)
-    max_concurrent_workers = Column(Integer, default=5)
-    max_concurrent_cc_sessions = Column(Integer, default=2)
-    default_worker_model = Column(String, default="gpt-5.6-terra")
-    default_worker_timeout = Column(Integer, default=300)
-    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
-
-
 class DisplayConfigModel(Base):
     """Always-on display tweaks (accent, time-of-day, panel toggles, etc.).
 
@@ -2104,7 +1682,7 @@ class CareEventModel(Base):
     id = Column(String, primary_key=True, default=lambda: str(uuid.uuid4()))
     care_item_id = Column(String, index=True, nullable=False)
     given_at = Column(DateTime, nullable=False, index=True)   # naive UTC
-    # Free text, not an enum: today it is "owner"/"rowan", but the pet
+    # Free text, not an enum: someone in the household today, but a pet
     # sitter needs to log too and shouldn't require a migration.
     given_by = Column(String)
     method = Column(String, default="tap")         # "tap" | "voice"
@@ -2114,13 +1692,13 @@ class CareEventModel(Base):
 
 
 class WishlistItemModel(Base):
-    """A feature Edward wants the owner to build (2026-09-12, replaces self-evolution).
+    """A change Edward means to make to himself (``services/wishlist_service.py``).
 
-    Edward logs what he wishes he could do — a tool he lacks, a recurring
-    failure a code change would fix, something that would help the owner — and
-    the owner reads the list in Settings → Work → Wishlist and moves items
-    through open → planned → building → done (or declined). The same wish
-    voiced again is merged: ``times_wanted`` counts how often it came up.
+    A tool he lacks, a recurring failure a code change would fix, something
+    that would help the owner, or what the owner asked for. He builds it himself
+    (``services/agents/``), which moves it open → building → done; the owner can
+    drop one (declined). The same wish voiced again is merged:
+    ``times_wanted`` counts how often it came up.
     """
     __tablename__ = "wishlist_items"
 
@@ -2135,6 +1713,11 @@ class WishlistItemModel(Base):
     times_wanted = Column(Integer, default=1)
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+    # (2026-12-20): the evidence ids a wish rests on (``obs:<id>``,
+    # ``fail:<ErrorClass>``, ``said:<what>``, ``note:<id>``, ``ledger:<id>``,
+    # from the nightly's failure facts).
+    evidence_json = Column(Text, nullable=True)
+    roadmap_id = Column(String(20), nullable=True)
 
 
 LLM_DB_ROLE = "edward_llm"
@@ -2220,6 +1803,61 @@ async def resync_sequences(conn=None) -> list[str]:
         return await _run(own)
 
 
+async def migrate_gmail_accounts(conn) -> None:
+    """``gmail_credentials`` becomes one row per account: additive
+    columns only. The single account's row (``id="default"``) keeps its
+    tokens and history cursor and stays the primary."""
+    for col in ("label VARCHAR(80)", "last_sync_at TIMESTAMP"):
+        await conn.execute(text(f"ALTER TABLE gmail_credentials ADD COLUMN IF NOT EXISTS {col}"))
+
+
+# (2026-12-20): the heartbeat sub-engine tables (batch A) and the old
+# triage cycles' tables. deleted every reader and writer; these were
+# quiet for 14 days or more when dropped. Archive their rows first with
+# backend/scripts/archive_batch_a.sh (its TABLES list is pinned to this one,
+# tests/test_batch_a_tables_dropped.py). The ten learned-profile
+# tables went on 2026-12-28.
+BATCH_A_DROPPED_TABLES = (
+    "heartbeat_service_interaction_profiles",
+    "heartbeat_chat_backoffs",
+    "coordination_thread_state",
+    "live_conversation_sessions",
+    "coordination_context_state",
+    "action_episode_tracker",
+    "communication_preference_records",
+    "heartbeat_reply_expectation_profiles",
+    "heartbeat_interaction_style_profiles",
+    "heartbeat_conversational_archetype_profiles",
+    "heartbeat_engagement_profiles",
+    "coordination_cases",
+    "admin_obligation_state",
+    "conversation_momentum_records",
+    "communication_style_profiles",
+    "heartbeat_chat_signals",
+    "heartbeat_chat_triage_feedback",
+    "triage_results",
+    "triage_decisions",
+    "heartbeat_contact_triage_calibration",
+    "heartbeat_false_dismissal_signals",
+    "heartbeat_contact_exemplars",
+    "heartbeat_contact_topic_affinity",
+    "heartbeat_contact_affinity",
+    "heartbeat_dismiss_calibration_profiles",
+    "heartbeat_adaptive_dismissal_counters",
+    "heartbeat_sender_reply_after_dismiss",
+    "heartbeat_reciprocity_style_profiles",
+    "heartbeat_contact_shorthand_profiles",
+)
+
+
+async def drop_batch_a_tables(conn) -> None:
+    """Idempotent: ``DROP TABLE IF EXISTS … CASCADE`` (no foreign key or
+    view touches them in production; CASCADE as the other retired drops)."""
+    await conn.execute(text(
+        "DROP TABLE IF EXISTS " + ", ".join(BATCH_A_DROPPED_TABLES) + " CASCADE"
+    ))
+
+
 async def init_db():
     """Initialize the database tables."""
     async with engine.begin() as conn:
@@ -2239,6 +1877,26 @@ async def init_db():
         # tries to insert against it (2026-09-07 — see resync_sequences).
         await resync_sequences(conn)
 
+        # Migration: several Gmail accounts (2026-12-20)
+        await migrate_gmail_accounts(conn)
+
+        # Migration: a closed commitment keeps why and when (2026-12-19)
+        for col in ("closed_reason TEXT", "closed_at TIMESTAMP"):
+            await conn.execute(text(f"ALTER TABLE commitments ADD COLUMN IF NOT EXISTS {col}"))
+
+        # Migration: the owner's names for their devices (2026-10-26)
+        await conn.execute(text("ALTER TABLE presence_beacons ADD COLUMN IF NOT EXISTS alias VARCHAR(120)"))
+        for column in ("owner VARCHAR(20)", "account VARCHAR(80)", "set_place VARCHAR(300)", "sharing VARCHAR(10)", "paused_until TIMESTAMP",
+                       "sharing_changed_at TIMESTAMP", "apns_token VARCHAR(200)", "apns_topic VARCHAR(120)",
+                       "apns_env VARCHAR(20)", "lat DOUBLE PRECISION", "lon DOUBLE PRECISION",
+                       "accuracy_m DOUBLE PRECISION", "place VARCHAR(300)", "fix_at TIMESTAMP",
+                       "received_at TIMESTAMP"):
+            await conn.execute(text(f"ALTER TABLE presence_beacons ADD COLUMN IF NOT EXISTS {column}"))
+
+        # Migration: the widget's picture mode (2026-10-24)
+        for col in ("picture_html TEXT", "picture_png BYTEA", "picture_note VARCHAR"):
+            await conn.execute(text(f"ALTER TABLE widget_state ADD COLUMN IF NOT EXISTS {col}"))
+
         # Migration: Add new columns to memories table if they don't exist
         await conn.execute(text("""
             ALTER TABLE memories ADD COLUMN IF NOT EXISTS user_id VARCHAR;
@@ -2252,7 +1910,7 @@ async def init_db():
         """))
         # Migration: Add temporal-edge columns (C Phase 1). NULL valid_until
         # means the belief is still valid; a non-NULL past timestamp means
-        # consolidation retired it.
+        # something retired it (decay, the sleep fold, a closed intention).
         await conn.execute(text("""
             ALTER TABLE memories ADD COLUMN IF NOT EXISTS valid_from TIMESTAMP;
         """))
@@ -2262,6 +1920,8 @@ async def init_db():
         await conn.execute(text("""
             CREATE INDEX IF NOT EXISTS ix_memories_valid_until ON memories(valid_until);
         """))
+        # Gone since 2026-12-21 (see MemoryModel); an older backup brings it back.
+        await conn.execute(text("DROP INDEX IF EXISTS ix_memories_embedding"))
         # Create index on user_id if it doesn't exist
         await conn.execute(text("""
             CREATE INDEX IF NOT EXISTS ix_memories_user_id ON memories(user_id);
@@ -2285,6 +1945,36 @@ async def init_db():
         # thought conversation is amnesiac the moment the owner types.
         await conn.execute(text("""
             ALTER TABLE conversations ADD COLUMN IF NOT EXISTS context_pack TEXT;
+        """))
+        # Migration: the owner's last words in a thread and when (2026-12-26). The
+        # turns still in the ledger say where they had written before, and the
+        # cards they answered what they said and what it was about.
+        await conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS owner_said TEXT"))
+        await conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS owner_said_at TIMESTAMP"))
+        await conn.execute(text("ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS ask_json TEXT"))
+        try:
+            async with conn.begin_nested():
+                await conn.execute(text("""
+                    UPDATE conversations c
+                    SET owner_said = left(a.said, 200), owner_said_at = a.at,
+                        title = CASE WHEN c.source IN ('edward_thought', 'scheduled_event')
+                                          AND coalesce(a.title, '') NOT IN ('', 'Edward')
+                                     THEN left(a.title, 100) ELSE c.title END
+                    FROM (SELECT DISTINCT ON (thread) * FROM (
+                              SELECT title, ask_json::json #>> '{answer,thread}' AS thread,
+                                     ask_json::json #>> '{answer,text}' AS said,
+                                     (ask_json::json #>> '{answer,at}')::timestamptz AT TIME ZONE 'UTC' AS at
+                              FROM edward_notes WHERE ask_json LIKE '{%"answer"%') n
+                          WHERE said IS NOT NULL AND at IS NOT NULL ORDER BY thread, at DESC) a
+                    WHERE a.thread = c.id AND c.owner_said_at IS NULL;
+                """))
+        except Exception as exc:  # noqa: BLE001 — an old answer that does not read costs only its row's words
+            print(f"[db] could not bring back {owner_name()}'s earlier answers: {type(exc).__name__}")
+        await conn.execute(text("""
+            UPDATE conversations c SET owner_said_at = t.at
+            FROM (SELECT conversation_id, max(started_at) AS at FROM turn_log
+                  WHERE source IN ('chat', 'voice') GROUP BY conversation_id) t
+            WHERE t.conversation_id = c.id AND c.owner_said_at IS NULL;
         """))
 
         # Migration: Add source column to conversations if it doesn't exist
@@ -2340,6 +2030,11 @@ async def init_db():
             ALTER TABLE settings ADD COLUMN IF NOT EXISTS password_hash VARCHAR;
         """))
 
+        # Migration: the identity prompt names the tool he has, not the one
+        # it replaced on 2026-10-11 (2026-12-21); the rest is the owner's own text
+        await conn.execute(text("UPDATE settings SET system_prompt = replace(system_prompt, 'schedule_event', "
+                                "'schedule') WHERE position('schedule_event' in system_prompt) > 0"))
+
         # Migration: Add provider column to settings if it doesn't exist
         await conn.execute(text("""
             ALTER TABLE settings ADD COLUMN IF NOT EXISTS provider VARCHAR DEFAULT 'anthropic';
@@ -2356,6 +2051,9 @@ async def init_db():
         await conn.execute(text("""
             ALTER TABLE settings ADD COLUMN IF NOT EXISTS timezone VARCHAR NOT NULL DEFAULT 'America/Chicago';
         """))
+        # Where the owner lives, said apart from the zone: a zone id names a
+        # city that may not be theirs.
+        await conn.execute(text("ALTER TABLE settings ADD COLUMN IF NOT EXISTS home_city VARCHAR"))
 
         # Push subscriptions table: index on endpoint for upsert operations
         await conn.execute(text("""
@@ -2393,59 +2091,6 @@ async def init_db():
         # Heartbeat: migration for allowed_senders column
         await conn.execute(text("""
             ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS allowed_senders TEXT;
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_coordination_thread_state_chat
-            ON coordination_thread_state(source, chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_coordination_thread_state_expires
-            ON coordination_thread_state(expires_at);
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS state_type VARCHAR(40);
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS open_question_present BOOLEAN NOT NULL DEFAULT FALSE;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS proposed_next_step TEXT;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS last_plan_change_at TIMESTAMP;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS awaiting_actor VARCHAR(20);
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS closure_evidence TEXT;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE coordination_thread_state ADD COLUMN IF NOT EXISTS confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0;
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_live_conversation_sessions_chat
-            ON live_conversation_sessions(source, chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_live_conversation_sessions_active_expires
-            ON live_conversation_sessions(session_active, expires_at);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_coordination_cases_chat_status
-            ON coordination_cases(source, chat_identifier, status);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_coordination_cases_expires
-            ON coordination_cases(expires_at);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_admin_obligation_state_chat
-            ON admin_obligation_state(source, chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_admin_obligation_state_expires
-            ON admin_obligation_state(expires_at);
         """))
         await conn.execute(text("""
             ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS dismiss_reply_review_enabled BOOLEAN DEFAULT true;
@@ -3179,7 +2824,7 @@ async def init_db():
             ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS imessage_enabled BOOLEAN DEFAULT false;
         """))
         await conn.execute(text("""
-            ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS imessage_poll_seconds INTEGER DEFAULT 10;
+            ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS imessage_poll_seconds INTEGER DEFAULT 3;
         """))
         await conn.execute(text("""
             ALTER TABLE heartbeat_config ADD COLUMN IF NOT EXISTS calendar_enabled BOOLEAN DEFAULT false;
@@ -3284,440 +2929,6 @@ async def init_db():
             CREATE INDEX IF NOT EXISTS idx_imessage_outgoing_sends_hash_time
             ON imessage_outgoing_sends(text_hash, sent_at);
         """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_false_dismissal_signals (
-                id VARCHAR PRIMARY KEY,
-                chat_identifier VARCHAR(255) NOT NULL,
-                normalized_chat_key VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                dismissed_event_id VARCHAR NOT NULL UNIQUE,
-                reply_event_id VARCHAR NOT NULL,
-                dismissed_at TIMESTAMP NOT NULL,
-                reply_at TIMESTAMP NOT NULL,
-                created_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_false_dismissal_chat_created
-            ON heartbeat_false_dismissal_signals(chat_identifier, created_at DESC);
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_false_dismissal_signals
-            ADD COLUMN IF NOT EXISTS normalized_chat_key VARCHAR(255);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_false_dismissal_normalized_chat_created
-            ON heartbeat_false_dismissal_signals(normalized_chat_key, created_at DESC);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_chat_backoffs (
-                chat_identifier VARCHAR(255) PRIMARY KEY,
-                rolling_false_dismissal_count INTEGER DEFAULT 0,
-                last_false_dismissal_at TIMESTAMP,
-                last_reply_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_adaptive_dismissal_counters (
-                counter_key VARCHAR(255) PRIMARY KEY,
-                key_type VARCHAR(20) NOT NULL,
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                dismissed_but_replied_count INTEGER NOT NULL DEFAULT 0,
-                last_dismissed_at TIMESTAMP,
-                last_reply_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_adaptive_dismissal_chat
-            ON heartbeat_adaptive_dismissal_counters(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_adaptive_dismissal_sender
-            ON heartbeat_adaptive_dismissal_counters(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_contact_affinity (
-                contact_key VARCHAR(255) PRIMARY KEY,
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                dismissed_but_replied_count INTEGER NOT NULL DEFAULT 0,
-                audited_dismissal_count INTEGER NOT NULL DEFAULT 0,
-                reply_after_dismiss_count INTEGER NOT NULL DEFAULT 0,
-                reply_after_dismiss_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                keep_prior_score DOUBLE PRECISION NOT NULL DEFAULT 0,
-                reply_propensity_inbound_count INTEGER NOT NULL DEFAULT 0,
-                reply_propensity_replied_count INTEGER NOT NULL DEFAULT 0,
-                reply_propensity_raw_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                reply_propensity_smoothed_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                reply_propensity_boost DOUBLE PRECISION NOT NULL DEFAULT 0,
-                last_mismatch_at TIMESTAMP,
-                last_audited_at TIMESTAMP,
-                last_reply_at TIMESTAMP,
-                reply_propensity_computed_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS audited_dismissal_count INTEGER NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_after_dismiss_count INTEGER NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_contact_triage_calibration (
-                id VARCHAR PRIMARY KEY,
-                contact_key VARCHAR(255) NOT NULL,
-                person_key VARCHAR(255),
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                event_id VARCHAR NOT NULL UNIQUE,
-                triage_status VARCHAR(40) NOT NULL,
-                outcome VARCHAR(80) NOT NULL,
-                user_replied BOOLEAN NOT NULL DEFAULT false,
-                event_at TIMESTAMP NOT NULL,
-                outcome_at TIMESTAMP NOT NULL,
-                reply_event_id VARCHAR,
-                reply_at TIMESTAMP,
-                created_at TIMESTAMP DEFAULT NOW(),
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_contact_key
-            ON heartbeat_contact_triage_calibration(contact_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_person_key
-            ON heartbeat_contact_triage_calibration(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_event_id
-            ON heartbeat_contact_triage_calibration(event_id);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_outcome
-            ON heartbeat_contact_triage_calibration(outcome);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_event_at
-            ON heartbeat_contact_triage_calibration(event_at);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_triage_calibration_outcome_at
-            ON heartbeat_contact_triage_calibration(outcome_at);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_dismiss_calibration_profiles (
-                profile_key VARCHAR(255) PRIMARY KEY,
-                key_type VARCHAR(40) NOT NULL,
-                person_key VARCHAR(255),
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                dismiss_false_positive_count INTEGER NOT NULL DEFAULT 0,
-                dismiss_true_negative_count INTEGER NOT NULL DEFAULT 0,
-                decayed_false_positive_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_true_negative_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                recent_false_dismiss_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                message_volume INTEGER NOT NULL DEFAULT 0,
-                last_false_dismiss_at TIMESTAMP,
-                last_outcome_at TIMESTAMP,
-                active_calibration_until TIMESTAMP,
-                created_at TIMESTAMP DEFAULT NOW(),
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_dismiss_calibration_person_key
-            ON heartbeat_dismiss_calibration_profiles(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_dismiss_calibration_chat_identifier
-            ON heartbeat_dismiss_calibration_profiles(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_dismiss_calibration_sender
-            ON heartbeat_dismiss_calibration_profiles(sender);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_dismiss_calibration_active_until
-            ON heartbeat_dismiss_calibration_profiles(active_calibration_until);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_reciprocity_style_profiles (
-                profile_key VARCHAR(255) NOT NULL,
-                ack_class VARCHAR(40) NOT NULL,
-                person_key VARCHAR(160),
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                decayed_observed_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_replied_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                smoothed_reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                raw_observed_count INTEGER NOT NULL DEFAULT 0,
-                raw_replied_count INTEGER NOT NULL DEFAULT 0,
-                decayed_recent_thread_observed_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_recent_thread_replied_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                raw_recent_thread_observed_count INTEGER NOT NULL DEFAULT 0,
-                raw_recent_thread_replied_count INTEGER NOT NULL DEFAULT 0,
-                last_observed_at TIMESTAMP,
-                last_replied_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW(),
-                PRIMARY KEY (profile_key, ack_class)
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reciprocity_style_person
-            ON heartbeat_reciprocity_style_profiles(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reciprocity_style_chat
-            ON heartbeat_reciprocity_style_profiles(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reciprocity_style_sender
-            ON heartbeat_reciprocity_style_profiles(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_reply_expectation_profiles (
-                profile_key VARCHAR(320) PRIMARY KEY,
-                stable_contact_key VARCHAR(255) NOT NULL,
-                channel_type VARCHAR(40) NOT NULL,
-                thread_context_key VARCHAR(255),
-                person_key VARCHAR(160),
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                observed_inbound_count INTEGER NOT NULL DEFAULT 0,
-                replied_inbound_count INTEGER NOT NULL DEFAULT 0,
-                decayed_observed_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_replied_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                median_reply_latency_minutes DOUBLE PRECISION,
-                terse_confirmation_observed_count INTEGER NOT NULL DEFAULT 0,
-                terse_confirmation_replied_count INTEGER NOT NULL DEFAULT 0,
-                terse_confirmation_reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                ack_based_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                active_coordination_score DOUBLE PRECISION NOT NULL DEFAULT 0,
-                mismatch_count INTEGER NOT NULL DEFAULT 0,
-                expectation_score DOUBLE PRECISION NOT NULL DEFAULT 0,
-                profile_json TEXT,
-                last_observed_at TIMESTAMP,
-                last_replied_at TIMESTAMP,
-                computed_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reply_expectation_contact_channel
-            ON heartbeat_reply_expectation_profiles(stable_contact_key, channel_type);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reply_expectation_contact_context
-            ON heartbeat_reply_expectation_profiles(stable_contact_key, thread_context_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reply_expectation_person_key
-            ON heartbeat_reply_expectation_profiles(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reply_expectation_chat_identifier
-            ON heartbeat_reply_expectation_profiles(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_reply_expectation_sender
-            ON heartbeat_reply_expectation_profiles(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_engagement_profiles (
-                profile_key VARCHAR(320) PRIMARY KEY,
-                stable_contact_key VARCHAR(255) NOT NULL,
-                channel_type VARCHAR(40) NOT NULL,
-                thread_context_key VARCHAR(255),
-                person_key VARCHAR(160),
-                chat_identifier VARCHAR(255),
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                observed_inbound_count INTEGER NOT NULL DEFAULT 0,
-                replied_inbound_count INTEGER NOT NULL DEFAULT 0,
-                decayed_observed_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_replied_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                decayed_reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                median_reply_latency_minutes DOUBLE PRECISION,
-                dismissed_observed_count INTEGER NOT NULL DEFAULT 0,
-                dismissed_then_replied_count INTEGER NOT NULL DEFAULT 0,
-                dismissed_then_replied_fraction DOUBLE PRECISION NOT NULL DEFAULT 0,
-                thread_participation_breadth INTEGER NOT NULL DEFAULT 0,
-                context_signal_count INTEGER NOT NULL DEFAULT 0,
-                context_signal_replied_count INTEGER NOT NULL DEFAULT 0,
-                context_signal_reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                interpersonal_signal_count INTEGER NOT NULL DEFAULT 0,
-                interpersonal_signal_replied_count INTEGER NOT NULL DEFAULT 0,
-                interpersonal_signal_reply_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                engagement_score DOUBLE PRECISION NOT NULL DEFAULT 0,
-                sufficient_evidence BOOLEAN NOT NULL DEFAULT false,
-                reset_generation INTEGER NOT NULL DEFAULT 0,
-                profile_json TEXT,
-                last_observed_at TIMESTAMP,
-                last_replied_at TIMESTAMP,
-                computed_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_engagement_contact_channel
-            ON heartbeat_engagement_profiles(stable_contact_key, channel_type);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_engagement_contact_context
-            ON heartbeat_engagement_profiles(stable_contact_key, thread_context_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_engagement_person_key
-            ON heartbeat_engagement_profiles(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_engagement_chat_identifier
-            ON heartbeat_engagement_profiles(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_engagement_sender
-            ON heartbeat_engagement_profiles(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS communication_style_profiles (
-                profile_key VARCHAR(255) PRIMARY KEY,
-                person_key VARCHAR(160) NOT NULL,
-                channel_type VARCHAR(40) NOT NULL,
-                interaction_context VARCHAR(80) NOT NULL DEFAULT 'general',
-                contact_name VARCHAR(255),
-                style_profile_json TEXT,
-                evidence_confidence DOUBLE PRECISION NOT NULL DEFAULT 0,
-                raw_evidence_count INTEGER NOT NULL DEFAULT 0,
-                decayed_evidence_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                last_confirmed_at TIMESTAMP,
-                provenance_json TEXT,
-                computed_at TIMESTAMP,
-                created_at TIMESTAMP DEFAULT NOW(),
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_comm_style_person_channel
-            ON communication_style_profiles(person_key, channel_type);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_comm_style_person_context
-            ON communication_style_profiles(person_key, interaction_context);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_communication_style_profiles_person_key
-            ON communication_style_profiles(person_key);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_communication_style_profiles_channel_type
-            ON communication_style_profiles(channel_type);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_communication_style_profiles_interaction_context
-            ON communication_style_profiles(interaction_context);
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_after_dismiss_rate DOUBLE PRECISION NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS keep_prior_score DOUBLE PRECISION NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS last_audited_at TIMESTAMP;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_inbound_count INTEGER NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_replied_count INTEGER NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_raw_rate DOUBLE PRECISION NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_smoothed_rate DOUBLE PRECISION NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_boost DOUBLE PRECISION NOT NULL DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE heartbeat_contact_affinity
-            ADD COLUMN IF NOT EXISTS reply_propensity_computed_at TIMESTAMP;
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_affinity_chat
-            ON heartbeat_contact_affinity(chat_identifier);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_contact_affinity_sender
-            ON heartbeat_contact_affinity(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_sender_reply_after_dismiss (
-                sender_key VARCHAR(255) PRIMARY KEY,
-                sender VARCHAR(255),
-                contact_name VARCHAR(255),
-                decayed_count DOUBLE PRECISION NOT NULL DEFAULT 0,
-                event_count INTEGER NOT NULL DEFAULT 0,
-                last_event_at TIMESTAMP,
-                last_dismissed_at TIMESTAMP,
-                last_reply_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_sender_reply_after_dismiss_sender
-            ON heartbeat_sender_reply_after_dismiss(sender);
-        """))
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS heartbeat_service_interaction_profiles (
-                service_key VARCHAR(255) PRIMARY KEY,
-                key_type VARCHAR(40) NOT NULL,
-                source VARCHAR(50),
-                sender VARCHAR(255),
-                chat_identifier VARCHAR(255),
-                service_category VARCHAR(80),
-                known_transactional_sender BOOLEAN NOT NULL DEFAULT false,
-                transactional_prompt_count INTEGER NOT NULL DEFAULT 0,
-                actioned_prompt_count INTEGER NOT NULL DEFAULT 0,
-                reply_prompt_rate DOUBLE PRECISION NOT NULL DEFAULT 0,
-                last_prompt_at TIMESTAMP,
-                last_actioned_at TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_service_interaction_sender
-            ON heartbeat_service_interaction_profiles(sender);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_hb_service_interaction_chat
-            ON heartbeat_service_interaction_profiles(chat_identifier);
-        """))
 
         # Memory: tier system columns
         await conn.execute(text("""
@@ -3734,24 +2945,6 @@ async def init_db():
             ALTER TABLE memories ADD COLUMN IF NOT EXISTS about VARCHAR NOT NULL DEFAULT 'owner';
         """))
 
-        # Codex rate gate: persist the calibrated budget so it survives a
-        # restart. In memory only, it reset to its cold-start value on every
-        # bounce and could never grow to the plan's real ceiling.
-        await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS llm_rate_gate_state (
-                id VARCHAR PRIMARY KEY,
-                budget DOUBLE PRECISION NOT NULL,
-                last_grow_wall DOUBLE PRECISION NOT NULL,
-                updated_at TIMESTAMP DEFAULT NOW()
-            );
-        """))
-        # 2026-09-11: the gate paces against the account's real usage meter
-        # (x-codex-* headers) instead of a guessed call budget; the meter is
-        # what survives a restart now. budget/last_grow_wall stay for old rows.
-        await conn.execute(text("""
-            ALTER TABLE llm_rate_gate_state ADD COLUMN IF NOT EXISTS meter_json TEXT;
-        """))
-
         # Memory: honest usage signal (P1). used_count counts turns where the
         # memory actually reached the model's context, as distinct from
         # access_count which counts retrieval hits.
@@ -3760,6 +2953,17 @@ async def init_db():
         """))
         await conn.execute(text("""
             ALTER TABLE memories ADD COLUMN IF NOT EXISTS last_used_at TIMESTAMP;
+        """))
+        # honest counters — shown (any final context) beside cited.
+        await conn.execute(text("""
+            ALTER TABLE memories ADD COLUMN IF NOT EXISTS shown_count INTEGER NOT NULL DEFAULT 0;
+        """))
+        await conn.execute(text("""
+            ALTER TABLE memories ADD COLUMN IF NOT EXISTS last_shown_at TIMESTAMP;
+        """))
+        # The night's tidy (2026-12-21): when a row was last read again.
+        await conn.execute(text("""
+            ALTER TABLE memories ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMP;
         """))
 
         # Memory: source attribution + confidence columns
@@ -3770,32 +2974,23 @@ async def init_db():
             ALTER TABLE memories ADD COLUMN IF NOT EXISTS confidence FLOAT DEFAULT 0.5;
         """))
 
-        # Consolidation: merge/promotion tracking columns
-        await conn.execute(text("""
-            ALTER TABLE consolidation_cycles ADD COLUMN IF NOT EXISTS merges_performed INTEGER DEFAULT 0;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE consolidation_cycles ADD COLUMN IF NOT EXISTS promotions INTEGER DEFAULT 0;
-        """))
-
-        # Consolidation: cost-cap columns on consolidation_config (Track A3)
-        await conn.execute(text("""
-            ALTER TABLE consolidation_config ADD COLUMN IF NOT EXISTS max_cluster_size INTEGER DEFAULT 20;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE consolidation_config ADD COLUMN IF NOT EXISTS max_pairs_per_cluster INTEGER DEFAULT 30;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE consolidation_config ADD COLUMN IF NOT EXISTS max_llm_calls_per_cycle INTEGER DEFAULT 15;
-        """))
-
-        # Self-evolution is gone (2026-09-12): Edward keeps a wishlist for
-        # the owner instead of changing his own code. Drop the machinery's tables
-        # (wishlist_items is created by create_all above). Observations and
-        # claude_code_sessions stay — they have live non-evolution callers.
+        # The first self-evolution went on 2026-09-12 (today's is
+        # services/agents/evolve.py). Drop its tables
+        # (wishlist_items is created by create_all above).
         await conn.execute(text("""
             DROP TABLE IF EXISTS evolution_proposals, dream_signature_cooldowns,
                                  evolution_config, evolution_history CASCADE;
+        """))
+
+        # The Graphiti/kuzu memory graph is gone (2026-10-25): the worker, its queue and the graph search tool.
+        await conn.execute(text("DROP TABLE IF EXISTS graph_ingest_queue CASCADE;"))
+
+        # The consolidation loop is gone (2026-10-25): its links, contradiction flags,
+        # cycle metrics and config. Sleep reads the day's rows again now
+        # (services/memory_tidy.py).
+        await conn.execute(text("""
+            DROP TABLE IF EXISTS memory_connections, memory_flags,
+                                 consolidation_cycles, consolidation_config CASCADE;
         """))
 
         # The engine layer is gone (2026-09-18, mind rebuild Phase 8): the
@@ -3803,9 +2998,8 @@ async def init_db():
         # artifact/stakeholder/negotiation/scenario machinery and the folded
         # tables (relationship facts, preferences, decisions, watchpoints —
         # scripts/fold_*.py first). Batches B (dead), C (prompt-only) and D
-        # (folded and wake-pack). Batch A (the heartbeat sub-engines) stays
-        # until the mind path replaces triage. The memory graph
-        # (graph_ingest_queue) is not touched.
+        # (folded and wake-pack). Batch A (the heartbeat sub-engines): 
+        # below.
         await conn.execute(text("""
             DROP TABLE IF EXISTS
                 impact_alert_records,
@@ -3890,6 +3084,7 @@ async def init_db():
                 wakeup_ticks
             CASCADE;
         """))
+        await drop_batch_a_tables(conn)
 
         # Heartbeat: migration for contact_name column
         await conn.execute(text("""
@@ -3975,37 +3170,6 @@ async def init_db():
             ON contact_identity_aliases(person_key);
         """))
         await conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS communication_preference_records (
-                preference_id VARCHAR(320) PRIMARY KEY,
-                stakeholder VARCHAR(255) NOT NULL,
-                scope VARCHAR(40) NOT NULL,
-                scope_key VARCHAR(255),
-                preference_type VARCHAR(40) NOT NULL,
-                preference_value TEXT NOT NULL,
-                conditions TEXT,
-                applies_to_recipient_classes TEXT,
-                status VARCHAR(20) NOT NULL DEFAULT 'active',
-                strength VARCHAR(24) NOT NULL DEFAULT 'medium',
-                confidence DOUBLE PRECISION NOT NULL DEFAULT 0.0,
-                evidence_count INTEGER NOT NULL DEFAULT 1,
-                provenance TEXT,
-                first_seen_at TIMESTAMP DEFAULT now() NOT NULL,
-                last_confirmed_at TIMESTAMP DEFAULT now() NOT NULL,
-                superseded_by VARCHAR(320),
-                updated_at TIMESTAMP DEFAULT now()
-            );
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_comm_pref_stakeholder_scope_active
-            ON communication_preference_records(stakeholder, scope, scope_key, last_confirmed_at)
-            WHERE status = 'active';
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_comm_pref_type_active
-            ON communication_preference_records(preference_type, confidence)
-            WHERE status = 'active';
-        """))
-        await conn.execute(text("""
             CREATE INDEX IF NOT EXISTS ix_contact_identity_aliases_display_name_key
             ON contact_identity_aliases(display_name_key);
         """))
@@ -4019,39 +3183,6 @@ async def init_db():
             CREATE INDEX IF NOT EXISTS ix_enrichments_conv_consumed
             ON memory_enrichments(conversation_id)
             WHERE consumed = false;
-        """))
-
-        # Memory connections: indexes for lookup by either side
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_memory_connections_a ON memory_connections(memory_id_a);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_memory_connections_b ON memory_connections(memory_id_b);
-        """))
-
-        # Memory flags: index for unresolved flags
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_memory_flags_unresolved ON memory_flags(memory_id)
-            WHERE resolved = false;
-        """))
-
-        # Claude Code sessions: indexes
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_cc_sessions_conversation ON claude_code_sessions(conversation_id);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_cc_sessions_status ON claude_code_sessions(status);
-        """))
-
-        # Orchestrator: migration for new columns
-        await conn.execute(text("""
-            ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS task_type VARCHAR DEFAULT 'internal_worker';
-        """))
-        await conn.execute(text("""
-            ALTER TABLE orchestrator_tasks ADD COLUMN IF NOT EXISTS cc_session_id VARCHAR;
-        """))
-        await conn.execute(text("""
-            ALTER TABLE orchestrator_config ADD COLUMN IF NOT EXISTS max_concurrent_cc_sessions INTEGER DEFAULT 2;
         """))
 
         # Email actions: indexes
@@ -4088,18 +3219,6 @@ async def init_db():
                 EXCEPTION WHEN duplicate_column THEN NULL;
                 END $$;
             """))
-
-        # Orchestrator tasks: indexes
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_orchestrator_tasks_parent ON orchestrator_tasks(parent_conversation_id);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_orchestrator_tasks_worker ON orchestrator_tasks(worker_conversation_id);
-        """))
-        await conn.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_orchestrator_tasks_active ON orchestrator_tasks(status)
-            WHERE status IN ('pending', 'running');
-        """))
 
         # Entity system: indexes
         await conn.execute(text("""
@@ -4150,6 +3269,15 @@ async def init_db():
             # 2026-09-12: "Snooze 1h" on a notification re-sends the ledger row once.
             "ALTER TABLE push_log ADD COLUMN IF NOT EXISTS snoozed_until TIMESTAMP",
             "ALTER TABLE push_log ADD COLUMN IF NOT EXISTS resent_at TIMESTAMP",
+            # 2026-11-09: Edward for iPhone — APNs devices beside the Web Push
+            # rows, the owner's per-device mute, and the transport on the ledger.
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS muted BOOLEAN",
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS apns_topic VARCHAR(120)",
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS apns_env VARCHAR(12)",
+            "ALTER TABLE push_log ADD COLUMN IF NOT EXISTS transport VARCHAR(20)",
+            # 2026-11-09: Live Activities — the phone's push-to-start token.
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS live_start_token VARCHAR(200)",
+            "ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS live_start_token_at TIMESTAMP",
         ):
             await conn.execute(text(ddl))
 
@@ -4164,6 +3292,16 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS idx_noticings_chat ON noticings (chat_identifier)",
             "CREATE INDEX IF NOT EXISTS idx_noticings_category_surfaced ON noticings (category, surfaced_at)",
             "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS dismissed_at TIMESTAMP",
+            # (2026-12-19): a note that resolved itself, and why.
+            "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP",
+            "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS resolved_reason VARCHAR(16)",
+            "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS resolution VARCHAR(300)",
+            # 2026-10-31: what Edward knows behind a misstatement / answerable.
+            "ALTER TABLE noticings ADD COLUMN IF NOT EXISTS knowledge_json TEXT",
+            # (2026-12-20): a noticing's chime-in, decided once per chat state.
+            "ALTER TABLE noticings ADD COLUMN IF NOT EXISTS reply_state VARCHAR(64)",
+            "ALTER TABLE noticings ADD COLUMN IF NOT EXISTS reply_outcome VARCHAR(16)",
+            "ALTER TABLE noticings ADD COLUMN IF NOT EXISTS reply_considered_at TIMESTAMP",
         ):
             await conn.execute(text(ddl))
 
@@ -4206,6 +3344,76 @@ async def init_db():
             "ALTER TABLE screen_state ADD COLUMN IF NOT EXISTS lines TEXT",
         ):
             await conn.execute(text(ddl))
+
+        # --- his own loops watch what arrives (2026-11-11) ---
+        await conn.execute(text("ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS watch_json TEXT"))
+        # --- pursuit spend is counted (2026-12-19) ---
+        await conn.execute(text("ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS look_share INTEGER"))
+        # --- a watch that keeps matching nothing batches (2026-12-19) ---
+        await conn.execute(text("ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS watch_churn_json TEXT"))
+        # --- pursuits as goals: sources, counterparties, a ceiling, jobs ---
+        for ddl in (
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS sources_json TEXT",
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS counterparties_json TEXT",
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS ceiling_usd DOUBLE PRECISION",
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS terms TEXT",
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS jobs_json TEXT",
+            # --- what each owned script job last printed ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS job_runs_json TEXT",
+            # --- goals of his own: NULL reads as the owner's ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS owner VARCHAR(16)",
+            # --- a hunt's finds, on the owner's page (2026-12-20) ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS finds_json TEXT",
+            # --- who closed it, and when the owner last heard ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS closed_by VARCHAR(16)",
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS last_told_at TIMESTAMP",
+            # --- a pause with an end ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS resume_at TIMESTAMP",
+            # --- the question that waits on the owner ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS waiting_json TEXT",
+            # --- how often the owner wants to hear ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS updates TEXT",
+            # --- what he does next ---
+            "ALTER TABLE pursuits ADD COLUMN IF NOT EXISTS next_step TEXT",
+            # --- the pursuit an update is about ---
+            "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS pursuit_id VARCHAR",
+            "ALTER TABLE push_log ADD COLUMN IF NOT EXISTS pursuit_id VARCHAR",
+            # --- a question is a card (2026-12-21) ---
+            "ALTER TABLE edward_notes ADD COLUMN IF NOT EXISTS ask_json TEXT",
+            "ALTER TABLE push_log ADD COLUMN IF NOT EXISTS note_id VARCHAR",
+            "CREATE INDEX IF NOT EXISTS idx_push_log_note ON push_log (note_id)",
+            # --- the wishlist's evidence ---
+            "ALTER TABLE wishlist_items ADD COLUMN IF NOT EXISTS evidence_json TEXT",
+            "ALTER TABLE wishlist_items ADD COLUMN IF NOT EXISTS roadmap_id VARCHAR(20)",
+        ):
+            await conn.execute(text(ddl))
+
+        # --- the call tool (2026-12-20) ---
+        for col, typ in (("reason", "TEXT"), ("source", "VARCHAR(40)"), ("wake_reason", "VARCHAR(40)"),
+                         ("thought_id", "VARCHAR(64)"), ("asked_json", "TEXT"),
+                         ("followup_event_id", "VARCHAR(64)"), ("followup_thought_id", "VARCHAR(64)"),
+                         ("polled_at", "TIMESTAMP"),
+                         # his review and the owner's verdict (2026-12-20)
+                         ("goal_met", "BOOLEAN"), ("lesson", "TEXT"), ("reviewed_at", "TIMESTAMP"),
+                         ("verdict", "VARCHAR(8)"), ("verdict_at", "TIMESTAMP"),
+                         # the pursuit it was for
+                         ("pursuit_id", "VARCHAR(36)"),
+                         # closing the loop where it was asked (2026-12-21)
+                         ("reported_at", "TIMESTAMP"), ("report_via", "VARCHAR(40)"),
+                         # somebody rang him (2026-12-21); NULL = he placed it
+                         ("direction", "VARCHAR(10)"),
+                         # what he looked up while on the line (2026-12-21)
+                         ("asks_json", "TEXT")):
+            await conn.execute(text(f"ALTER TABLE calls ADD COLUMN IF NOT EXISTS {col} {typ}"))
+
+        # --- the host Mac's presence row has a plain id ---
+        await conn.execute(text(
+            "UPDATE presence_beacons SET device_id = 'host-mac' WHERE device_id = 'mac-mini-backend' "
+            "AND NOT EXISTS (SELECT 1 FROM presence_beacons b WHERE b.device_id = 'host-mac')"))
+        await conn.execute(text("DELETE FROM presence_beacons WHERE device_id = 'mac-mini-backend'"))
+
+        # --- where each widget card came from (2026-12-20) ---
+        await conn.execute(text("ALTER TABLE widget_cards ADD COLUMN IF NOT EXISTS provenance TEXT"))
 
         # Skills guardrails (2026-07-05 mass-disable incident): audit every
         # enabled-flag flip at the Postgres level so writers that bypass the
@@ -4272,20 +3480,6 @@ async def init_db():
         if not result.scalar_one_or_none():
             default_config = HeartbeatConfigModel(id="default")
             session.add(default_config)
-            await session.commit()
-
-        # Create default consolidation config if not exists
-        result = await session.execute(select(ConsolidationConfigModel).where(ConsolidationConfigModel.id == "default"))
-        if not result.scalar_one_or_none():
-            default_consolidation = ConsolidationConfigModel(id="default")
-            session.add(default_consolidation)
-            await session.commit()
-
-        # Create default orchestrator config if not exists
-        result = await session.execute(select(OrchestratorConfigModel).where(OrchestratorConfigModel.id == "default"))
-        if not result.scalar_one_or_none():
-            default_orchestrator = OrchestratorConfigModel(id="default")
-            session.add(default_orchestrator)
             await session.commit()
 
         # Create default proactive config if not exists

@@ -1,13 +1,4 @@
-"""The noticer's category and channel words reach the gate (review 2026-10-11,
-major, verified with the real ``validate_items`` and ``speak_gate``).
-
-Whether trace (c) — a vendor's "check-in closes in 2 h" — can push depends on
-the noticer writing exactly ``travel`` (or ``household``): ``is_floor_push``
-reads only those, and ``validate_items`` nulled any other word. The
-production ``NOTICER_PROMPT`` asked for a ``category`` but never listed the
-words, and its own "never … logistics" primed ``logistics``. The benchmark's
-4/4 used a different prompt and scored only kind and source. Pure.
-"""
+"""The noticer's category and channel words reach the gate."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -22,9 +13,9 @@ REFS = {"hb:e1": {"ref": "hb:e1", "chat": "chat-ba", "at": NOW.isoformat(), "fro
 
 
 def _item(**kw):
-    base = {"kind": "deadline", "category": "travel", "claim": "BA: online check-in for UA958 closes at 9 pm.",
+    base = {"kind": "deadline", "category": "travel", "claim": "BA: online check-in for XY123 closes at 9 pm.",
             "sources": ["hb:e1"], "chat_identifier": "chat-ba", "who": ["BA"],
-            "closes_at": (NOW + timedelta(hours=2)).isoformat(), "suggested": "push", "dedupe_key": "UA958"}
+            "closes_at": (NOW + timedelta(hours=2)).isoformat(), "suggested": "push", "dedupe_key": "XY123"}
     base.update(kw)
     return base
 

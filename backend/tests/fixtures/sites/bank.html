@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Your bank</title></head>
+<body>
+<p>Enter the code we texted you to approve $42.10 on your Visa ending in 4242.</p>
+<input id="code" autocomplete="one-time-code"> <button type="button" id="ok">Confirm</button>
+<script>
+  document.getElementById("ok").addEventListener("click", () => {
+    if (document.getElementById("code").value === "8080") parent.postMessage("bank says yes", "*");
+  });
+</script>
+</body>
+</html>

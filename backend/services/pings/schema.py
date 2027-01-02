@@ -1,4 +1,4 @@
-"""The ping ledger and the send ledger's read-back columns (AREA 3, 2026-10-11).
+"""The ping ledger and the send ledger's read-back columns.
 
 Own MetaData, so ``Base.metadata.create_all`` never builds these from
 another definition. ``services.database.init_db`` runs ``METADATA.create_all``

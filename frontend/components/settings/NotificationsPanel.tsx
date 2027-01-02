@@ -1,9 +1,11 @@
 "use client";
 
-// Settings → Attention → Notifications. One sentence saying whether Edward
-// can reach this device, a switch for it, the last pushes (what, from
-// which part of him, opened or not), and the diagnostics folded behind
-// "Troubleshoot". The wording is pure: lib/pushPanelModel.ts.
+// Settings → Notifications (one tap from the top of the Edward tab since
+// 2026-12-21; it still lives in the Attention room). What waits on the owner,
+// with a Done each and Clear all; one sentence saying whether Edward can
+// reach this device, a switch for it; the last pushes (what, from which
+// part of him, opened or not, each opening where it went); and the
+// diagnostics folded behind "Troubleshoot". The wording is pure: lib/pushPanelModel.ts.
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Bell, BellOff, RefreshCw, Send } from "lucide-react";
@@ -20,7 +22,7 @@ import {
 import { pushHeadline, pushLogRows, type PushLogRow } from "@/lib/pushPanelModel";
 import { getPushLog, sendTestPush } from "@/lib/panelsApi";
 import { Button, Card, EmptyState, Notice, Row, SectionLabel, Skeleton, Switch, cn } from "@/components/ui";
-import { HeldSends } from "./HeldSends";
+import { WaitingOnYou } from "./WaitingOnYou";
 
 type Flash = { tone: "ok" | "bad"; text: string };
 
@@ -124,7 +126,12 @@ export function NotificationsPanel(_props: { isExpanded?: boolean; hideHeader?: 
 
   return (
     <div className="space-y-6">
-      <HeldSends hideWhenEmpty label="Waiting on you" />
+      {/* Everything the pip counts — held sends and Today's needs — each
+          with its own Done, and Clear all (2026-12-21). */}
+      <section className="space-y-2" aria-label="Waiting on you">
+        <SectionLabel>Waiting on you</SectionLabel>
+        <WaitingOnYou />
+      </section>
 
       <Card className="space-y-3 p-4">
         {checked ? (

@@ -295,7 +295,7 @@ def slow_login(monkeypatch):
 
 
 async def test_a_parallel_burst_of_logins_cannot_pass_the_per_client_limit(slow_login):
-    """2026-10-12 review: the check and the record were separated by awaits,
+    """The check and the record were separated by awaits,
     so 300 parallel guesses from one client all reached the password check."""
     mod, reached = slow_login
     async with _peer_app(mod.router) as c:
@@ -895,8 +895,12 @@ def test_the_public_list_has_not_grown():
     assert PUBLIC_ROUTES == {
         "/api/auth/status", "/api/auth/login", "/api/auth/setup",
         "/api/webhook/twilio", "/api/webhook/twilio/whatsapp",
+        "/api/webhook/elevenlabs", "/api/webhook/elevenlabs/ringing", "/api/webhook/elevenlabs/ask",
         "/api/push/vapid-key", "/api/push/status",
-        "/api/widget", "/api/widget/chat",
-        "/api/presence/beacon", "/api/presence/stream",
+        "/api/widget", "/api/widget/chat", "/api/widget/picture",
+        "/api/presence/beacon",
         "/api/alexa", "/api/gmail/oauth/callback", "/api/health/email",
+        # Loopback only, checked in the route.
+        "/api/agents/event", "/api/settings/own", "/api/rules/own", "/api/app/own", "/api/app/see",
+        "/api/agents/review", "/api/release/quiescent",
     }

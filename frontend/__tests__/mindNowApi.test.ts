@@ -20,8 +20,10 @@ const FULL = {
   ],
   next_wake_at: "2026-09-26T18:00:00Z",
   approvals_waiting: 1,
+  needs_waiting: 3,
   unread_thoughts: 2,
-  quota: { used_percent: 41.5, exhausted: false, resets_at: "2026-09-29T09:00:00Z" },
+  unread_thought_ids: ["t-1", "t-2"],
+  quota: { exhausted: false, resets_at: "2026-09-29T09:00:00Z" },
   hands: { connected: true, down_for_s: null },
 };
 
@@ -54,15 +56,19 @@ describe("normalizeMindNow", () => {
     assert.equal(n.recent.length, 1, "rows without a time are dropped");
     assert.equal(n.approvals_waiting, 0);
     assert.equal(n.unread_thoughts, 0);
-    assert.deepEqual(n.quota, { used_percent: null, exhausted: false, resets_at: null });
+    assert.deepEqual(n.quota, { exhausted: false, resets_at: null });
     assert.deepEqual(n.hands, { connected: null, down_for_s: 95 });
     assert.equal(n.next_wake_at, FULL.next_wake_at);
   });
 
-  it("keeps the quota's period only when it is the Claude day (absent = the Codex week)", () => {
-    assert.equal(normalizeMindNow({ ...FULL, quota: { ...FULL.quota, period: "day" } }).quota.period, "day");
-    assert.equal(normalizeMindNow({ ...FULL, quota: { ...FULL.quota, period: "week" } }).quota.period, undefined);
-    assert.equal(normalizeMindNow({ ...FULL, quota: { ...FULL.quota, period: "month" } }).quota.period, undefined);
+  it("Today's count is null when unknown — never a guessed 0", () => {
+    const { needs_waiting: _n, unread_thought_ids: _i, ...older } = FULL;
+    const n = normalizeMindNow(older);
+    assert.equal(n.needs_waiting, null, "an older backend says nothing about Today");
+    assert.deepEqual(n.unread_thought_ids, []);
+    assert.equal(normalizeMindNow({ ...FULL, needs_waiting: "4" }).needs_waiting, null);
+    assert.equal(normalizeMindNow({ ...FULL, needs_waiting: 0 }).needs_waiting, 0);
+    assert.deepEqual(normalizeMindNow({ ...FULL, unread_thought_ids: ["t-9", 3, null, ""] }).unread_thought_ids, ["t-9"]);
   });
 
   it("keeps at most five recent wakes and never a negative count", () => {
@@ -104,7 +110,7 @@ describe("fetchMindNow", () => {
     assert.equal(seen!.credentials, "include");
   });
 
-  it("a network error or a 5xx is unreachable (the tunnel answers 502/530 when the mini is down)", async () => {
+  it("a network error or a 5xx is unreachable (the tunnel answers 502/530 when the Mac is down)", async () => {
     respond(() => Promise.reject(new TypeError("Failed to fetch")));
     assert.equal((await fetchMindNow()).status, "unreachable");
     respond(() => new Response("bad gateway", { status: 502 }));

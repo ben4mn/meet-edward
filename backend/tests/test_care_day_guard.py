@@ -1,5 +1,4 @@
-"""A dose logged from Today lands on the care day it was for (review
-2026-09-26, today-stale-cache-actionable, server guard).
+"""A dose logged from Today lands on the care day it was for.
 
 Today's "Log given" carries the board's ``care_day``; the hub route refuses
 a log whose care day is no longer today's (a feed cached last night, tapped

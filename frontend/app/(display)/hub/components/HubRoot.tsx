@@ -1,7 +1,15 @@
 "use client";
 
+import "../counter.css";
+import "../os/os.css";
+
+import { useRouter } from "next/navigation";
+
 import { usePresenceBeacon } from "@/lib/usePresenceBeacon";
 import { HubCanvas } from "./HubCanvas";
+import { TimerDock } from "./TimerDock";
+import { NavBack } from "../os/nav";
+import { useKioskReport } from "../lib/useKioskReport";
 import { useWho } from "../lib/useWho";
 import { themeFor } from "../lib/whoTheme";
 
@@ -11,28 +19,25 @@ import { themeFor } from "../lib/whoTheme";
 //   To adapt: any browser in kiosk mode on /hub works; for another screen size, ask Claude to rework hub.css.
 
 /**
- * The hub's outer shell, tinted for whoever is currently logging.
- *
- * Every screen goes through this so the accent follows the active person
- * consistently — a per-page `data-who` would drift the moment someone
- * added a screen and forgot.
+ * The shell of the two pages that are not apps on the home screen: the pet
+ * board (a late dose's push opens it) and Edward's vitals. Tinted for
+ * whoever is logging, with the same way home as everywhere else
+ * (os/nav.tsx), the timer dock and the canvas.
  */
-export function HubRoot({
-  className,
-  children,
-}: {
-  className?: string;
-  children: React.ReactNode;
-}) {
+export function HubRoot({ className, children }: { className?: string; children: React.ReactNode }) {
   const { who, people } = useWho();
+  const router = useRouter();
   usePresenceBeacon({ kind: "pi-hub" });
+  useKioskReport();
 
   return (
     <div
-      className={className ? `hub-root ${className}` : "hub-root"}
+      className={className ? `hub-root hub-shell ${className}` : "hub-root hub-shell"}
       data-who={themeFor(who, people)}
     >
-      {children}
+      <NavBack label="Home" onBack={() => router.push("/hub")} />
+      <div className="hub-stage">{children}</div>
+      <TimerDock />
       <HubCanvas />
     </div>
   );

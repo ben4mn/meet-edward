@@ -1,4 +1,4 @@
-// R/G red for lib/loginFlow.ts — Edward's arrival at the door.
+// For lib/loginFlow.ts — Edward's arrival at the door.
 //
 // - Signed in, the front door is Today (not chat); a redirect is honoured
 //   only when it is a safe same-site path that is not the login page itself.
@@ -78,8 +78,8 @@ describe("loginErrorCopy", () => {
   });
 });
 
-// 2026-10-12 review: a refused first password read "That's not it. Try
-// again?" — as if the password were wrong — when the server said why.
+// A refused first password read "That's not it. Try again?" — as if the password
+// were wrong — when the server said why.
 const SETUP_CODE_WRONG = "That setup code doesn't match. On the Mac Edward runs on: cat backend/.setup_code";
 const SETUP_LOCAL_ONLY = "The first password can only be set on the Mac Edward runs on. Open http://localhost:3000 there.";
 const SETUP_ALREADY_DONE = "A password is already set. Sign in with it.";

@@ -1,4 +1,4 @@
-// The Memory room's "What does he have on…" (review 2026-09-26,
+// The Memory room's "What does he have on…" (
 // memory-room-all-10): with no query each kind is a preview of the newest
 // few, so "All 10" read as "he has 10 memories". A preview says "See all"
 // and opens the kind's own panel; "All N" is kept for a real search.

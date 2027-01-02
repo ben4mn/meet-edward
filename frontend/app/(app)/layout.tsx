@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { AuthProvider } from "@/lib/AuthContext";
 import { AuthGuard } from "@/components/auth/AuthGuard";
 import { ChatProvider } from "@/lib/ChatContext";
@@ -7,6 +8,9 @@ import { EdwardPresenceProvider } from "@/lib/presence";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { TimezoneProvider } from "@/lib/useTimezone";
 import { AppBuildReload } from "@/components/layout/AppBuildReload";
+
+// Edward's own changes to the app (lib/appLayer.ts), off the first load.
+const AppLayer = dynamic(() => import("@/components/layout/AppLayer").then((m) => m.AppLayer), { ssr: false });
 
 // ToastProvider is mounted once in app/layout.tsx (root); do not mount it
 // again here. Edward's presence reads the chat turn, so it sits inside
@@ -26,6 +30,7 @@ export default function AppLayout({
             <AppBuildReload />
             <EdwardPresenceProvider>
               <ClientLayout>{children}</ClientLayout>
+              <AppLayer />
             </EdwardPresenceProvider>
           </ChatProvider>
         </TimezoneProvider>

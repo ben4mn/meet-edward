@@ -19,7 +19,7 @@ export default function AllSettingsPage() {
   return (
     <SettingsColumn>
       <Breadcrumb href="/settings">Edward</Breadcrumb>
-      <PageHeader title="All settings" description={`${SETTINGS_INDEX.length} panels across his five rooms`} />
+      <PageHeader title="All settings" description={`${SETTINGS_INDEX.length} panels across my five rooms`} />
       <label className="relative mb-3 block">
         <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-muted" aria-hidden />
         <input
@@ -36,7 +36,7 @@ export default function AllSettingsPage() {
         {hits.length === 0 ? (
           <EmptyState title="Nothing by that name">Try what it does — “timezone”, “push”, “tokens”.</EmptyState>
         ) : (
-          <ul aria-label="All settings">
+          <ul aria-label="All settings" className="settings-wide-list fold-open-split">
             {hits.map((i) => {
               const Icon = i.icon;
               return (

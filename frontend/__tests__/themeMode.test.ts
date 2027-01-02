@@ -1,4 +1,4 @@
-// R/G red for lib/themeMode.ts — Light / Dark / System (the You card).
+// For lib/themeMode.ts — Light / Dark / System (the You card).
 //
 // ThemeProvider knows two themes; "System" is a mode on top that follows
 // prefers-color-scheme. The mode is stored beside the theme; the theme key

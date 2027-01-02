@@ -1,9 +1,9 @@
-// Reading Edward's thinking (2026-09-25). Every wake of the mind lands in
-// `edward-mind` with a "user" message that is the raw signal pack — 10–20K
-// chars that start `[WAKE: <reason>] …` (the surfaces pulse's start
-// `[EXPRESSION PULSE] …`). Rendered as a chat bubble they made the thread a
-// wall of text Ellis could not read. The chat folds them into one line; this
-// pins what counts as a pack and what the folded line says.
+// Reading Edward's thinking. Every wake of the mind lands in `edward-mind` with
+// a "user" message that is the raw signal pack — 10–20K chars that start `[WAKE:
+// <reason>] …` (the surfaces pulse's start `[EXPRESSION PULSE] …`). Rendered as
+// a chat bubble they made the thread a wall of text Ellis could not read. The
+// chat folds them into one line; this pins what counts as a pack and what the
+// folded line says.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

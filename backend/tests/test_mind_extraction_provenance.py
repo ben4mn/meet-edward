@@ -1,31 +1,4 @@
-"""A wake's pack is not Ellis talking (H1, 2026-09-27 follow-ups).
-
-A mind wake's pack is the human message of the turn, so post-turn
-extraction read it as Ellis speaking. ``MIND_EXTRACTION_ADDENDUM`` told the
-extractor to keep "anything Ellis said in the pack" as ``origin: heard``, and
-a missing origin defaulted to ``heard``. The pack's "Standing instructions
-from Ellis" section is built from exactly those rows (``heard``/``owner``
-instructions), so a conclusion Edward drew in a wake became a standing
-instruction under Ellis's name — one that "outranks everything below, a
-mention included" — and every later wake re-extracted it from the pack.
-
-Production evidence: a memory ("Ellis prefers shared household and Mac
-mini screens to remain discreet…"), type instruction, heard/owner,
-confidence 0.9, source_ref profile ``mind`` in ``edward-mind``; two more
-rows of the same shape.
-
-Contract pinned here:
-  * under the ``mind`` profile an extracted ``heard`` becomes ``read`` —
-    or ``thought`` when it is about Edward himself; a missing origin never
-    defaults to ``heard``;
-  * so no wake ever stores a ``heard``/``owner`` instruction;
-  * a ``user_stated`` source demoted with it becomes ``inferred`` (a
-    user-stated timeless row is never auto-retired, so the label would
-    make Edward's own conclusion immortal);
-  * the addendum tells the extractor not to re-extract the pack's own
-    sections (standing instructions, intentions, thoughts, what he did,
-    memory lines).
-"""
+"""A wake's pack is not Ellis talking."""
 
 from __future__ import annotations
 
@@ -38,7 +11,7 @@ NOW = datetime(2026, 9, 27, 15, 0, tzinfo=timezone.utc)
 
 def _item(**over):
     base = {
-        "content": "Ellis prefers shared household and Mac mini screens to remain discreet",
+        "content": "Ellis prefers shared household and Mac screens to remain discreet",
         "memory_type": "instruction",
         "importance": 0.8,
         "temporal_nature": "timeless",
@@ -163,16 +136,16 @@ def test_the_addendum_says_a_wake_writes_no_instruction_for_owner():
 
 PACK = """[WAKE · messages] Sat 2026-09-27 09:20 UTC.
 Standing instructions from Ellis — they outrank everything below, a mention included:
-  - Ellis prefers shared household and Mac mini screens to remain discreet (said Sep 23)
+  - Ellis prefers shared household and Mac screens to remain discreet (said Sep 23)
 Recent messages (newest last):
   - Rowan: are you home?
 Open intentions (1):
   - [2026-09-29] Brief Parker before Monday (2d) (memory_id: int-0001)
 """
 
-# What the extractor returned on 2026-09-27 from a pack like this one.
+# What the extractor returned from a pack like this one.
 _PAYLOAD = (
-    '[{"content": "Ellis prefers shared household and Mac mini screens to remain discreet", '
+    '[{"content": "Ellis prefers shared household and Mac screens to remain discreet", '
     '"memory_type": "instruction", "importance": 0.8, "temporal_nature": "timeless", '
     '"source_type": "user_stated", "confidence": 0.9, "origin": "heard", "about": "owner"},'
     '{"content": "Rowan asked whether Ellis is home", "memory_type": "context", "importance": 0.4, '
@@ -223,13 +196,6 @@ async def test_a_wake_extraction_stores_no_standing_instruction_for_owner(monkey
 # ---------------------------------------------------------------------------
 # A wake re-reading its pack is not a restatement
 # ---------------------------------------------------------------------------
-#
-# Reinforcement at >= 0.92 similarity had no source check, so every wake
-# that re-extracted the pack's own sections reinforced them: one such row
-# went from 22 to 30 reinforcements overnight (free and morning wakes),
-# another reached knowledge at 22. The pulse's and a scheduled event's own words are
-# the same kind of echo. From those turns a near-duplicate refreshes
-# ``last_used_at`` (it came up again) and changes nothing else.
 
 
 def _ref(**kw):
@@ -242,7 +208,7 @@ async def _seed_instruction(reinforcement_count=22, tier="belief"):
     from services.database import MemoryModel, async_session
     from services.memory_service import get_embedding
 
-    content = "Ellis prefers shared household and Mac mini screens to remain discreet"
+    content = "Ellis prefers shared household and Mac screens to remain discreet"
     async with async_session() as s:
         row = MemoryModel(content=content, memory_type="instruction", importance=0.8, origin="heard",
                           about="owner", source_type="user_stated", confidence=0.9, temporal_nature="timeless",
@@ -279,7 +245,8 @@ async def test_a_repeat_from_an_autonomous_turn_does_not_reinforce(clean_db, ref
     row = await _row(memory_id)
     assert row.reinforcement_count == 22
     assert row.tier == "belief"
-    assert row.last_used_at is not None and row.last_used_at >= before.replace(microsecond=0)
+    assert row.last_used_at is None, "an echo is not a citation"
+    assert row.last_accessed is not None and row.last_accessed >= before.replace(microsecond=0)
     assert [m.id for m in stored] == [memory_id], "the caller still learns which row it matched"
 
 
@@ -289,7 +256,7 @@ async def test_a_repeat_inside_a_wake_turn_without_a_source_ref_does_not_reinfor
     from services.memory_service import Memory, store_memories_with_conflict_detection
 
     memory_id, content = await _seed_instruction()
-    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model=None, provider=None)
+    rec = turn_ledger.TurnRecord.start(conversation_id="edward-mind", source="mind", model=None)
     token = turn_ledger._current.set(rec)
     try:
         await store_memories_with_conflict_detection([

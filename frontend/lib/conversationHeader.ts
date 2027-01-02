@@ -10,6 +10,8 @@
 import type { Conversation } from "./api";
 
 const MAX_TITLE = 60;
+/** A provisional title (the owner's first line) keeps about this many words, so it never wraps on the phone. */
+const PROVISIONAL_WORDS = 6;
 const PLACEHOLDER = /^(new (chat|conversation)|untitled|edward is still writing this)?$/i;
 
 export interface HeaderMessage {
@@ -18,7 +20,9 @@ export interface HeaderMessage {
 }
 
 function clip(s: string): string {
-  return s.length <= MAX_TITLE ? s : `${s.slice(0, MAX_TITLE - 1).trimEnd()}…`;
+  const words = s.split(/\s+/).filter(Boolean);
+  const short = words.length > PROVISIONAL_WORDS ? `${words.slice(0, PROVISIONAL_WORDS).join(" ")}…` : s;
+  return short.length <= MAX_TITLE ? short : `${short.slice(0, MAX_TITLE - 1).trimEnd()}…`;
 }
 
 function firstLine(messages: readonly HeaderMessage[]): string {
@@ -63,4 +67,22 @@ export function headerSource(conversation: Pick<Conversation, "source" | "channe
     default:
       return channel === "voice" ? { label: "Voice", edward: false } : null;
   }
+}
+
+// ---- the phone's one header ------------------------------------
+
+export interface BarLines {
+  primary: string;
+  secondary: string;
+}
+
+/**
+ * The phone presence bar's two lines. Off a conversation: "Edward", then his
+ * line. In one: its title, then his line (his state, in his colour while he
+ * works) — or, when he has nothing to say, where the thread came from.
+ */
+export function barLines(chat: { title: string; source?: HeaderSource | null } | null, status: string): BarLines {
+  const line = (status || "").trim();
+  if (!chat || !chat.title.trim()) return { primary: "Edward", secondary: line };
+  return { primary: chat.title.trim(), secondary: line || chat.source?.label || "" };
 }

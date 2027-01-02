@@ -1,18 +1,4 @@
-"""The interrupt ladder is gone (proactivity rebuild, 2026-10-11).
-
-The ladder (menu bar → web tab → display → phone → a text to himself, each
-step waiting for an ack) delivered 21 times in its life and Ellis never
-answered one through it. Every way Edward reaches Ellis now goes through
-``reach_service.tell_owner``. What stays:
-
-* push targeting (``push_targeting``: a device id or ``kind:<kind>``),
-  moved verbatim out of ``interrupt_logic``;
-* ``/api/push/ack`` and ``/api/push/snooze`` still stamp the push ledger
-  (opened, snoozed) — only the ladder's ack is gone;
-* the menu-bar stream sends ``state`` frames, never ``interrupt`` frames;
-* the display signals keep ``pending_interrupt`` (always null) so the
-  stage's alert strip keeps reading the same shape.
-"""
+"""The interrupt ladder is gone."""
 
 from __future__ import annotations
 
@@ -29,15 +15,6 @@ def test_push_targeting_moved_verbatim():
     assert push_target_matches(phone, None)
     assert push_target_matches(phone, "iphone-1") and not push_target_matches(phone, "mac-1")
     assert push_target_matches(phone, "kind:iphone-pwa") and not push_target_matches(phone, "kind:mac-web")
-
-
-@pytest.mark.unit
-def test_the_menu_bar_stream_sends_state_only():
-    from routers.presence import _has_pending, stream_frames_once
-
-    frames = stream_frames_once(device_id="bar-1", attention={"owner_present": True}, seen=set())
-    assert [f.split("\n")[0] for f in frames] == ["event: state"]
-    assert _has_pending("bar-1") is False
 
 
 @pytest.mark.unit
@@ -62,7 +39,14 @@ def ledger(monkeypatch):
         calls.append(("snooze", ledger_id, minutes))
         return True
 
+    async def mark_opened_ids(*, source, delivery_id=None, ledger_id=None, conversation_id=None):
+        # The route asks which rows it opened; one row here.
+        await mark_opened(source=source, delivery_id=delivery_id, ledger_id=ledger_id,
+                          conversation_id=conversation_id)
+        return [ledger_id or "l-opened"]
+
     monkeypatch.setattr(push_ledger, "mark_opened", mark_opened)
+    monkeypatch.setattr(push_ledger, "mark_opened_ids", mark_opened_ids)
     monkeypatch.setattr(push_ledger, "snooze", snooze)
     return calls
 

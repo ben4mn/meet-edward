@@ -4,6 +4,7 @@ Webhook handlers for external services.
 Currently supports:
 - Twilio SMS inbound webhooks
 - Twilio WhatsApp inbound webhooks
+- ElevenLabs post-call webhooks (phone calls)
 
 Who gets a turn: only the owner. A Twilio turn reads like any other (every
 turn's reads are open — bash, memory, messages, the calendar;
@@ -37,6 +38,7 @@ from services.settings_service import get_settings
 from services.conversation_service import create_conversation
 from services import owner, tool_markup
 from services.pings.hooks import chat_key
+from services.owner import owner_name
 
 router = APIRouter()
 
@@ -131,6 +133,19 @@ async def hold_inbound(sender: str, body: str, channel: str, media_count: int = 
 _rate_limit_cache: dict = {}
 RATE_LIMIT_MESSAGES = int(os.getenv("TWILIO_RATE_LIMIT", "10"))  # messages per window
 RATE_LIMIT_WINDOW = int(os.getenv("TWILIO_RATE_LIMIT_WINDOW", "60"))  # seconds
+
+MAX_HOOK_BODY_BYTES = 64_000
+
+
+async def read_capped(request: Request, limit: int = MAX_HOOK_BODY_BYTES) -> Optional[bytes]:
+    """The body, or None once it is over ``limit`` (never read whole first)."""
+    chunks, size = [], 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 async def get_or_create_contact_conversation(
@@ -401,11 +416,10 @@ async def process_inbound_and_respond(
                 f"The user is messaging from {from_number} via {channel_name}.]"
             )
         else:
-            name = owner.owner_name()
             msg_context = (
                 f"\n\n[CONTEXT: This message is from a {channel_name} conversation with {from_number}, "
-                f"who is NOT {name}: someone else texting your number. Your reply is texted to them. "
-                f"Never share {name}'s private information (calendar, messages, memories, contacts, "
+                f"who is NOT {owner_name()}: someone else texting your number. Your reply is texted to them. "
+                f"Never share {owner_name()}'s private information (calendar, messages, memories, contacts, "
                 "files, anything you read on this machine) and don't act for them. "
                 "Keep responses concise and mobile-friendly.]"
             )
@@ -423,7 +437,6 @@ async def process_inbound_and_respond(
             model=settings.model,
             temperature=settings.temperature,
             graph=graph,
-            provider=settings.provider,
             attachments=attachments or None,
         )
 
@@ -594,3 +607,50 @@ async def twilio_status():
         "whatsapp_webhook_url": os.getenv("TWILIO_WHATSAPP_WEBHOOK_URL"),
         "rate_limit": f"{RATE_LIMIT_MESSAGES} messages per {RATE_LIMIT_WINDOW} seconds"
     }
+
+
+@router.post("/webhook/elevenlabs")
+async def elevenlabs_webhook(request: Request):
+    """ElevenLabs' post-call webhook: a call's transcript,
+    summary, duration and cost, or why it never connected. Public, and
+    refused (401) unless ``ElevenLabs-Signature`` verifies; 503 with no
+    ``ELEVENLABS_WEBHOOK_SECRET``; 400 on a body that is not a call result.
+    A few row writes, well inside the tunnel's 100 s
+    (``services/call_service.handle_webhook``)."""
+    from fastapi.responses import JSONResponse
+    from services import call_service
+
+    raw = await request.body()
+    status, body = await call_service.handle_webhook(raw, request.headers.get(call_service.SIGNATURE_HEADER))
+    return JSONResponse(body, status_code=status)
+
+
+@router.post("/webhook/elevenlabs/ringing")
+async def elevenlabs_ringing(request: Request):
+    """ElevenLabs asks who is on the line as Edward's phone rings (2026-12-21);
+    the answer is what the answering agent knows when it says hello. Public,
+    and refused (401) without the shared secret in ``X-Edward-Ring``; 503 with
+    none set. Somebody is listening to it ring, so every lookup is
+    bounded (``services/call_answer.brief``)."""
+    from fastapi.responses import JSONResponse
+    from services import call_answer
+
+    header = request.headers.get(call_answer.RING_HEADER)
+    raw = await read_capped(request) if call_answer.authorized(header) else None  # nothing is read for a stranger
+    status, body = await call_answer.handle_ring(raw or b"", header)
+    return JSONResponse(body, status_code=status)
+
+
+@router.post("/webhook/elevenlabs/ask")
+async def elevenlabs_ask(request: Request):
+    """The voice on one of Edward's calls asks him something it needs before the
+    call can go on (2026-12-21); one turn of his answers, or "still looking".
+    Public, behind the ringing hook's secret, and nothing is read for a
+    stranger (``services/call_ask.py``)."""
+    from fastapi.responses import JSONResponse
+    from services import call_answer, call_ask
+
+    header = request.headers.get(call_answer.RING_HEADER)
+    raw = await read_capped(request, call_ask.MAX_BODY_BYTES) if call_answer.authorized(header) else None
+    status, body = await call_ask.handle_ask(raw or b"", header)
+    return JSONResponse(body, status_code=status)

@@ -59,7 +59,7 @@ function fmtClock(iso: string, tz: string): string {
   }
 }
 
-/** "Sep 27, 9:00 am" — the app's one clock (L1, 2026-09-27). */
+/** "Sep 27, 9:00 am" — the app's one clock (2026-09-27). */
 function fmtFullTime(iso: string, tz: string): string {
   try {
     return joinClockParts(

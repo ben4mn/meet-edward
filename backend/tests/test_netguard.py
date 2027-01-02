@@ -1,6 +1,6 @@
 """services/netguard.py — a link someone texts Edward is fetched only from the
 public internet: never this Mac, the LAN, the tailnet or a link-local
-metadata address, checked on every redirect (pings-media-spec Appendix A8).
+metadata address, checked on every redirect.
 No real network: DNS is patched and httpx runs on a MockTransport."""
 
 import httpx

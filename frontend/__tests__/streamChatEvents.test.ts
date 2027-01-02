@@ -136,9 +136,9 @@ describe("streamChatEvents", () => {
 });
 
 
-// A reply to a journal entry Edward is still writing is refused with 409
-// and a plain sentence (2026-09-25). The sentence has to reach Ellis, not
-// the generic "Failed to send message".
+// A reply to a journal entry Edward is still writing is refused with 409 and a
+// plain sentence. The sentence has to reach Ellis, not the generic "Failed to
+// send message".
 describe("streamChatEvents refusals", () => {
   it("throws the server's own words on a 409", async () => {
     globalThis.fetch = (async () =>

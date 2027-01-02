@@ -1,4 +1,4 @@
-"""R/G TDD red for C Phase 1 (temporal edges).
+"""Temporal edges.
 
 A memory's ``valid_until`` marks when a belief stopped being true. When
 consolidation decides a memory has been superseded (e.g. "Ellis drinks coffee
@@ -127,8 +127,7 @@ async def test_future_valid_until_does_not_exclude_memory(clean_db):
 
 
 # ---------------------------------------------------------------------------
-# 2026-09-27: an UPDATE carries the new words' lifetime (memory audit,
-# preferences)
+# An UPDATE carries the new words' lifetime
 # ---------------------------------------------------------------------------
 #
 # Between 0.75 and 0.92 similarity the conflict resolver can answer UPDATE,
@@ -223,7 +222,7 @@ async def test_an_update_to_a_lasting_taste_drops_the_one_offs_horizon(clean_db,
     assert (row.temporal_nature, row.valid_until) == ("evolving", None)
 
 
-# The carry is scoped (review of the preferences change, 2026-09-27): it
+# The carry is scoped: it
 # first cleared any horizon the new words did not name, whatever the type.
 # Ellis's 24-hour stand-down, rewritten by his own next message with no window,
 # became open-ended — and his instruction is never lapsed by decay; a wake's

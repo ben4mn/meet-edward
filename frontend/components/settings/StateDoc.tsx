@@ -30,7 +30,7 @@ export function StateDocSheet({ doc, open, onClose }: { doc: DocumentItem | null
     <Sheet
       open={open && Boolean(doc)}
       onClose={onClose}
-      title="Who he is right now"
+      title="Who I am right now"
       description={doc?.updated_at ? `His own page · rewritten ${formatRelative(doc.updated_at)}` : "His own page"}
       footer={
         doc ? (

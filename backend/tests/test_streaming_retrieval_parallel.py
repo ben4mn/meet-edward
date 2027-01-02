@@ -52,9 +52,9 @@ async def test_collect_llm_context_runs_fetches_concurrently(monkeypatch):
         await asyncio.sleep(0.1)
         return None
 
-    async def slow_open_loops(*_a, **_kw):
+    async def slow_session_briefing(*_a, **_kw):
         await asyncio.sleep(0.1)
-        return []
+        return "what he did lately"
 
     async def slow_tools(*_a, **_kw):
         await asyncio.sleep(0.1)
@@ -64,26 +64,26 @@ async def test_collect_llm_context_runs_fetches_concurrently(monkeypatch):
     import services.reflection_service as reflection_service
     import services.document_service as document_service
     import services.heartbeat.heartbeat_service as heartbeat_service
-    import services.open_loop_service as open_loop_service
+    import services.session_briefing_service as session_briefing_service
 
     monkeypatch.setattr(memory_service, "retrieve_entity_memories", slow_entity)
     monkeypatch.setattr(reflection_service, "load_enrichments", slow_enrichments)
     monkeypatch.setattr(document_service, "retrieve_relevant_documents", slow_relevant_docs)
     monkeypatch.setattr(document_service, "get_state_documents", slow_state_docs)
     monkeypatch.setattr(heartbeat_service, "get_pending_briefing", slow_briefing)
-    monkeypatch.setattr(open_loop_service, "get_active_open_loops", slow_open_loops)
+    monkeypatch.setattr(session_briefing_service, "generate_briefing", slow_session_briefing)
     monkeypatch.setattr(streaming, "get_available_tools", slow_tools)
 
     start = time.monotonic()
     ctx = await streaming._collect_llm_context(
         message="hello",
         conversation_id="c1",
-        turn_count=5,  # skip session briefing
+        turn_source="chat",
     )
     elapsed = time.monotonic() - start
 
     assert elapsed < 0.35, (
-        f"Fan-out must run in parallel; took {elapsed:.3f}s (serial would be ~0.7s)"
+        f"Fan-out must run in parallel; took {elapsed:.3f}s (serial would be ~0.6s)"
     )
     assert isinstance(ctx, dict), "Helper must return a dict bundle"
     for key in (
@@ -92,7 +92,7 @@ async def test_collect_llm_context_runs_fetches_concurrently(monkeypatch):
         "relevant_documents",
         "state_documents",
         "briefing",
-        "open_loops",
+        "session_briefing_context",
         "tools",
     ):
         assert key in ctx, f"Context bundle missing key '{key}'"

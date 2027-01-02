@@ -1,4 +1,4 @@
-"""An all-day event says so (review 2026-09-26, screen-calendar-all-day).
+"""An all-day event says so.
 
 /screen showed an all-day event as "12:00 am – 12:00 am · in now"; the hub
 got it right by inferring from the shape. apple-mcp flags all-day events

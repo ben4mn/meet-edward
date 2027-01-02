@@ -20,7 +20,7 @@ const req = createRequire(__filename);
 (req.extensions as Record<string, (m: { exports: unknown }) => void>)[".css"] = (m) => {
   m.exports = {};
 };
-const HubSettingsPage = (req("../app/(display)/hub/settings/page.tsx") as { default: React.ComponentType }).default;
+const { HubOS } = req("../app/(display)/hub/os/HubOS.tsx") as { HubOS: React.ComponentType<{ initialApp?: string | null }> };
 
 (globalThis as unknown as { React: typeof React }).React = React;
 const originalFetch = globalThis.fetch;
@@ -36,19 +36,20 @@ describe("the hub's Screen off", () => {
     globalThis.fetch = (async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
     render(
       <AppRouterContext.Provider value={router as never}>
-        <PathnameContext.Provider value="/hub/settings">
+        <PathnameContext.Provider value="/hub">
           <SearchParamsContext.Provider value={new URLSearchParams() as never}>
-            <HubSettingsPage />
+            <HubOS initialApp="settings" />
           </SearchParamsContext.Provider>
         </PathnameContext.Provider>
       </AppRouterContext.Provider>,
     );
     assert.equal(reloadHeld(), false);
-    const off = screen.getByRole("button", { name: /Screen off/ });
-    fireEvent.click(off);
-    if (!screen.queryByRole("button", { name: "Screen off — tap to wake" })) fireEvent.click(screen.getByRole("button", { name: /Screen off|tap again/i }));
+    fireEvent.click(await screen.findByRole("button", { name: "Screen off" }, { timeout: 20_000 }));
     await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
     assert.ok(screen.queryByRole("button", { name: "Screen off — tap to wake" }), "the screen is off");
     assert.equal(reloadHeld(), true, "a reload would light the panel back up for the night");
+    fireEvent.click(screen.getByRole("button", { name: "Screen off — tap to wake" }));
+    assert.ok(await screen.findByRole("navigation", { name: "Apps" }), "waking comes home, not back to Settings");
+    assert.equal(reloadHeld(), false);
   });
 });

@@ -2,6 +2,8 @@
 
 Thanks for your interest. Edward is one person's assistant that runs on their own Mac, so a change here lands in someone's daily life: it can text their friends, push to their phone, or forget what they told it. The habits below exist because each of them once went wrong.
 
+Two ideas decide what fits here. **Tools, not rules**: when Edward gets something wrong, give him a general way to see or do it, not a rule for that one case. **One Edward**: every run of him is him, so a new kind of run must be visible to the others, and a new way to reach people is shared with them. The questions to ask before adding anything are in [docs/architecture/README.md](docs/architecture/README.md#tools-not-rules).
+
 Open an issue first to talk about what you would like to change.
 
 ## Setup
@@ -10,7 +12,7 @@ You need a Mac with Apple silicon (`setup.sh` stops on an Intel Mac or in a Rose
 
 ```bash
 git clone https://github.com/ben4mn/meet-edward.git && cd meet-edward
-./setup.sh --with-test-db     # everything, plus the tests' own Postgres on :5433
+./setup.sh                    # everything, with the tests' own Postgres on :5433
 ```
 
 **If this Mac does not run an Edward yet**, start this one as the README says (`./restart.sh` by hand, or the LaunchAgents) and open http://localhost:3000 on this Mac to choose a password, with the one-time setup code from `cat backend/.setup_code`.
@@ -27,12 +29,12 @@ meet-edward/
 │   ├── main.py         startup order, routers
 │   ├── services/       memory, the turn and its toolset, the mind, heartbeat, pings, media, the computer …
 │   ├── routers/        the API
-│   ├── scripts/        backups, evals, backfills, maintenance
+│   ├── scripts/        backups, evals, maintenance
 │   └── tests/          pytest (runs on the :5433 test cluster)
 ├── frontend/           Next.js PWA (TypeScript): Today, Chat, the Edward tab, /screen, /hub
 │   └── __tests__/      node --test
 ├── chrome-extension/   Edward's optional hands in your Chrome
-├── companion/          EdwardBar, a menu-bar companion
+├── desktop/            Edward for Mac: his body on your desktop (Swift)
 ├── scriptable/         the iPhone widget scripts
 ├── scripts/            test cluster, LaunchAgents, health check, shared shell helpers
 ├── docs/architecture/  one page per subsystem
@@ -58,7 +60,7 @@ Name the tests in your commit message, so a reader can find what pins the change
 The backend suite runs on its **own Postgres cluster on :5433**, never on the database Edward uses. The fixtures truncate tables before each test, and a full run on the live cluster once stalled it and starved the running backend.
 
 ```bash
-scripts/test-pg-cluster.sh ensure          # create or start the test cluster (setup.sh --with-test-db does this)
+scripts/test-pg-cluster.sh ensure          # create or start the test cluster (setup.sh does this)
 cd backend
 ../scripts/with-test-db-lock.sh .venv/bin/python -m pytest tests/test_<name>.py -q
 ```
@@ -66,7 +68,7 @@ cd backend
 - **Always go through `scripts/with-test-db-lock.sh`.** It starts the cluster, creates the database, drops `DATABASE_URL` from the test's environment, refuses anything on :5432 (exit 78) and takes a per-database lock so two runs never truncate each other (exit 75 when it gives up waiting).
 - **Never run the suite with your live `DATABASE_URL` exported.** The conftest never uses a database whose name does not end in `_test` and refuses a `*_test` database on :5432, but don't lean on that.
 - For a parallel run, export `TEST_DATABASE_URL=postgresql+asyncpg://edward:edward@localhost:5433/<name>_test`; the wrapper creates it.
-- Tests can never reach a real model (the conftest refuses Anthropic's and OpenAI's hosts at the transport; `@pytest.mark.real_llm` is the only way through), Chrome, `osascript`, Messages, Mail, EventKit, the display or a real Codex login. Stub a model where the code looks it up, not only where it is defined.
+- Tests can never reach a real model (the conftest refuses the model hosts at the transport; `@pytest.mark.real_llm` is the only way through), any host but this machine, Chrome, `osascript`, Messages, Mail, EventKit or the display. Stub a model where the code looks it up, not only where it is defined.
 - `EDWARD_FAKE_EMBEDDINGS=1` swaps the embedding model for deterministic fakes, for machines that cannot download it.
 - Every test is bounded at 120 s (`pytest.ini`). A full run takes a few minutes; on a small Mac that also runs Edward, run one full suite at a time.
 - A handful of tests may fail on a clean `main` too. Before blaming your change, run the same tests in a worktree of `main` and compare.
@@ -94,6 +96,16 @@ bash frontend/scripts/mock-api/run-harness.sh          # start; then open http:/
 ```
 
 The mock API runs under the backend's python. A worktree has no venv of its own, so point `EDWARD_HARNESS_PYTHON` at one that has FastAPI, uvicorn and Playwright, such as your main checkout's `backend/.venv/bin/python`. `shoot.py` in the same folder takes screenshots through Playwright's headless shell.
+
+## Edward for Mac
+
+The pure parts of `desktop/` have tests that open no window:
+
+```bash
+cd desktop && swift test
+```
+
+Build the app with `bash desktop/scripts/build-app.sh` (Xcode; signed ad hoc unless you set `EDWARD_TEAM_ID`). If you change what his body can do, change the web's side in the same commit (`frontend/lib/edwardBody.ts`).
 
 ## Shell scripts
 
@@ -133,7 +145,7 @@ Edward was built for one setup: Messages signed into the owner's Apple ID, Full 
 #   To adapt: <what someone with a different setup changes or sets>.
 ```
 
-When you add a seam like that, mark it the same way and add it to [docs/ADAPTING.md](docs/ADAPTING.md). When you remove one, remove its entry. Find them all with `grep -rn "ADAPT:" --exclude-dir=node_modules --exclude-dir=.venv backend frontend scripts companion chrome-extension scriptable`.
+When you add a seam like that, mark it the same way and add it to [docs/ADAPTING.md](docs/ADAPTING.md). When you remove one, remove its entry. Find them all with `grep -rn "ADAPT:" --exclude-dir=node_modules --exclude-dir=.venv backend frontend scripts desktop chrome-extension scriptable`.
 
 ## Privacy
 

@@ -24,7 +24,19 @@ NEXT_PORT=3100
 MOCK_LOG=/tmp/edward-ux-mock.log
 NEXT_LOG=/tmp/edward-ux-next.log
 
-listeners() { lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | sort -u; }
+# The processes listening on a port: lsof on a Mac, ss where there is none (Linux).
+listeners() {
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -nP -iTCP:"$1" -sTCP:LISTEN -t 2>/dev/null | sort -u
+  else
+    ss -ltnpH "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u
+  fi
+}
+
+# The folder a process runs in.
+cwd_of() {
+  readlink "/proc/$1/cwd" 2>/dev/null || lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1
+}
 
 kill_port() {
   local port="$1" pids pid
@@ -80,9 +92,9 @@ start_mock() {
 # public/ and the source the owner's phone is running. Use a git worktree instead.
 refuse_production_checkout() {
   local pid cwd
-  pid="$(lsof -nP -iTCP:3000 -sTCP:LISTEN -t 2>/dev/null | head -1)"
+  pid="$(listeners 3000 | head -1)"
   [ -n "$pid" ] || return 0
-  cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+  cwd="$(cwd_of "$pid")"
   if [ -n "$cwd" ] && [ "$(cd "$cwd" && pwd -P)" = "$(cd "$FRONTEND" && pwd -P)" ]; then
     echo "run-harness: refusing — this checkout is serving :3000 (production). Run it from a git worktree." >&2
     exit 2
@@ -95,13 +107,13 @@ start() {
   start_mock
 
   # Its own build dir and no next-pwa: `next dev` must never write the .next
-  # that `next start` serves or regenerate public/sw.js (2026-09-26).
+  # that `next start` serves or regenerate public/sw.js.
   NEXT_DIST_DIR=.next-harness EDWARD_HARNESS=1 \
   NEXT_PUBLIC_API_URL="http://localhost:$MOCK_PORT" NEXT_TELEMETRY_DISABLED=1 \
     nohup ./node_modules/.bin/next dev -p "$NEXT_PORT" >"$NEXT_LOG" 2>&1 &
   wait_for "http://127.0.0.1:$NEXT_PORT/login" 240 "next dev" || exit 1
   # Warm the pages testers hit first (dev compiles each route on first visit).
-  for p in /today /chat /settings; do
+  for p in /today /chat /settings /screen /hub; do
     curl -s -o /dev/null --max-time 180 "http://127.0.0.1:$NEXT_PORT$p" || true
   done
   echo "harness up: http://localhost:$NEXT_PORT/today"

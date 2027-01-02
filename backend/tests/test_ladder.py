@@ -1,11 +1,4 @@
-"""The learning ladder as Ellis and the nightly see it (proactivity-spec §2.8, G16, G17).
-
-Why (2026-10-11): demotions have to be visible, or a category that went
-quiet looks like Edward lost interest. The fold itself is pure and pinned
-in ``test_speak_gate.py``; here the levels are read back from real rows —
-the health report's ``categories``, the code-written digest the nightly and
-the speaker read — and care alerts never enter it. No model writes any of it.
-"""
+"""The learning ladder as Ellis and the nightly see it."""
 
 from datetime import datetime, timedelta, timezone
 

@@ -34,17 +34,25 @@ const MemoryBrowser = dynamic<PanelProps>(() => import("./MemoryBrowser").then((
 const DocumentBrowser = dynamic<PanelProps>(() => import("./DocumentBrowser").then((m) => m.DocumentBrowser), { loading: opening });
 const FileBrowser = dynamic<PanelProps>(() => import("./FileBrowser").then((m) => m.FileBrowser), { loading: opening });
 const DatabaseBrowser = dynamic<PanelProps>(() => import("./DatabaseBrowser").then((m) => m.DatabaseBrowser), { loading: opening });
-const DreamsPanel = dynamic<PanelProps>(() => import("./DreamsPanel").then((m) => m.DreamsPanel), { loading: opening });
 const HeartbeatPanel = dynamic<PanelProps>(() => import("./HeartbeatPanel").then((m) => m.HeartbeatPanel), { loading: opening });
 const NotificationsPanel = dynamic<PanelProps>(() => import("./NotificationsPanel").then((m) => m.NotificationsPanel), { loading: opening });
 const ProactivePanel = dynamic<PanelProps>(() => import("./ProactivePanel").then((m) => m.ProactivePanel), { loading: opening });
 const GmailPanel = dynamic<PanelProps>(() => import("./GmailPanel").then((m) => m.GmailPanel), { loading: opening });
 const AlexaPanel = dynamic<PanelProps>(() => import("./AlexaPanel").then((m) => m.AlexaPanel), { loading: opening });
 const EventsBrowser = dynamic<PanelProps>(() => import("./EventsBrowser").then((m) => m.EventsBrowser), { loading: opening });
-const OrchestratorPanel = dynamic<PanelProps>(() => import("./OrchestratorPanel").then((m) => m.OrchestratorPanel), { loading: opening });
+const SessionsView = dynamic<PanelProps>(() => import("./SessionsView").then((m) => {
+  const View = m.default;
+  return function SessionsPanel() {
+    return <View />;
+  };
+}), { loading: opening });
+const PursuitsPanel = dynamic<PanelProps>(() => import("./PursuitsPanel").then((m) => m.PursuitsPanel), { loading: opening });
+const CallsPanel = dynamic<PanelProps>(() => import("./CallsPanel").then((m) => m.CallsPanel), { loading: opening });
 const WishlistPanel = dynamic<PanelProps>(() => import("./WishlistPanel").then((m) => m.WishlistPanel), { loading: opening });
 const UsagePanel = dynamic<PanelProps>(() => import("./UsagePanel").then((m) => m.UsagePanel), { loading: opening });
 const LocalePanel = dynamic<PanelProps>(() => import("./LocalePanel").then((m) => m.LocalePanel), { loading: opening });
+const VersionPanel = dynamic<PanelProps>(() => import("./VersionPanel").then((m) => m.VersionPanel), { loading: opening });
+const MacAppPanel = dynamic<PanelProps>(() => import("./MacAppPanel").then((m) => m.MacAppPanel), { loading: opening });
 const HubPhotosPanel = dynamic<PanelProps>(() => import("./HubPhotosPanel").then((m) => m.HubPhotosPanel), { loading: opening });
 
 const RENDER: Record<string, () => ReactNode> = {
@@ -57,17 +65,20 @@ const RENDER: Record<string, () => ReactNode> = {
   documents: () => <DocumentBrowser isExpanded hideHeader />,
   files: () => <FileBrowser isExpanded hideHeader />,
   databases: () => <DatabaseBrowser isExpanded hideHeader />,
-  dreaming: () => <DreamsPanel isExpanded hideHeader />,
   heartbeat: () => <HeartbeatPanel isExpanded hideHeader />,
   notifications: () => <NotificationsPanel isExpanded hideHeader />,
   proactive: () => <ProactivePanel isExpanded hideHeader />,
   gmail: () => <GmailPanel isExpanded hideHeader />,
   alexa: () => <AlexaPanel isExpanded hideHeader />,
   events: () => <EventsBrowser isExpanded hideHeader />,
-  orchestrator: () => <OrchestratorPanel isExpanded hideHeader />,
+  pursuits: () => <PursuitsPanel isExpanded hideHeader />,
+  sessions: () => <SessionsView isExpanded hideHeader />,
+  calls: () => <CallsPanel isExpanded hideHeader />,
   wishlist: () => <WishlistPanel isExpanded hideHeader />,
   usage: () => <UsagePanel isExpanded hideHeader />,
   locale: () => <LocalePanel isExpanded hideHeader />,
+  mac: () => <MacAppPanel isExpanded hideHeader />,
+  version: () => <VersionPanel isExpanded hideHeader />,
   "hub-photos": () => <HubPhotosPanel isExpanded hideHeader />,
 };
 

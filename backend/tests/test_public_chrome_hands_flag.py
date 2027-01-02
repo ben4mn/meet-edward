@@ -266,7 +266,7 @@ def test_the_pulse_prompt_offers_chrome_only_with_the_hands():
     for needle in ("browser_open", "browser_fullscreen", "bring_up_screen"):
         assert needle not in off and needle in on, needle
     for p in (off, on):
-        assert "compose_screen" in p and "say_on_screen" in p and 'show_on_screen(screen="mini")' in p
+        assert "compose_screen" in p and "say_on_screen" in p and 'show_on_screen(screen="mac")' in p
     assert "(Alex too)" in off and "too)" not in on.split("2. ")[1].split("\n")[0]
 
 

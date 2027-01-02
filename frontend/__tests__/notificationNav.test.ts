@@ -1,4 +1,4 @@
-// R/G red for the dead notification tap.
+// For the dead notification tap.
 //
 // Every push carries a destination. Tapping one must take Ellis there —
 // Edward's chain of thought (/chat?c=…), the Today feed, or a settings

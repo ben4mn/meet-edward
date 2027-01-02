@@ -1,4 +1,4 @@
-// R/G red for the hub's device-controls screen.
+// For the hub's device-controls screen.
 //
 // The interesting logic here isn't the actions — it's the two-tap confirm
 // in front of the ones that take the panel out of the hub. A wall screen

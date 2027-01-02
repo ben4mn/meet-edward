@@ -1,7 +1,6 @@
-"""Gmail's OAuth client can come from Google's downloaded client JSON
-(2026-10-11): ``GMAIL_CLIENT_SECRETS_FILE`` points at the file the console's
-"Download JSON" saves, so the client secret never has to be pasted into
-``.env`` by hand. The env vars still win when set."""
+"""Gmail's OAuth client can come from Google's downloaded client JSON: ``GMAIL_CLIENT_SECRETS_FILE``
+points at the file the console's "Download JSON" saves, so the client secret never has to be pasted
+into ``.env`` by hand. The env vars still win when set."""
 
 from __future__ import annotations
 

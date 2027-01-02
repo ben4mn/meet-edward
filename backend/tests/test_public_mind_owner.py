@@ -4,7 +4,7 @@ conftest sets ``EDWARD_OWNER_NAME=Ellis`` before any service imports, so
 text rendered at import (``owner_text``) says "Ellis"; runtime text reads
 ``owner_name()`` on each call. The held-send sentinel is one constant the
 prompt quotes and the journal matches, and the evals take only the model's
-provider and key from ``.env``.
+key from ``.env``.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ def _pack(**kw):
             {"sender": None, "chat_identifier": "chat1", "text": "works for me", "is_from_me": True,
              "timestamp": "2026-09-18T13:05:00"},
         ],
-        calendar=[], board="", notes="", pushes="", verdicts=[], thoughts=[], actions=[],
+        calendar=[], board="", notes="", pushes="", thoughts=[], actions=[],
         surfaces={}, escalations=[], state_document=None, extra=None,
         instructions=["  - Stay out of the Family chat. (said Sep 10)"],
     )
@@ -69,26 +69,24 @@ def test_the_owners_own_lines_and_headings_use_their_name():
     assert "Parker in chat1: dinner at 7?" in text and "Ellis in chat1" not in text
     assert ms.STANDING_INSTRUCTIONS_HEADING in text
     assert ms.STANDING_INSTRUCTIONS_HEADING.startswith("Standing instructions from Ellis — ")
-    assert "Ellis's verdicts since your last wake:" in text
     assert "Pushed to Ellis's phone in the last 12h (every sender):" in text
     assert "Ellis is at iphone" in text
     assert "{OWNER}" not in text
 
 
-def test_free_time_and_the_nightly_name_the_owner():
+def test_the_nightly_names_the_owner():
     from services import mind_service as ms
 
-    free = "\n".join(ms.free_lines())
-    assert "Ellis" in free and "{OWNER}" not in free and "Mac mini" not in free
     nightly = "\n".join(ms.nightly_lines(_pack(reason="nightly", now=datetime(2026, 9, 18, 8, 0,
                                                                                tzinfo=timezone.utc))))
-    assert "about Ellis" in nightly and "until they confirm it" in nightly
+    assert "Ellis" in nightly and "{OWNER}" not in nightly
 
 
-def test_the_speak_line_names_nobody():
+def test_the_speak_lines_name_nobody():
     from services import wake_state
 
-    assert wake_state.SPEAK_LINE == "Something came up — I left a note."
+    for line in (wake_state.SPEAK_LINE, wake_state.SPEAK_QUIET_LINE):
+        assert line.startswith("Something came up") and "Ellis" not in line
 
 
 def test_judgement_scenarios_name_the_configured_owner(monkeypatch):
@@ -105,42 +103,39 @@ def test_judgement_scenarios_name_the_configured_owner(monkeypatch):
 
 # ---- the evals take only the model's settings from .env --------------------------------
 
-def test_model_env_fills_only_what_the_shell_left_unset(tmp_path, capsys):
+def test_model_env_takes_only_the_key(tmp_path):
     from services import eval_guards as eg
 
     env_file = tmp_path / ".env"
-    env_file.write_text("# comment\nexport EDWARD_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY='sk-ant-x'\n"
-                        "DATABASE_URL=postgresql://nope\n")
+    env_file.write_text("# comment\nexport ANTHROPIC_API_KEY='sk-ant-x'\nDATABASE_URL=postgresql://nope\n")
     environ = {}
-    assert eg.productions_model_env([env_file], environ) == "anthropic"
-    assert environ == {"EDWARD_LLM_PROVIDER": "anthropic", "ANTHROPIC_API_KEY": "sk-ant-x"}
-    assert str(env_file) in capsys.readouterr().out
+    assert eg.model_env([env_file], environ) is True
+    assert environ == {"ANTHROPIC_API_KEY": "sk-ant-x"}
 
 
 def test_a_value_the_shell_set_wins_even_empty(tmp_path):
     from services import eval_guards as eg
 
     env_file = tmp_path / ".env"
-    env_file.write_text("EDWARD_LLM_PROVIDER=anthropic\nANTHROPIC_API_KEY=sk-ant-x\n")
-    environ = {"EDWARD_LLM_PROVIDER": "codex", "ANTHROPIC_API_KEY": ""}
-    assert eg.productions_model_env([env_file], environ) == "codex"
-    assert environ == {"EDWARD_LLM_PROVIDER": "codex", "ANTHROPIC_API_KEY": ""}
+    env_file.write_text("ANTHROPIC_API_KEY=sk-ant-x\n")
+    environ = {"ANTHROPIC_API_KEY": ""}
+    assert eg.model_env([env_file], environ) is False
+    assert environ == {"ANTHROPIC_API_KEY": ""}
 
 
-def test_no_env_file_leaves_the_code_default(tmp_path, capsys):
+def test_no_env_file_means_no_key(tmp_path):
     from services import eval_guards as eg
 
     environ = {}
-    assert eg.productions_model_env([tmp_path / "missing.env"], environ) is None
-    assert environ == {}
-    assert "the code default" in capsys.readouterr().out
+    assert eg.model_env([tmp_path / "missing.env"], environ) is False and environ == {}
 
 
-def test_install_for_eval_installs_the_guards_and_accepts_older_keywords(monkeypatch):
+def test_install_for_eval_reads_the_key_then_installs_the_guards(monkeypatch):
     from services import eval_guards as eg
 
     calls = []
-    monkeypatch.setattr(eg, "productions_model_env", lambda *a, **k: calls.append("env"))
+    monkeypatch.setenv("EDWARD_EVAL_SPEND_STOP_USD", "8")
+    monkeypatch.setattr(eg, "model_env", lambda *a, **k: calls.append("env") or True)
     monkeypatch.setattr(eg, "install", lambda **kw: calls.append(kw["run"]))
-    assert eg.install_for_eval("ping", bench_kind="real_loop") == "in-repo"
+    assert eg.install_for_eval("ping") == "in-repo"
     assert calls[0] == "env" and calls[1].startswith("ping-")

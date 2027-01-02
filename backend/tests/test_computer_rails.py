@@ -28,9 +28,9 @@ def home_env(tmp_path, monkeypatch):
 
 
 def test_reads_allowed_everywhere_but_his_own_credentials(home_env):
-    """Ellis's ruling: reads are allowed everywhere (output is redacted) —
-    except the files that would let code in his shell act as the owner
-    (2026-10-12 review): the session key, the setup code and .env."""
+    """Reads are allowed everywhere (output is redacted) —
+    except the files that would let code in his shell act as the owner:
+    the session key, the setup code and .env."""
     from services.computer import rails
     assert rails.can_read("/Users/me/.ssh/id_rsa") is True
     assert rails.can_read(home_env["home"] / "notes.md") is True
@@ -88,11 +88,11 @@ def test_write_allowed_in_his_home_and_siblings(home_env):
 
 def test_write_denies_production_kegs_and_pgdata(home_env):
     from services.computer import rails
-    assert rails.can_write("/opt/homebrew/var/postgresql@16/base") is False
-    assert rails.can_write("/opt/homebrew/Cellar/python@3.12/3.12.13/bin/x") is False
-    assert rails.can_write("/opt/homebrew/opt/postgresql@16/bin/psql") is False
+    assert rails.can_write(f"{rails._HOMEBREW}/var/postgresql@16/base") is False
+    assert rails.can_write(f"{rails._HOMEBREW}/Cellar/python@3.12/3.12.13/bin/x") is False
+    assert rails.can_write(f"{rails._HOMEBREW}/opt/postgresql@16/bin/psql") is False
     # Ordinary Homebrew prefix stays writable (installs need it).
-    assert rails.can_write("/opt/homebrew/lib/node_modules/x") is True
+    assert rails.can_write(f"{rails._HOMEBREW}/lib/node_modules/x") is True
 
 
 def test_symlink_cannot_escape_write_deny(home_env):
@@ -127,8 +127,7 @@ def test_precheck_protected_formulae(home_env):
 
 def test_precheck_protected_formulae_every_spelling(home_env):
     """``rm`` is brew's alias of uninstall, and ``unlink``/``link``/``pin``
-    move the keg's links the backups and the FDA python run through (area 2
-    integration, 2026-10-11; tools-spec §2.2)."""
+    move the keg's links the backups and the FDA python run through."""
     from services.computer import rails
     for cmd in ("brew rm postgresql@16", "brew unlink python@3.12", "brew link --overwrite python@3.12",
                 "brew unpin postgresql@16", "brew upgrade python@3.12 node"):
@@ -138,23 +137,10 @@ def test_precheck_protected_formulae_every_spelling(home_env):
 
 def test_precheck_rm_rf_homebrew_core(home_env):
     from services.computer import rails
-    assert rails.precheck("rm -rf /opt/homebrew/Cellar") is not None
-    assert rails.precheck("rm -rf /opt/homebrew/bin/*") is not None
+    assert rails.precheck(f"rm -rf {rails._HOMEBREW}/Cellar") is not None
+    assert rails.precheck(f"rm -rf {rails._HOMEBREW}/bin/*") is not None
     # rm inside his home is fine.
     assert rails.precheck("rm -rf ~/edward-home/tmp/x") is None
-
-
-def test_precheck_disk_rail(home_env, monkeypatch):
-    from services.computer import rails
-
-    class _Usage:
-        free = 1 * 1024 ** 3  # 1 GB free
-
-    monkeypatch.setattr(rails.shutil, "disk_usage", lambda _p: _Usage())
-    assert rails.precheck("pip install torch") is not None
-    # Cleanup commands still run.
-    assert rails.precheck("rm -rf ~/edward-home/.out") is None
-    assert rails.precheck("du -sh ~/edward-home") is None
 
 
 def test_rail_hint_matches_the_right_rail(home_env):
@@ -215,7 +201,6 @@ def test_profile_refuses_the_app_ports_on_any_address(home_env):
         assert f'(deny network-outbound (remote tcp "*:{port}"))' in text
 
 
-# ---------------------------------------------------- review 2026-10-12 --
 # macOS volumes usually compare names case-insensitively and realpath keeps
 # the case the caller typed, so a string comparison let
 # <repo>/BACKEND/.JWT_SECRET through to the real key. The rails compare
@@ -282,7 +267,7 @@ def test_a_case_variant_of_the_live_repo_is_the_live_repo(home_env):
 @case_insensitive_only
 def test_the_running_checkout_is_write_protected_in_any_spelling(home_env):
     """The checkout this code runs from is protected even when it is not
-    EDWARD_LIVE_REPO (its backend/ was renamable, review 2026-10-12)."""
+    EDWARD_LIVE_REPO."""
     from services.computer import rails
     checkout = rails._CODE_CHECKOUT
     assert str(checkout) in rails.write_deny_roots()
@@ -425,7 +410,7 @@ def test_open_checked_reads_and_writes_his_own_files(home_env):
 
 def test_the_shell_environment_names_no_database(home_env, monkeypatch):
     """Whatever the backend's own environment holds, his shell gets no
-    DATABASE_URL and none of libpq's PG* (review 2026-10-12)."""
+    DATABASE_URL and none of libpq's PG*."""
     from services.computer import home
     for name, value in (("DATABASE_URL", "postgresql://edward:pw@localhost:5432/edward"),
                         ("TEST_DATABASE_URL", "postgresql+asyncpg://x@localhost:5433/edward_test"),
@@ -446,3 +431,82 @@ def test_ensure_home_never_writes_through_a_planted_link(home_env):
     home.ensure_home()
     assert victim.read_text() == "live\n"
     assert not (home_env["repo"] / "missing.txt").exists()
+
+
+# ---------------------------------------------------- --
+# macOS volumes usually compare names case-insensitively and realpath keeps
+# the case the caller typed, so a string comparison let
+
+def test_can_write_fails_closed(home_env, monkeypatch):
+    from services.computer import rails
+
+    def boom(_p):
+        raise RuntimeError("stat exploded")
+    monkeypatch.setattr(rails, "_chain", boom)
+    assert rails.can_write(home_env["home"] / "a.txt") is False
+
+
+def test_open_checked_reads_anywhere(home_env):
+    """Reads are open: a read of the live repo goes through."""
+    from services.computer import rails
+    (home_env["repo"] / "notes.txt").write_text("A=1\n")
+    data, canon = rails.read_checked(home_env["repo"] / "notes.txt")
+    assert data == b"A=1\n" and canon.endswith("/notes.txt")
+
+
+def test_the_shell_reaches_neither_database_nor_his_api_nor_the_whatsapp_bridge(home_env):
+    """The test cluster's OS-user superuser trusts loopback (COPY … TO PROGRAM would run outside the
+    sandbox); the bridge sends to anyone with no login; the backend's loopback-trusted surfaces (the
+    extension socket) are not his to reach."""
+    from services.computer import profile, rails
+    from services.mcp_client import WHATSAPP_BRIDGE_ADDR
+    text = profile.render_profile()
+    for port in (5432, 5433, WHATSAPP_BRIDGE_ADDR[1], 8000, 3000):
+        assert f'(deny network-outbound (remote tcp "*:{port}"))' in text, port
+    for sock in ("/private/tmp/.s.PGSQL.5432", "/private/tmp/.s.PGSQL.5433", "/tmp/.s.PGSQL.5433"):
+        assert f'(path-literal "{sock}")' in text, sock
+    assert WHATSAPP_BRIDGE_ADDR[1] in rails.denied_ports()
+    assert rails.APP_PORTS == (8000, 3000)
+
+
+def test_rail_hint_names_the_test_cluster_the_api_and_the_bridge(home_env):
+    from services.computer import rails
+    h = rails.rail_hint('psql: error: connection to server at "localhost" (::1), port 5433 failed: '
+                        'Operation not permitted')
+    assert h and "5433" in h
+    h = rails.rail_hint("curl: (7) Failed to connect to 127.0.0.1 port 8080 after 0 ms: Couldn't connect to server")
+    assert h and "bridge" in h
+    # curl does not say EPERM for a refused connect.
+    h = rails.rail_hint("curl: (7) Failed to connect to localhost port 8000 after 0 ms: Couldn't connect to server")
+    assert h and "8000" in h
+    h = rails.rail_hint("curl: (7) Failed to connect to 192.168.1.20 port 3000 after 1 ms: Couldn't connect to server")
+    assert h and "API" in h
+    assert rails.rail_hint("curl: (7) Failed to connect to example.com port 443 after 3 ms: Timeout") is None
+
+
+def test_his_readme_names_the_rails_as_they_are(home_env):
+    from services.computer import home
+    assert "5433" in home._README and "DATABASE_URL in your" not in home._README
+
+
+def test_the_live_computer_dir_stays_protected_when_a_test_or_eval_moves_it(home_env):
+    """Evals and the bench point EDWARD_COMPUTER_DIR at scratch; the real ~/.edward-computer (the live
+    profile.sb every new shell runs under) must stay write-denied to that eval's shell."""
+    from services.computer import home, rails
+    live = os.path.join(str(home.host_home()), ".edward-computer")
+    assert any(rails._is_under(os.path.join(live, "profile.sb"), r) for r in rails.write_deny_roots())
+    assert rails.can_write(os.path.join(live, "profile.sb")) is False
+
+
+def test_no_disk_image_or_volume_can_be_mounted_over_a_rail(home_env):
+    """``hdiutil attach -mountpoint <write-denied dir>`` replaced what the rails protect."""
+    from services.computer import profile
+    assert "(deny file-mount)" in profile.render_profile()
+
+
+def test_the_port_hint_says_every_host_is_refused(home_env):
+    """The port denies match any address (the servers listen on every interface), so a site on :8080 is
+    refused too — the hint says so and names the way round."""
+    from services.computer import rails
+    h = rails.rail_hint("curl: (7) Failed to connect to example.org port 8080 after 9 ms: Couldn't connect to server")
+    assert h and "any host" in h and "web_fetch" in h

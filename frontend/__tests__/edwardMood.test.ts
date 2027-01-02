@@ -1,4 +1,4 @@
-// R/G red for Edward's mood model (lib/edwardMood.ts).
+// For Edward's mood model (lib/edwardMood.ts).
 //
 // The design contract: "the animation is a claim, so it must be true".
 // Every mood is derived from a real signal, in a fixed priority
@@ -24,6 +24,7 @@ import {
   nextGlanceMs,
   pickGlance,
   pickPendingBeat,
+  BEATS,
   reasonPhrase,
   shouldWave,
   statusLabel,
@@ -57,7 +58,7 @@ describe("deriveMood", () => {
 
   it("offline beats everything", () => {
     assert.equal(
-      deriveMood(s({ online: false, voice: "speaking", unreadThoughts: 3, quotaExhausted: true })),
+      deriveMood(s({ online: false, voice: "speaking", needsWaiting: 3, quotaExhausted: true })),
       "offline",
     );
   });
@@ -98,13 +99,18 @@ describe("deriveMood", () => {
     );
   });
 
-  it("an unread thought or a held approval is attention", () => {
-    assert.equal(deriveMood(s({ unreadThoughts: 1 })), "attention");
+  it("a held approval or a need on Today is attention", () => {
     assert.equal(deriveMood(s({ approvalsWaiting: 2 })), "attention");
+    assert.equal(deriveMood(s({ needsWaiting: 1 })), "attention");
+  });
+
+  it("unread thoughts alone are not attention — a receipt is not a demand", () => {
+    assert.equal(deriveMood(s({ unreadThoughts: 68 })), "idle");
+    assert.equal(deriveMood(s({ unreadThoughts: 68, hour: 23 })), "sleepy");
   });
 
   it("attention outranks resting, resting outranks sleepy", () => {
-    assert.equal(deriveMood(s({ unreadThoughts: 1, quotaExhausted: true })), "attention");
+    assert.equal(deriveMood(s({ needsWaiting: 1, quotaExhausted: true })), "attention");
     assert.equal(deriveMood(s({ quotaExhausted: true, hour: 2 })), "resting");
   });
 
@@ -169,13 +175,17 @@ describe("statusLine", () => {
     assert.equal(statusLine(s({ voice: "thinking" })), "Thinking");
   });
 
-  it("wants Ellis, with the count", () => {
-    assert.equal(statusLine(s({ unreadThoughts: 1 })), "Wants you · 1 new thought");
-    assert.equal(statusLine(s({ unreadThoughts: 4 })), "Wants you · 4 new thoughts");
+  it("wants Ellis for what Today asks of him, with the count", () => {
+    assert.equal(statusLine(s({ needsWaiting: 1 })), "Wants you · 1 thing");
+    assert.equal(statusLine(s({ needsWaiting: 4 })), "Wants you · 4 things");
   });
 
-  it("a held approval comes before unread thoughts", () => {
-    assert.equal(statusLine(s({ approvalsWaiting: 1, unreadThoughts: 2 })), "Waiting on your approval");
+  it("never says 'Wants you' for unread thoughts (the false 68)", () => {
+    assert.equal(statusLine(s({ unreadThoughts: 68 })), "Resting");
+  });
+
+  it("a held approval comes before Today's needs", () => {
+    assert.equal(statusLine(s({ approvalsWaiting: 1, needsWaiting: 2 })), "Waiting on your approval");
     assert.equal(statusLine(s({ approvalsWaiting: 3 })), "Waiting on your approval · 3");
   });
 
@@ -206,7 +216,7 @@ describe("statusLine", () => {
   });
 
   it("resting without a reset time still says why", () => {
-    assert.equal(statusLine(s({ quotaExhausted: true })), "Resting · quota spent");
+    assert.equal(statusLine(s({ quotaExhausted: true })), "Resting · credit out");
   });
 
   it("is honest when his hands are down", () => {
@@ -220,7 +230,7 @@ describe("statusLine", () => {
 
   it("says his hands are down while something waits on Ellis, and while resting (review: hands-down-invisible)", () => {
     assert.equal(statusLine(s({ handsDown: true, approvalsWaiting: 1 })), "Waiting on your approval · Chrome link down");
-    assert.equal(statusLine(s({ handsDown: true, unreadThoughts: 2 })), "Wants you · 2 new thoughts · Chrome link down");
+    assert.equal(statusLine(s({ handsDown: true, needsWaiting: 2 })), "Wants you · 2 things · Chrome link down");
     assert.equal(
       statusLine(s({ handsDown: true, quotaExhausted: true, quotaResetsAt: "2026-09-29T20:00:00Z" }), { now, tz }),
       "Resting until Tue 3:00 pm · Chrome link down",
@@ -271,21 +281,12 @@ describe("statusLabel", () => {
     assert.equal(statusLabel(calm), "Edward · Resting");
   });
 
-  it("explains a quota rest", () => {
+  it("explains a rest while the credit is out", () => {
     const tz = "America/Chicago";
     const now = new Date("2026-09-24T19:00:00Z");
     assert.equal(
       statusLabel(s({ quotaExhausted: true, quotaResetsAt: "2026-09-29T20:00:00Z" }), { now, tz }),
-      "Edward · Resting until Tue 3:00 pm (week's quota spent)",
-    );
-  });
-
-  it("explains a rest at the Claude day's cap as the day's budget", () => {
-    const tz = "America/Chicago";
-    const now = new Date("2026-09-24T19:00:00Z");
-    assert.equal(
-      statusLabel(s({ quotaExhausted: true, quotaResetsAt: "2026-09-25T05:00:00Z", quotaPeriod: "day" }), { now, tz }),
-      "Edward · Resting until tomorrow 12:00 am (today's budget spent)",
+      "Edward · Resting until Tue 3:00 pm (Claude credit out)",
     );
   });
 });
@@ -356,8 +357,8 @@ describe("beat throttle", () => {
     assert.deepEqual(throttleBeat(1000, 1500), { ok: false, waitMs: BEAT_MIN_GAP_MS - 500 });
   });
 
-  it("gaps beats at least 1.2s apart", () => {
-    assert.ok(BEAT_MIN_GAP_MS >= 1200);
+  it("gaps beats at least 2 s apart", () => {
+    assert.ok(BEAT_MIN_GAP_MS >= 2000);
     assert.deepEqual(throttleBeat(1000, 1000 + BEAT_MIN_GAP_MS), { ok: true, waitMs: 0 });
   });
 
@@ -368,24 +369,32 @@ describe("beat throttle", () => {
     assert.equal(pickPendingBeat("acted", "wince"), "acted");
   });
 
-  it("no beat lasts longer than a second", () => {
+  it("a beat is a moment: 0.4–2 s (slowed them from under a second)", () => {
     for (const [beat, ms] of Object.entries(BEAT_MS)) {
-      assert.ok(ms <= 1000, `${beat} lasts ${ms}ms`);
+      if (beat === "shimmy") continue; // his celebration, below
+      assert.ok(ms >= 400 && ms <= 2000, `${beat} lasts ${ms}ms`);
     }
+  });
+
+  it("the shimmy is Ellis taking the choice he would have: one 3 s beat, the one that matters most", () => {
+    assert.ok(BEATS.includes("shimmy"));
+    assert.equal(BEAT_MS.shimmy, 3000);
+    assert.equal(pickPendingBeat("acted", "shimmy"), "shimmy");
+    assert.equal(pickPendingBeat("shimmy", "acted"), "shimmy");
   });
 });
 
 describe("blinks and glances", () => {
-  it("waits 2.2-6s between ordinary blinks", () => {
-    assert.equal(nextBlinkMs(seq(0.5, 0)), 2200);
-    assert.equal(nextBlinkMs(seq(0.5, 0.999999)) <= 6000, true);
-    assert.ok(nextBlinkMs(seq(0.5, 0.999999)) > 5900);
+  it("waits 3-7s between ordinary blinks", () => {
+    assert.equal(nextBlinkMs(seq(0.5, 0)), 3000);
+    assert.equal(nextBlinkMs(seq(0.5, 0.999999)) <= 7000, true);
+    assert.ok(nextBlinkMs(seq(0.5, 0.999999)) > 6900);
   });
 
   it("sometimes stares (about 12% of the time)", () => {
     const stare = nextBlinkMs(seq(0.05, 0.5));
-    assert.ok(stare > 6000, `stare was ${stare}`);
-    assert.ok(stare <= 10000);
+    assert.ok(stare > 7000, `stare was ${stare}`);
+    assert.ok(stare <= 11000);
     assert.ok(nextBlinkMs(seq(0.13, 0.5)) <= 6000);
   });
 
@@ -409,9 +418,9 @@ describe("blinks and glances", () => {
     assert.ok(close > quick);
   });
 
-  it("glances every 8-20s", () => {
-    assert.equal(nextGlanceMs(seq(0)), 8000);
-    assert.ok(nextGlanceMs(seq(0.999999)) <= 20000);
+  it("glances every 45-110s", () => {
+    assert.equal(nextGlanceMs(seq(0)), 45000);
+    assert.ok(nextGlanceMs(seq(0.999999)) <= 110000);
   });
 
   it("glances left, right or down and comes back", () => {
@@ -419,7 +428,7 @@ describe("blinks and glances", () => {
     for (const r of [0.05, 0.4, 0.8]) {
       const g = pickGlance(seq(r, 0.5));
       seen.add(g.gaze);
-      assert.ok(g.holdMs >= 600 && g.holdMs <= 1800);
+      assert.ok(g.holdMs >= 1800 && g.holdMs <= 2600);
     }
     assert.deepEqual([...seen].sort(), ["down", "left", "right"]);
   });

@@ -1,4 +1,4 @@
-// R/G for the one toolset's labels (AREA 2, 2026-10-11).
+// For the one toolset's labels (2026-10-11).
 //
 // The backend collapsed ~116 tools into 14 (bash, the file editor, web_search,
 // web_fetch, browser, chrome, look, messages, send_message, tell_owner, memory,
@@ -131,6 +131,12 @@ describe("messages, send_message, tell_owner", () => {
     assert.equal(describeTool("tell_owner", 'urgent: "Door is open"').title, "Pinged you");
     assert.ok(isOutwardTool("tell_owner"));
   });
+  it("tell_owner resolve takes a settled note off Today, not a new note", () => {
+    const d = describeTool("tell_owner", 'resolve: "Ellis picked Dr. Park"');
+    assert.equal(d.title, "Took a settled note off Today");
+    assert.deepEqual(d.chips, ["Ellis picked Dr. Park"]);
+    assert.equal(tallyKey("tell_owner", 'resolve: "Ellis picked Dr. Park"') === tallyKey("tell_owner", '"x"'), false);
+  });
 });
 
 describe("memory, schedule, screen, plan", () => {
@@ -172,4 +178,26 @@ describe("old names keep their labels (history)", () => {
     "schedule_event", "look_at_screen", "fetch_page_content", "spawn_cc_worker", "create_hosted_page", "search_inbox"]) {
     it(old, () => assert.ok(hasExplicitLabel(old), old));
   }
+});
+
+// the `call` tool — Edward phones someone. The backend
+// half lands on its own branch; the label is here first (an extra label is
+// harmless: toolLabels' coverage test only fails on a tool with none).
+describe("call", () => {
+  it("reads as a call he made, outward, with who or what as its chip", () => {
+    const d = describeTool("call", "to: +12015550123");
+    assert.equal(d.title, "Made a call");
+    assert.equal(d.live, "Making a call…");
+    assert.equal(d.failed, "Couldn't make a call");
+    assert.equal(d.icon, "phone");
+    assert.deepEqual(d.chips, ["+12015550123"]);
+    assert.equal(d.outward, true);
+    assert.ok(hasExplicitLabel("call"));
+    assert.ok(isOutwardTool("call"));
+    assert.deepEqual(describeTool("call").chips, []);
+  });
+  it("folds into the receipt", () => {
+    assert.equal(receiptPhrase("call", [undefined]), "made a call");
+    assert.equal(receiptPhrase("call", [undefined, undefined]), "made 2 calls");
+  });
 });

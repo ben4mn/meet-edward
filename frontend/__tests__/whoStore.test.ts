@@ -1,4 +1,4 @@
-// R/G red for sharing "who is logging" across components.
+// For sharing "who is logging" across components.
 //
 // The bug: useWho was a plain useState per component, so tapping Rowan
 // in the toggle updated the toggle's copy but not HubRoot's. The panel
@@ -90,7 +90,7 @@ describe("whoStore", () => {
     assert.equal(getPeople(), getPeople());
   });
 
-  // 2026-09-24 (plan Phase 7): the hub tells Edward who is at it, but only
+  // 2026-09-24(): the hub tells Edward who is at it, but only
   // when the choice actually changes — a no-op tap must not post.
   it("setWho reports whether the choice changed", () => {
     assert.equal(setWho("Rowan"), true);

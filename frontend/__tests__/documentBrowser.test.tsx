@@ -22,7 +22,7 @@ const doc = (id: string, title: string, content: string, tags: string, ago: numb
 });
 
 const DOCS = [
-  doc("d-cabin", "Cabin weekend — Lake Tahoe", "# Cabin weekend\n\nFri 17th – Sun 19th. **Dogs coming.**", "trip,plans", 30 * 60_000),
+  doc("d-cabin", "Cabin weekend — Pine Lake", "# Cabin weekend\n\nFri 17th – Sun 19th. **Dogs coming.**", "trip,plans", 30 * 60_000),
   doc("d-goal", "Goal: Run the Springfield half", "## Why\nSub-2:00.", "goal,active", 2 * 86400_000),
   doc("d-biscuit", "Biscuit — med protocol", "06:00 and 18:00 sharp.", "pets,biscuit", 3 * 86400_000),
   doc("d-state", "Edward: state", "I'm Edward. I keep Ellis's days light.", "state,self", 7 * 3600_000),
@@ -53,18 +53,18 @@ afterEach(() => {
 describe("DocumentBrowser", () => {
   it("pins his state page and Ellis's goals above the rest", async () => {
     render(<DocumentBrowser />);
-    await screen.findByText("Cabin weekend — Lake Tahoe");
+    await screen.findByText("Cabin weekend — Pine Lake");
     const titles = screen.getAllByTestId("doc-title").map((el) => el.textContent);
-    assert.deepEqual(titles, ["My state", "Run the Springfield half", "Cabin weekend — Lake Tahoe", "Biscuit — med protocol"]);
+    assert.deepEqual(titles, ["My state", "Run the Springfield half", "Cabin weekend — Pine Lake", "Biscuit — med protocol"]);
   });
 
   it("filters by a tag chip", async () => {
     render(<DocumentBrowser />);
-    await screen.findByText("Cabin weekend — Lake Tahoe");
+    await screen.findByText("Cabin weekend — Pine Lake");
     const tags = screen.getByRole("radiogroup", { name: "Tags" });
     fireEvent.click(within(tags).getByRole("radio", { name: /pets/ }));
     await waitFor(() => assert.ok(calls.some((c) => c.url.includes("tags=pets"))));
-    await waitFor(() => assert.equal(screen.queryByText("Cabin weekend — Lake Tahoe") === null, true));
+    await waitFor(() => assert.equal(screen.queryByText("Cabin weekend — Pine Lake") === null, true));
   });
 
   it("opens ?id= as rendered markdown at full height", async () => {

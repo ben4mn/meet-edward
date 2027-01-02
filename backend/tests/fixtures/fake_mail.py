@@ -1,20 +1,4 @@
-"""A throwaway Mail.app store and a fake Gmail API for tests (2026-10-11).
-
-Nothing here touches Ellis's real mail. ``FakeMailStore`` writes an Envelope
-Index (the tables and columns the listener and ``messages(mail_*)`` read —
-schema checked read-only against Mail V10 on 2026-10-11) plus ``.emlx``
-files laid out the way Mail lays them out
-(``V10/<account>/<mailbox>.mbox/<store>/Data/<digits>/Messages/<rowid>.emlx``)
-under the test's ``tmp_path``; ``point`` re-points every module that reads
-the index. ``FakeGmail`` stands in for ``googleapiclient``'s service object:
-``users().messages().list/get/send``, ``users().threads().get``,
-``users().history().list`` and ``users().getProfile``, recording each call.
-
-    store = FakeMailStore(tmp_path).point(monkeypatch)
-    rowid = store.add("parker@example.com", "Parker Smith", "Dinner Friday?", body="Are we on?")
-    gmail = FakeGmail("owner@gmail.com").install(monkeypatch)
-    gmail.add("m1", thread="t1", sender="Shop <deals@shop.example>", subject="Sale", body="50% off")
-"""
+"""A throwaway Mail.app store and a fake Gmail API for tests."""
 
 from __future__ import annotations
 
@@ -274,19 +258,48 @@ class FakeGmail:
     def install(self, monkeypatch, *, connected: bool = True) -> "FakeGmail":
         from services import gmail_service
 
-        async def service():
-            return self if connected else None
-
-        async def configured():
-            return connected
-
-        async def address():
-            return self.address if connected else None
-
-        monkeypatch.setattr(gmail_service, "_get_service", service)
-        monkeypatch.setattr(gmail_service, "is_configured", configured)
-        monkeypatch.setattr(gmail_service, "get_email_address", address)
+        install_gmail_accounts(monkeypatch, [("default", self, None)] if connected else [])
         return self
+
+
+def install_gmail_accounts(monkeypatch, accounts) -> list:
+    """Several connected Gmail accounts: ``[(account id, FakeGmail, label), …]``, the first the primary."""
+    from services import gmail_service
+
+    rows = [{"id": aid, "address": g.address, "label": label, "primary": i == 0, "last_sync_at": None,
+             "needs_reconnect": False} for i, (aid, g, label) in enumerate(accounts)]
+    by_id = {aid: g for aid, g, _label in accounts}
+
+    def find(account=None):
+        if not rows:
+            return None
+        if account is None or str(account).strip() == "":
+            return rows[0]
+        want = str(account).strip().lower()
+        for r in rows:
+            if want in (r["id"].lower(), r["address"].lower(), str(r["label"] or "").lower()):
+                return r
+        return None
+
+    async def account_list():
+        return [dict(r) for r in rows]
+
+    async def service(account=None):
+        r = find(account)
+        return by_id[r["id"]] if r else None
+
+    async def configured(account=None):
+        return find(account) is not None
+
+    async def address(account=None):
+        r = find(account)
+        return r["address"] if r else None
+
+    monkeypatch.setattr(gmail_service, "account_list", account_list, raising=False)
+    monkeypatch.setattr(gmail_service, "_get_service", service)
+    monkeypatch.setattr(gmail_service, "is_configured", configured)
+    monkeypatch.setattr(gmail_service, "get_email_address", address)
+    return rows
 
 
 class _Messages:

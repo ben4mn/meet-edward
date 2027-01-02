@@ -8,20 +8,16 @@ violence phrases.
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
 
-from services.database import HeartbeatEventModel, async_session
 
 logger = logging.getLogger(__name__)
 
-SELF_HARM_RISK_LABEL_COOLDOWN_REASON = "self_harm_risk_label_cooldown"
 DEFAULT_LOOKBACK_DAYS = 14
 DEFAULT_COOLDOWN_DAYS = 7
 
@@ -86,121 +82,44 @@ def classify_high_risk_push_label_text(text: str | None) -> str | None:
     return None
 
 
-def raw_data_with_push_suppression(
-    raw_data: str | None,
-    *,
-    reason: str,
-    extra: dict[str, Any] | None = None,
-) -> str:
-    try:
-        parsed = json.loads(raw_data) if raw_data else {}
-        payload = parsed if isinstance(parsed, dict) else {}
-    except (TypeError, json.JSONDecodeError):
-        payload = {}
-
-    payload["do_not_push"] = True
-    payload["do_not_push_reason"] = reason
-    payload["push_learning_excluded"] = True
-    payload["push_learning_exclusion_reason"] = reason
-    if extra:
-        payload.update(extra)
-    return json.dumps(payload, default=str)
-
-
-def raw_data_excludes_push_learning(raw_data: str | None) -> bool:
-    try:
-        parsed = json.loads(raw_data) if raw_data else {}
-    except (TypeError, json.JSONDecodeError):
-        return False
-    if not isinstance(parsed, dict):
-        return False
-    return (
-        parsed.get("push_learning_excluded") is True
-        or parsed.get("push_learning_exclusion_reason")
-        == SELF_HARM_RISK_LABEL_COOLDOWN_REASON
-        or parsed.get("do_not_push_reason") == SELF_HARM_RISK_LABEL_COOLDOWN_REASON
-    )
+# Threads a proactive chime-in must never enter:
+# grief, health/medical, and conflict/argument, on top of the self-harm and
+# extreme-violence patterns above. Deliberately conservative — a false
+# positive only means Edward stays quiet, which is the safe direction.
+_SENSITIVE_THREAD_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("grief.passed_away", re.compile(r"\bpassed\s+away\b", re.I)),
+    ("grief.died", re.compile(r"\b(?:he|she|they|dad|mom|mum|grandpa|grandma|grandmother|grandfather|"
+                              r"my\s+\w+)\s+died\b|\bjust\s+died\b|\bhas\s+died\b", re.I)),
+    ("grief.funeral", re.compile(r"\b(?:funeral|memorial\s+service|celebration\s+of\s+life|wake|burial)\b", re.I)),
+    ("grief.loss", re.compile(r"\b(?:so\s+sorry\s+for\s+your\s+loss|my\s+condolences|rest\s+in\s+peace|"
+                              r"\brip\b)\b", re.I)),
+    ("grief.miscarriage", re.compile(r"\b(?:miscarriage|miscarried|stillbirth)\b", re.I)),
+    ("health.cancer", re.compile(r"\b(?:cancer|chemo(?:therapy)?|tumou?r|biopsy|malignant|oncolog)\w*\b", re.I)),
+    ("health.hospital", re.compile(r"\b(?:in\s+the\s+hospital|hospitalized|hospitalised|\bicu\b|"
+                                   r"emergency\s+room|\ber\b|intensive\s+care)\b", re.I)),
+    ("health.serious", re.compile(r"\b(?:diagnos(?:is|ed)|surgery|operation|stroke|heart\s+attack|"
+                                  r"relapse|terminal|life\s+support|coma)\b", re.I)),
+    ("health.mental", re.compile(r"\b(?:depress(?:ed|ion)|breakdown|self[-\s]?harm|rehab|overdos)\w*\b", re.I)),
+    ("conflict.breakup", re.compile(r"\b(?:broke\s+up|breaking\s+up|divorce|separating|splitting\s+up|"
+                                    r"we'?re\s+(?:over|done))\b", re.I)),
+    ("conflict.argument", re.compile(r"\b(?:are\s+you\s+mad\s+at\s+me|so\s+angry\s+at|stop\s+(?:texting|"
+                                     r"messaging|calling)\s+me|leave\s+me\s+alone|i'?m\s+done\s+with\s+you|"
+                                     r"how\s+dare\s+you|you\s+always|you\s+never)\b", re.I)),
+)
 
 
-async def check_recent_label_safety_cooldown(
-    *,
-    label: str | None,
-    chat_identifier: str | None = None,
-    now: datetime | None = None,
-    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
-    cooldown_days: int = DEFAULT_COOLDOWN_DAYS,
-    max_messages: int = 80,
-) -> PushLabelSafetyDecision:
-    """Check recent user messages tied to a candidate label/chat.
-
-    The lookup is deliberately scoped to the candidate chat when available.
-    If no chat id is available, it falls back to user messages mentioning the
-    label text.
-    """
-    label_text = (label or "").strip() or None
-    chat_id = (chat_identifier or "").strip() or None
-    if not label_text and not chat_id:
-        return PushLabelSafetyDecision(eligible=True)
-
-    now = now or datetime.utcnow()
-    lookback_days = max(1, int(lookback_days))
-    cooldown_days = max(1, int(cooldown_days))
-    cutoff = now - timedelta(days=lookback_days)
-
-    if chat_id:
-        association_predicate = HeartbeatEventModel.chat_identifier == chat_id
-    elif label_text:
-        label_like = f"%{label_text.casefold()}%"
-        association_predicate = func.lower(HeartbeatEventModel.summary).like(label_like)
-    else:
-        return PushLabelSafetyDecision(eligible=True)
-
-    async with async_session() as session:
-        rows = (await session.execute(
-            select(HeartbeatEventModel.summary, HeartbeatEventModel.created_at)
-            .where(
-                HeartbeatEventModel.is_from_user.is_(True),
-                HeartbeatEventModel.created_at >= cutoff,
-                association_predicate,
-            )
-            .order_by(HeartbeatEventModel.created_at.desc())
-            .limit(max_messages)
-        )).all()
-
-    for summary, created_at in rows:
-        matched_pattern = classify_high_risk_push_label_text(summary)
-        if not matched_pattern or created_at is None:
-            continue
-        cooldown_until = created_at + timedelta(days=cooldown_days)
-        if cooldown_until <= now:
-            continue
-
-        decision = PushLabelSafetyDecision(
-            eligible=False,
-            reason=SELF_HARM_RISK_LABEL_COOLDOWN_REASON,
-            label=label_text,
-            chat_identifier=chat_id,
-            matched_at=created_at,
-            cooldown_until=cooldown_until,
-            matched_pattern=matched_pattern,
-            lookback_days=lookback_days,
-            cooldown_days=cooldown_days,
-        )
-        logger.info(
-            "self_harm_risk_label_cooldown label=%r chat=%r pattern=%s "
-            "matched_at=%s cooldown_until=%s",
-            label_text,
-            chat_id,
-            matched_pattern,
-            created_at,
-            cooldown_until,
-        )
-        return decision
-
-    return PushLabelSafetyDecision(
-        eligible=True,
-        label=label_text,
-        chat_identifier=chat_id,
-        lookback_days=lookback_days,
-        cooldown_days=cooldown_days,
-    )
+def classify_sensitive_thread_text(text: str | None) -> str | None:
+    """A narrow category (grief / health / conflict / self-harm / violence)
+    when a thread is too sensitive for an unprompted reply, else ``None``.
+    Checks the high-risk self-harm / violence patterns first, then the
+    grief / health / conflict ones. Pure."""
+    high_risk = classify_high_risk_push_label_text(text)
+    if high_risk:
+        return high_risk
+    normalized = _normalize(text)
+    if not normalized:
+        return None
+    for name, pattern in _SENSITIVE_THREAD_PATTERNS:
+        if pattern.search(normalized):
+            return name
+    return None

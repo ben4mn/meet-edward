@@ -1,126 +1,62 @@
 """
-Session briefing service for Edward.
+Session briefing service for Edward: what he did these last two days, split at
+the owner's last conversation, so a chat or a spoken turn starts knowing it.
 
-Generates a brief summary of what happened between conversations so Edward
-has continuity when a new session starts: memories stored and updated,
-scheduled events that fired, worker tasks finished, and memory
-consolidation. (The old triage counts and coordination cases read tables
-nothing writes since the triage slim, so they are gone.)
+The lines are
+``services/recent_self.py``'s, and they are for the owner alone (``READERS``).
 """
 
+import asyncio
 import logging
-from datetime import datetime, timezone
-from typing import Optional
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Optional, Tuple
 
-from sqlalchemy import select, func, and_
+from sqlalchemy import func, or_, select
 
+from services import recent_self, timezone_utils
 from services.database import (
     async_session,
     ConversationModel,
-    MemoryModel,
-    ScheduledEventModel,
-    ConsolidationCycleModel,
+    TurnLogModel,
 )
 
 logger = logging.getLogger(__name__)
 
+# The turns that get it: the owner in one of his own threads. Not a friend's ping,
+# the household's panel or speaker, another agent, or his own wakes.
+READERS = recent_self.OWNERS_THREADS
+# A thread picked up again after this much silence is a new conversation.
+SITTING = timedelta(hours=3)
+
 
 async def get_last_conversation_end(exclude_conversation_id: str) -> Optional[datetime]:
-    """Get the most recent conversation's last activity, excluding the current one."""
+    """When the owner last talked to him before this conversation, naive UTC: his
+    newest turn in any other thread, or the newest here that a ``SITTING`` of
+    silence followed. Being that old was once enough, and in a thread they had
+    written in all afternoon it said "4h ago". A thread older than
+    the turn log is dated by its own last update."""
+    next_at = func.lead(TurnLogModel.started_at, 1, timezone_utils.utcnow_naive()).over(
+        partition_by=TurnLogModel.conversation_id, order_by=TurnLogModel.started_at)
+    owners = select(TurnLogModel.conversation_id, TurnLogModel.started_at, next_at.label("next_at")).where(
+        TurnLogModel.source.in_(READERS)).subquery()
+    turns = select(func.max(owners.c.started_at)).where(
+        or_(owners.c.conversation_id != exclude_conversation_id, owners.c.next_at >= owners.c.started_at + SITTING))
+    threads = select(func.max(ConversationModel.updated_at)).where(
+        ConversationModel.source == "user", ConversationModel.id != exclude_conversation_id)
     async with async_session() as session:
-        result = await session.execute(
-            select(ConversationModel.updated_at)
-            .where(ConversationModel.id != exclude_conversation_id)
-            .order_by(ConversationModel.updated_at.desc())
-            .limit(1)
-        )
-        row = result.scalar_one_or_none()
-        if row:
-            return row.replace(tzinfo=None) if row.tzinfo else row
-        return None
-
-
-async def gather_briefing_data(since: datetime) -> dict:
-    """Collect activity data from all subsystems since the given timestamp."""
-    data = {
-        "new_memories": 0,
-        "updated_memories": 0,
-        "fired_events": [],
-        "completed_tasks": 0,
-        "consolidation_summary": None,
-    }
-
-    async with async_session() as session:
-        # New memories created since last conversation
-        new_mem_result = await session.execute(
-            select(func.count()).select_from(MemoryModel).where(
-                MemoryModel.created_at >= since
-            )
-        )
-        data["new_memories"] = new_mem_result.scalar() or 0
-
-        # Updated memories (updated_at > since AND updated_at != created_at)
-        updated_mem_result = await session.execute(
-            select(func.count()).select_from(MemoryModel).where(
-                and_(
-                    MemoryModel.updated_at >= since,
-                    MemoryModel.updated_at != MemoryModel.created_at,
-                )
-            )
-        )
-        data["updated_memories"] = updated_mem_result.scalar() or 0
-
-        # Fired scheduled events
-        fired_result = await session.execute(
-            select(ScheduledEventModel.description).where(
-                and_(
-                    ScheduledEventModel.status == "completed",
-                    ScheduledEventModel.last_fired_at >= since,
-                )
-            ).limit(5)
-        )
-        data["fired_events"] = [row[0] for row in fired_result.fetchall()]
-
-        # Completed orchestrator tasks
-        try:
-            from services.database import OrchestratorTaskModel
-            task_result = await session.execute(
-                select(func.count()).select_from(OrchestratorTaskModel).where(
-                    and_(
-                        OrchestratorTaskModel.status == "completed",
-                        OrchestratorTaskModel.completed_at >= since,
-                    )
-                )
-            )
-            data["completed_tasks"] = task_result.scalar() or 0
-        except Exception:
-            pass
-
-        # Consolidation activity
-        consol_result = await session.execute(
-            select(
-                func.sum(ConsolidationCycleModel.merges_performed),
-                func.sum(ConsolidationCycleModel.connections_created),
-                func.sum(ConsolidationCycleModel.contradictions_found),
-            ).where(ConsolidationCycleModel.created_at >= since)
-        )
-        crow = consol_result.fetchone()
-        if crow and any(v for v in crow if v):
-            data["consolidation_summary"] = {
-                "merges": crow[0] or 0,
-                "connections": crow[1] or 0,
-                "contradictions": crow[2] or 0,
-            }
-
-    return data
+        for newest in (turns, threads):
+            row = (await session.execute(newest)).scalar_one_or_none()
+            if row:
+                return row.replace(tzinfo=None) if row.tzinfo else row
+    return None
 
 
 def _format_time_ago(dt: datetime) -> str:
     """Format a datetime as a human-readable 'time ago' string."""
-    now = datetime.now(timezone.utc)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    delta = now - dt
+    delta = timezone_utils.now_utc() - dt
     hours = delta.total_seconds() / 3600
     if hours < 1:
         minutes = int(delta.total_seconds() / 60)
@@ -133,62 +69,63 @@ def _format_time_ago(dt: datetime) -> str:
 
 
 async def generate_briefing(conversation_id: str) -> Optional[str]:
-    """Generate a session briefing for a new conversation.
-
-    Returns None if nothing noteworthy happened since the last conversation.
-    """
-    last_end = await get_last_conversation_end(conversation_id)
-    if not last_end:
+    """What he did lately, for a turn of the owner's in this thread. ``None`` when he
+    did nothing. Under a second (``recent_self.SOURCE_S``)."""
+    (items, cut, missed), last = await asyncio.gather(
+        recent_self.recent_self_items(recent_self.OWNER, exclude=conversation_id),
+        recent_self.within(get_last_conversation_end(conversation_id), None))
+    if not items and not missed:
         return None
+    ago = f" ({_format_time_ago(last)})" if last else ""
+    since = [i.line() for i in items if last is None or i.at > last.replace(tzinfo=timezone.utc)]
+    before = [i.line() for i in items[len(since):]]
+    out = [f"## Since Your Last Conversation{ago}:", *(since or ([] if missed else ["- nothing new"])),
+           *([missed] if missed else [])]
+    if before:
+        out += ["Before that:", *before]
+    if cut:
+        out.append(cut)
+    if last and last < timezone_utils.utcnow_naive() - timedelta(hours=recent_self.HOURS):
+        out.append("(Only the last two days are listed.)")
+    return "\n".join(out)
 
-    data = await gather_briefing_data(last_end)
 
-    # Check if anything actually happened
-    has_activity = (
-        data["new_memories"] > 0
-        or data["updated_memories"] > 0
-        or data["fired_events"]
-        or data["completed_tasks"] > 0
-        or data["consolidation_summary"]
-    )
-    if not has_activity:
-        return None
+# ------------------------------------------------------------- by voice --
+# A spoken turn never waits for it (it was part of 2 s of silence
+# before the first word). ``voice_ws`` has it made when the owner opens the
+# microphone and again as he talks; the turn takes what is there. Ages are by
+# the host's clock.
 
-    # Build briefing bullets directly (no LLM call needed for structured data)
-    time_ago = _format_time_ago(last_end)
-    bullets = []
+REMAKE_S = 30
+KEEP_S = 15 * 60
+_made: Dict[str, Tuple[float, str]] = {}
+_making: Dict[str, "asyncio.Task[None]"] = {}
 
-    if data["new_memories"]:
-        bullets.append(f"- {data['new_memories']} new memories stored")
 
-    if data["updated_memories"]:
-        bullets.append(f"- {data['updated_memories']} memories updated/reinforced")
+def _age(conversation_id: str) -> float:
+    return time.monotonic() - _made.get(conversation_id, (float("-inf"), ""))[0]
 
-    for desc in data["fired_events"]:
-        bullets.append(f"- Scheduled event fired: \"{desc[:80]}\"")
 
-    if data["completed_tasks"]:
-        bullets.append(f"- {data['completed_tasks']} orchestrator task(s) completed")
+def warm(conversation_id: str) -> None:
+    """Make this thread's briefing in the background, unless one is being made
+    or is seconds old."""
+    if conversation_id in _making or _age(conversation_id) < REMAKE_S:
+        return
 
-    if data["consolidation_summary"]:
-        c = data["consolidation_summary"]
-        parts = []
-        if c["merges"]:
-            parts.append(f"{c['merges']} merges")
-        if c["connections"]:
-            parts.append(f"{c['connections']} connections")
-        if c["contradictions"]:
-            parts.append(f"{c['contradictions']} contradictions found")
-        if parts:
-            bullets.append(f"- Memory consolidation: {', '.join(parts)}")
+    async def make() -> None:
+        try:
+            text = await generate_briefing(conversation_id) or ""
+            for old in [c for c in _made if _age(c) > KEEP_S]:
+                del _made[old]
+            _made[conversation_id] = (time.monotonic(), text)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session briefing not made for voice: %s", type(exc).__name__)
+        finally:
+            _making.pop(conversation_id, None)
 
-    if not bullets:
-        return None
+    _making[conversation_id] = asyncio.create_task(make())
 
-    # Cap at ~800 chars
-    briefing = f"## Since Your Last Conversation ({time_ago}):\n" + "\n".join(bullets)
-    if len(briefing) > 800:
-        briefing = briefing[:797] + "..."
 
-    logger.info(f"Session briefing generated ({len(briefing)} chars)")
-    return briefing
+def ready(conversation_id: str) -> str:
+    """The briefing already made for this thread, or ``""``. Never waits."""
+    return _made[conversation_id][1] if _age(conversation_id) < KEEP_S else ""

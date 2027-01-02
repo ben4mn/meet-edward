@@ -23,6 +23,10 @@ Two limits. The key is public, so an extension built on purpose to impersonate t
 
 The address is written into `background.js` (`BACKEND_WS`), so change it there if your backend is not on port 8000. Keep it a `127.0.0.1` address: through the frontend's `/api` proxy or a tunnel the socket is refused. After changing the code, click the reload arrow on the extension's card, or restart Chrome. If you loaded the extension before its manifest had the `key`, remove it and load it again: its ID changes to `appf…`, and any `EDWARD_CHROME_EXTENSION_ID` that names the old ID must be updated or unset.
 
+## Files
+
+Edward can put a photo or a PDF on a page only while **Allow access to file URLs** is on for the extension (`chrome://extensions` → Edward → **Details**).
+
 ## What you will see
 
 - Chrome shows an "is debugging this browser" bar while Edward is attached to a tab. That bar is the honest signal that he is driving. `EDWARD_CHROME_SILENT_DEBUGGER=on` hides it when Edward launches Chrome himself. Leave it off unless the bar gets in the way, e.g. of full-screen video.
@@ -30,10 +34,8 @@ The address is written into `background.js` (`BACKEND_WS`), so change it there i
 
 ## The rails
 
-These hold whatever the setting:
-
-- Typing (or pressing Enter) anywhere but a search site or Edward's own `/screen`, and clicking something labelled send, post, reply, delete, accept and the like, all act **as you**: a message typed into Gmail goes out as you. Edward does any of these only when you asked for it in that turn.
-- A payment step ("place order", "buy now", "pay", "add card" …) or typing a card number is refused in every turn.
+- With `EDWARD_GUARDRAILS=on` (the default), typing (or pressing Enter) anywhere but a search site or Edward's own `/screen`, and clicking something labelled send, post, reply, delete, accept and the like, all act **as you**: a message typed into Gmail goes out as you. Edward does any of these only when you asked for it in that turn. `EDWARD_OWN_INITIATIVE=free` lets his own turns do them too; `EDWARD_GUARDRAILS=off` lifts this rule altogether.
+- A payment step ("place order", "buy now", "pay", "add card" …) or typing a card number is refused in every turn, whatever the settings.
 - Edward never launches a second Chrome instance. It would take over `open -a` and every AppleScript `tell application "Google Chrome"`.
 
 To keep Edward out of your browser entirely, leave `EDWARD_CHROME_HANDS` off and don't load the extension.

@@ -1,4 +1,4 @@
-"""A fake-chat.db iMessage listener for ping and echo tests (AREA 3, 2026-10-11).
+"""A fake-chat.db iMessage listener for ping and echo tests.
 
 Everything that could leave the machine is replaced: the chat.db is a
 throwaway file under ``tmp_path``, the contact lookups never reach Contacts
@@ -44,6 +44,8 @@ class ListenerEnv:
         listener._last_seen_rowid = 0
         listener._last_event_triggered_triage = 0.0
         listener._store_failures.clear()
+        listener._edits_seen.clear()
+        listener._edits_failed.clear()
         listener._contact_name_cache.clear()
 
         async def _contact(handle):

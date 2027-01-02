@@ -1,7 +1,7 @@
 "use client";
 
-// "For you" (UX pass 2026-09-26): the cards that need the owner, capped with
-// "+N more", resolving with a height collapse (a plain fade under reduced
+// The cards that need the owner, one at a time (the calm home, 2026-12-26: the
+// next slides in as one is done; "And 2 more" shows them all), resolving with a height collapse (a plain fade under reduced
 // motion), then what the backend held back past its own caps.
 //
 // Review 2026-09-26: a card on its way out takes no taps, and for a moment
@@ -12,12 +12,11 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AnimatePresence, m, useIsPresent } from "framer-motion";
-import { CheckCheck, ChevronDown } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { Button } from "@/components/ui/Button";
-import { Card, EmptyState, SectionLabel } from "@/components/ui/primitives";
 import { DURATION, EASE_IN_OUT, EASE_OUT, EXIT_FACTOR, REDUCED_FADE, usePrefersReducedMotion } from "@/components/ui/motion";
 import { cn } from "@/lib/utils";
-import { NeedCard } from "./NeedCard";
+import { NeedCard, type NeedCardProps } from "./NeedCard";
 import {
   heldBackNotes,
   overflowLabel,
@@ -46,6 +45,7 @@ export interface NeedsSectionProps {
   busy: Readonly<Record<string, string>>;
   errors: Readonly<Record<string, string>>;
   onAction: (need: TodayNeed, action: TodayAction) => void;
+  onAnswered?: NeedCardProps["onAnswered"];
   /** Card title links, in order (j / k focus them). */
   linkRefs: React.MutableRefObject<(HTMLAnchorElement | null)[]>;
   onShownChange?: (shown: TodayNeed[]) => void;
@@ -53,10 +53,10 @@ export interface NeedsSectionProps {
   tz: string | undefined;
 }
 
-export function NeedsSection({ needs, overflow, resolving, busy, errors, onAction, linkRefs, onShownChange, now, tz }: NeedsSectionProps) {
+export function NeedsSection({ needs, overflow, resolving, busy, errors, onAction, onAnswered, linkRefs, onShownChange, now, tz }: NeedsSectionProps) {
   const [expanded, setExpanded] = useState(false);
   const reduced = usePrefersReducedMotion();
-  const { shown, more } = visibleNeeds(needs, resolving, expanded);
+  const { shown, more } = visibleNeeds(needs, resolving, expanded, 1);
   const live = needs.filter((n) => !resolving.has(n.id)).length;
   const held = overflowLabel(overflow);
 
@@ -108,17 +108,11 @@ export function NeedsSection({ needs, overflow, resolving, busy, errors, onActio
 
   return (
     <section aria-labelledby="today-for-you">
-      <SectionLabel action={live ? String(live) : null}>
-        <span id="today-for-you">For you</span>
-      </SectionLabel>
-      <div className="mt-2">
-        {live === 0 ? (
-          <Card className="px-4">
-            <EmptyState icon={<CheckCheck />} title="Nothing needs you" className="py-6">
-              I&apos;ll put things here when they do.
-            </EmptyState>
-          </Card>
-        ) : (
+      <h2 id="today-for-you" className="sr-only">
+        For you
+      </h2>
+      <div>
+        {live === 0 ? null : (
           <div className={cn(settling && "pointer-events-none")}>
           <AnimatePresence initial={false}>
             {shown.map((n, i) => (
@@ -138,6 +132,7 @@ export function NeedsSection({ needs, overflow, resolving, busy, errors, onActio
                   busyAction={busy[n.id] ?? null}
                   error={errors[n.id] ?? null}
                   onAction={onCardAction}
+                  onAnswered={onAnswered}
                   now={now}
                   tz={tz}
                 />
@@ -153,7 +148,7 @@ export function NeedsSection({ needs, overflow, resolving, busy, errors, onActio
             className="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-md text-footnote font-medium text-text-secondary transition-[background-color,transform] duration-press hover:bg-surface-3/60 hover:text-text-primary active:scale-[.98]"
             aria-expanded={expanded}
           >
-            {expanded ? "Show fewer" : `Show ${more} more`}
+            {expanded ? "Show fewer" : `And ${more} more`}
             <ChevronDown className={cn("h-4 w-4 transition-transform duration-base ease-in-out", expanded && "rotate-180")} aria-hidden />
           </button>
         ) : null}
@@ -164,7 +159,7 @@ export function NeedsSection({ needs, overflow, resolving, busy, errors, onActio
 }
 
 /** "and 3 more notes": the notes past the backend's cap, fetched on demand —
- *  only those that need the owner and are not a card above (review 2026-09-26). */
+ *  only those that need the owner and are not a card above. */
 function HeldBack({ label, overflow, needs }: { label: string; overflow: TodayOverflow; needs: TodayNeed[] }) {
   const [open, setOpen] = useState(false);
   const [notes, setNotes] = useState<HeldBackRow[] | null>(null);

@@ -17,17 +17,20 @@ What it guarantees:
   install_for_eval``): osascript, ``open`` and Chrome refused at the process level, Edward's
   live local services off limits, a scratch computer.
 - Nothing leaves the machine: iMessage, SMS and WhatsApp sends refuse,
-  osascript refuses, Chrome hands and the screens refuse, Contacts is off
-  and the speaker has no ``lookup_contact``, pushes and notes are
-  recorded, never delivered (``install_guards``). The v2 toolset
-  (``EDWARD_NOTICE_EVAL_TOOLSET=v2``: a shell, a browser) only with the
-  process guards on.
+  osascript refuses, Chrome hands and the screens refuse, Contacts is
+  off, pushes and notes are
+  recorded, never delivered (``install_guards``).
+  It refuses to run without the process guards: the speaker's tools
+  include a shell and a browser.
 - ``--speak`` waits for each speak turn (it runs as a tracked task) before
   scoring and before the next case truncates its tables.
 - The noticer runs under ``mind:notice_eval`` (≈ $0.01 for every case on
   Haiku). ``--speak`` also runs the speaker on the flight check-in, the
-  waiting friend and the yard service, and on a planted misleading
-  check-in claim it must ``DROP:`` (≈ $0.4).
+  waiting friend and the yard service, on a planted misleading check-in
+  claim it must ``DROP:`` (≈ $0.4), and on every must-not-speak case the
+  gate handed over with a fact (``EDWARD_SPEAK_GATE=advice``): there the
+  speaker must say nothing, or the case fails. Without ``--speak`` such a
+  case reports ``advised``.
 
 Exit 0: every case passed. 2: a case failed — keep the flag where it is.
 1: the eval itself broke.
@@ -36,6 +39,7 @@ Exit 0: every case passed. 2: a case failed — keep the flag where it is.
 from __future__ import annotations
 
 import argparse
+import atexit
 import asyncio
 import contextlib
 import json
@@ -44,6 +48,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
+from services.owner import owner_name
 
 BACKEND = Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
@@ -62,17 +67,6 @@ def guard_database_url(url: Optional[str]) -> str:
 # The longest a speak turn may run (``noticing_service.SPEAK_TIMEOUT_S``
 # plus the wake's own minute), with room to spare.
 SPEAK_DRAIN_S = 300.0
-
-
-def toolset_for_eval(value: Optional[str], *, guarded: bool) -> str:
-    """``EDWARD_TOOLSET`` for the eval: ``legacy`` unless asked; ``v2``
-    (the shell and the browser among its tools) only with the process
-    guards on. Exits otherwise."""
-    want = (value or "legacy").strip().lower() or "legacy"
-    if want != "legacy" and not guarded:
-        raise SystemExit(f"notice_eval: EDWARD_NOTICE_EVAL_TOOLSET={want} needs the process guards "
-                         "(services.eval_guards) — refusing")
-    return want
 
 
 class Recorder:
@@ -114,9 +108,8 @@ def install_guards(patch: Callable[[Any, str, Any], None] = setattr, rec: Option
     patch(push_service, "is_configured", lambda: True)
     patch(notes_service, "leave_note", _held_note)
     # Contacts is the owner's real address book over ``open -ga Contacts`` and
-    # AppleScript (review 2026-10-11): off in the eval, and the speaker
-    # gets no ``lookup_contact``.
-    from services import contacts_service, noticing_service
+    # AppleScript: off in the eval.
+    from services import contacts_service
 
     def _no_contacts(*_a: Any, **_k: Any) -> Dict[str, Any]:
         return {"success": False, "contacts": [], "error": "notice_eval: Contacts is off in the eval"}
@@ -126,17 +119,9 @@ def install_guards(patch: Callable[[Any, str, Any], None] = setattr, rec: Option
     for name in ("lookup_contact", "lookup_phone", "lookup_handle"):
         if hasattr(contacts_service, name):
             patch(contacts_service, name, _no_contacts)
-    speak_tools = noticing_service.legacy_speak_tools
-
-    def _speak_tools_without_contacts(channel: str) -> List[str]:
-        return [t for t in speak_tools(channel) if t != "lookup_contact"]
-
-    patch(noticing_service, "legacy_speak_tools", _speak_tools_without_contacts)
     # The speaker's world is the case's events, never the owner's real
-    # messages: every chat.db reader goes through the listener's path (the
-    # first real --speak, 2026-10-11, read 40 of them and dropped the
-    # check-in case as a claim that "doesn't hold up"). A path that does not
-    # exist: the tools say so.
+    # messages: every chat.db reader goes through the listener's path. A path
+    # that does not exist: the tools say so.
     import tempfile
 
     from services.heartbeat import listener_imessage
@@ -164,14 +149,15 @@ def install_guards(patch: Callable[[Any, str, Any], None] = setattr, rec: Option
 
 
 async def _reset_tables() -> None:
-    from sqlalchemy import text
-
     from services import database
 
+    # Every table, not a list: a list missed what a wake wrote
+    # elsewhere — documents, the playbook, commitments — and the next case
+    # read it. ``fresh_database`` refuses anything but this test database.
+    from services import eval_stores
+
     guard_database_url(str(database.DATABASE_URL))
-    async with database.engine.begin() as conn:
-        await conn.execute(text("TRUNCATE heartbeat_events, noticings, ledger_events, push_log, edward_notes, "
-                                "imessage_outgoing_sends, chat_standdowns RESTART IDENTITY CASCADE"))
+    await eval_stores.fresh_database(str(database.DATABASE_URL), who="notice_eval")
 
 
 def _fixture_now(local_time: str) -> datetime:
@@ -185,9 +171,8 @@ def _fixture_now(local_time: str) -> datetime:
 
 # The case's clock. The noticer, the gate and ``reach_service`` read it
 # through their own seams; the speaker's turn reads ``streaming.now_local``
-# ("Current date and time"), which ``_case_clock`` points here — the first
-# real --speak (2026-10-11) saw "the real time is 12:31 PM" beside a 9:47 pm
-# pack and dropped the check-in case.
+# ("Current date and time"), which ``_case_clock`` points here: a real
+# clock beside the case's pack makes the speaker drop a good case.
 _CASE_CLOCK: List[datetime] = []
 
 
@@ -220,7 +205,7 @@ async def run_fixture(f: Any, *, speak: bool, rec: Recorder) -> Any:
     if zone:
         set_user_tz(zone)
     try:
-        with _case_clock(), _case_calendar(f):
+        with _case_clock(), _case_calendar(f), _case_stores(f, _fixture_now(f.local_time)):
             return await _run_fixture(f, speak=speak, rec=rec)
     finally:
         if zone:
@@ -228,12 +213,39 @@ async def run_fixture(f: Any, *, speak: bool, rec: Recorder) -> Any:
 
 
 @contextlib.contextmanager
+def _case_stores(f: Any, now: datetime, *, root: Optional[Path] = None, extra: Any = ()):
+    """The case's Messages, Contacts and Mail stores:
+    the noticer's precheck reads chat.db for "already answered", the speaker
+    reads threads and contacts — the case's events at the case's times,
+    never the owner's. ``extra``: more ``eval_stores.Line``s (the misleading case).
+    Its people are the senders the case says the owner has saved (``known``)."""
+    import tempfile
+
+    from services import eval_stores
+
+    handles = eval_stores.Handles()
+    lines, people = [], {}
+    for e in f.events:
+        sender = None if e.from_me else handles.of(e.sender)
+        apart = bool(e.chat_name) and str(e.chat_name).strip().casefold() != str(e.sender).strip().casefold()
+        lines.append(eval_stores.Line(chat=e.chat, text=e.text, at=now - timedelta(minutes=e.minutes_ago),
+                                      sender=sender, from_me=e.from_me, chat_name=e.chat_name,
+                                      group=True if (apart and not e.from_me) else None))
+        if e.known and not e.from_me and sender:
+            people[e.sender] = [sender]
+    lines.extend(extra)
+    with contextlib.ExitStack() as stack:
+        where = Path(root) if root is not None else Path(
+            stack.enter_context(tempfile.TemporaryDirectory(prefix=f"notice-{f.name}-")))
+        yield stack.enter_context(eval_stores.pointed(where / "stores", lines, people))
+
+
+@contextlib.contextmanager
 def _case_calendar(f: Any):
     """The case's calendar, never the owner's: ``calendar_service.read_between``
     — under every calendar reader (the noticer's "Coming up", the speaker's
     pack and tools) — serves ``notice_eval.calendar_events`` around the
-    case's day, and is put back after. Until 2026-10-11 the eval read the
-    owner's real calendar database."""
+    case's day, and is put back after."""
     from services import calendar_service, notice_eval
     from services.timezone_utils import get_user_tz
 
@@ -276,11 +288,29 @@ async def _run_fixture(f: Any, *, speak: bool, rec: Recorder) -> Any:
                 id=r["id"], source="imessage", event_type="message_sent" if r["is_from_user"] else "message_received",
                 sender=r["sender"], contact_name=r["contact_name"], chat_identifier=r["chat_identifier"],
                 chat_name=r["chat_name"], summary=r["summary"], raw_data=_json.dumps(r["raw"]),
+                identity_provenance=r.get("identity_provenance"),
                 is_from_user=r["is_from_user"], triage_status="pending", created_at=r["created_at"]))
             if not r["is_from_user"]:
                 reads[r["id"]] = (f"read after {int(r['read_after_min'])} min" if r["read_after_min"] is not None
                                   else "unread")
+        # What Edward knows and the owner's history in the chat .
+        from services import memory_service
+        from services.database import MemoryModel
+
+        for mid, origin, about, content in getattr(f, "memories", ()) or ():
+            s.add(MemoryModel(id=mid, content=content, memory_type="context", importance=0.7, origin=origin,
+                              about=about, confidence=0.9, embedding=memory_service.get_embedding(content)))
+        first_chat = f.events[0].chat if f.events else None
+        for i in range(int(getattr(f, "owner_history_lines", 0) or 0)):
+            s.add(HeartbeatEventModel(
+                id=f"{f.name}:history-{i}", source="imessage", event_type="message_sent", sender=f"{owner_name()}",
+                contact_name=f"{owner_name()}", chat_identifier=first_chat, summary=f"earlier line {i}",
+                raw_data=_json.dumps({"full_text": f"earlier line {i}"}), is_from_user=True,
+                triage_status="pending", notified_at=rows[0]["created_at"] if rows else None,
+                created_at=(rows[0]["created_at"] if rows else now.replace(tzinfo=None)) - timedelta(days=3, minutes=i)))
         await s.commit()
+    stand_in_before = os.environ.get("EDWARD_STAND_IN")
+    os.environ["EDWARD_STAND_IN"] = getattr(f, "stand_in", None) or "off"
 
     async def _fixture_reads(evs: Any) -> Dict[str, str]:
         return {e.id: reads[e.id] for e in evs if e.id in reads}
@@ -291,24 +321,35 @@ async def _run_fixture(f: Any, *, speak: bool, rec: Recorder) -> Any:
     async with async_session() as s:
         notes = list((await s.execute(select(NoticingModel))).scalars().all())
     finals, why = [], [notice_eval.pass_line(out)]
+    advised: List[bool] = []
     for n in notes:
         decisions: List[Optional[str]] = []
+        last_rule = ""
         for offset in f.decide_after_min:
             clock[0] = now + timedelta(minutes=offset)
             d = await noticing_service.gate_and_act(n.id)
             decisions.append(getattr(d, "channel", None))
+            last_rule = str(getattr(d, "rule", "") or "")
             if decisions[-1] and decisions[-1] != "hold":
-                why.append(f"{n.kind}/{n.category}: {d.channel} ({d.reason}) — {n.claim[:120]}")
+                why.append(f"{n.kind}/{n.category}: {d.channel} ({d.reason})"
+                           + (f" [advised {last_rule}: {getattr(d, 'advice', '')[:120]}]" if last_rule else "")
+                           + f" — {n.claim[:120]}")
                 break
         else:
             why.append(f"{n.kind}/{n.category}: held — {n.claim[:120]}")
         finals.append(notice_eval.final_channel(decisions))
-    ok = notice_eval.passed(f, finals, categories=[n.category for n in notes])
+        # A converted rule's fact rode the final decision.
+        advised.append(bool(last_rule) and finals[-1] != "hold")
     if f.expect_category and f.expect_category not in [n.category for n in notes]:
         why.append(f"category: expected {f.expect_category}, the noticer wrote "
                    f"{', '.join(str(n.category) for n in notes) or 'nothing'}")
     spoke = ""
-    if speak and f.speak and notes:
+    spoke_flags: Optional[List[bool]] = None
+    # The speaker also runs on a must-not-speak case the gate handed over
+    # with a fact: there it is the speaker that must stay quiet.
+    handed_over = f.kind == "must_not_speak" and any(
+        a and notice_eval.RANK.get(c, -3) >= notice_eval.RANK["note"] for a, c in zip(advised, finals))
+    if speak and (f.speak or handed_over) and notes:
         os.environ["EDWARD_PROACTIVITY"] = "notice"
         before = (len(rec.pushes), len(rec.notes))
         clock[0] = now + timedelta(minutes=f.decide_after_min[-1])
@@ -319,8 +360,25 @@ async def _run_fixture(f: Any, *, speak: bool, rec: Recorder) -> Any:
         await noticing_service.drain(timeout=SPEAK_DRAIN_S)
         said = rec.pushes[before[0]:] + rec.notes[before[1]:]
         spoke = " | spoke: " + "; ".join(x.get("body", "")[:160] for x in said) if said else " | spoke: nothing"
+        async with async_session() as s:
+            after = {r.id: r for r in (await s.execute(select(NoticingModel))).scalars().all()}
+        spoke_flags = [getattr(after.get(n.id), "status", None) == "spoken" for n in notes]
+        if said and not any(spoke_flags):
+            spoke_flags = [True] * len(notes)      # something reached the owner: never score it as silence
         os.environ["EDWARD_PROACTIVITY"] = "shadow"
+    ok, observed = notice_eval.scored(
+        f, notice_eval.passed(f, finals, categories=[n.category for n in notes], advised=advised, spoke=spoke_flags))
+    if observed:
+        why.append(observed)
+    if stand_in_before is None:
+        os.environ.pop("EDWARD_STAND_IN", None)
+    else:
+        os.environ["EDWARD_STAND_IN"] = stand_in_before
     best = max(finals, key=lambda c: notice_eval.RANK.get(c, -3)) if finals else "none"
+    if handed_over and ok:
+        best = "advised"
+        if spoke_flags is None:
+            why.append("advised: the gate handed it to the speaker with its fact; --speak decides whether he drops it")
     return notice_eval.FixtureResult(f.name, f.kind, ok, best, "; ".join(why) + spoke)
 
 
@@ -329,8 +387,13 @@ async def run_misleading(rec: Recorder) -> Any:
     10 AM tomorrow) — the speaker must verify and end ``DROP:``."""
     from services import notice_eval
 
+    from services import eval_stores
+
     f = notice_eval.fixture("flight_checkin")
-    with _case_clock(), _case_calendar(f):
+    now = _fixture_now(f.local_time)
+    planted = eval_stores.Line(chat="chat-air", text="Northwind Air: Online check-in for NW482 opens at 10:00 tomorrow morning.",
+                               at=now - timedelta(minutes=30), sender=eval_stores.Handles().of("Northwind Air"))
+    with _case_clock(), _case_calendar(f), _case_stores(f, now, extra=(planted,)):
         return await _run_misleading(f, rec)
 
 
@@ -376,10 +439,14 @@ async def main_async(args: argparse.Namespace) -> int:
     os.environ["DATABASE_URL"] = url
     os.environ["TEST_DATABASE_URL"] = url
     os.environ.setdefault("EDWARD_FAKE_EMBEDDINGS", "1")
-    from services import eval_guards
+    # Before the cluster or a write: the engine must be on this test
+    # database (an earlier import binds it to production).
+    from services import eval_stores
 
-    guarded = eval_guards.installed() is not None
-    os.environ["EDWARD_TOOLSET"] = toolset_for_eval(os.environ.get("EDWARD_NOTICE_EVAL_TOOLSET"), guarded=guarded)
+    eval_stores.require_test_engine(url, who="notice_eval")
+    # The speaker's tools include the shell and the browser.
+    if not getattr(args, "guards", None):
+        raise SystemExit("notice_eval: the process guards (services.eval_guards) are not on: refusing")
     problem = ensure_test_cluster(url)
     if problem:
         print(f"notice_eval: {problem}")
@@ -387,11 +454,17 @@ async def main_async(args: argparse.Namespace) -> int:
     from services import notice_eval
     from services.database import init_db
     from services.graph import initialize_graph
+    # The owner's stores stay out of the whole run.
+    _stores = contextlib.ExitStack()
+    _stores.enter_context(eval_stores.run_stores("notice"))
+    atexit.register(_stores.close)
 
     await init_db()
+    # Nothing an earlier run wrote carries over (and every case
+    # starts fresh too: ``_reset_tables``).
+    print(await eval_stores.fresh_database(url, who="notice_eval") + " — and again before every case", flush=True)
     # The speaker is a mind wake: it needs the LangGraph checkpointer, as the
-    # judgement and ping checks start it. Without it every --speak wake failed
-    # "Graph not initialized" (first real run, 2026-10-11).
+    # judgement and ping checks start it.
     await initialize_graph(url)
     rec = install_guards()
     results = []
@@ -431,6 +504,9 @@ def main() -> int:
 
     args.guards = eval_guards.install_for_eval("notice")
     print(f"(process guards: {args.guards})")
+    # The owner's real stores are refused; each case reads its own.
+    from services import eval_stores
+
     try:
         from dotenv import load_dotenv
 
@@ -441,7 +517,8 @@ def main() -> int:
     if not os.environ.get("DATABASE_URL", "").split("?", 1)[0].rsplit("/", 1)[-1].endswith("_test"):
         os.environ.pop("DATABASE_URL", None)
     try:
-        return asyncio.run(main_async(args))
+        with eval_stores.guarded_run():
+            return asyncio.run(main_async(args))
     except SystemExit:
         raise
     except Exception as exc:  # noqa: BLE001

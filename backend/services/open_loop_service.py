@@ -7,9 +7,9 @@ detects in conversations and should track until resolved.
 
 import uuid
 from typing import List, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func
 
 from services.database import async_session, OpenLoopModel
 
@@ -86,6 +86,24 @@ async def resolve_open_loop(loop_id: str) -> Optional[OpenLoopModel]:
         return loop
 
 
+async def reopen_open_loop(loop_id: str) -> Optional[OpenLoopModel]:
+    """Put a resolved or snoozed loop back to open — Undo on Done or Snooze
+    (the route answered 400 to "open", so every Undo failed)."""
+    async with async_session() as session:
+        result = await session.execute(
+            select(OpenLoopModel).where(OpenLoopModel.id == loop_id)
+        )
+        loop = result.scalar_one_or_none()
+        if not loop:
+            return None
+        loop.status = "open"
+        loop.resolved_at = None
+        loop.snooze_until = None
+        await session.commit()
+        await session.refresh(loop)
+        return loop
+
+
 async def snooze_open_loop(loop_id: str, until: datetime) -> Optional[OpenLoopModel]:
     """Snooze an open loop until a specific time."""
     async with async_session() as session:
@@ -96,23 +114,14 @@ async def snooze_open_loop(loop_id: str, until: datetime) -> Optional[OpenLoopMo
         if not loop:
             return None
         loop.status = "snoozed"
+        # The column is naive UTC, and the web sends a Z-suffixed time: an
+        # aware datetime made asyncpg refuse the row, so Snooze was a 500.
+        if until.tzinfo is not None:
+            until = until.astimezone(timezone.utc).replace(tzinfo=None)
         loop.snooze_until = until
         await session.commit()
         await session.refresh(loop)
         return loop
-
-
-async def update_nudge(loop_id: str) -> None:
-    """Update last_nudged_at and increment nudge_count."""
-    async with async_session() as session:
-        result = await session.execute(
-            select(OpenLoopModel).where(OpenLoopModel.id == loop_id)
-        )
-        loop = result.scalar_one_or_none()
-        if loop:
-            loop.last_nudged_at = datetime.utcnow()
-            loop.nudge_count = (loop.nudge_count or 0) + 1
-            await session.commit()
 
 
 async def expire_old_loops(days: int = 30) -> int:
@@ -134,23 +143,6 @@ async def expire_old_loops(days: int = 30) -> int:
         await session.commit()
         if loops:
             print(f"[OPEN_LOOP] Expired {len(loops)} old loops")
-        return len(loops)
-
-
-async def reactivate_snoozed_loops() -> int:
-    """Reactivate snoozed loops whose snooze_until has passed."""
-    async with async_session() as session:
-        result = await session.execute(
-            select(OpenLoopModel).where(
-                OpenLoopModel.status == "snoozed",
-                OpenLoopModel.snooze_until <= datetime.utcnow(),
-            )
-        )
-        loops = list(result.scalars().all())
-        for loop in loops:
-            loop.status = "open"
-            loop.snooze_until = None
-        await session.commit()
         return len(loops)
 
 

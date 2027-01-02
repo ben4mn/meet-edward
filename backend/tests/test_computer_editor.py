@@ -109,7 +109,7 @@ async def test_view_range_and_cap(home_env):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rel", [".env", "backend/.env", "backend/.jwt_secret", "backend/.setup_code"])
 async def test_view_refuses_his_own_credentials(home_env, rel):
-    """2026-10-12 review: the session key in backend/.jwt_secret let code in
+    """The session key in backend/.jwt_secret let code in
     the shell act as the owner; the editor refuses it like the shell does."""
     from services.toolset.result import ToolFailure
     target = home_env["repo"] / rel
@@ -145,7 +145,6 @@ async def test_env_example_is_still_readable(home_env):
     assert "EDWARD_OWNER_NAME" in out
 
 
-# ---------------------------------------------------- review 2026-10-12 --
 # A case variant of a credential's path opened the real file (macOS volumes
 # fold case), and ``create`` first copied the real key into .trash, where
 # the shell could read it.
@@ -197,6 +196,12 @@ async def test_a_case_variant_of_the_live_repo_is_refused(home_env):
                     file_text="123456")
     assert main.read_text() == "print('live')\n"
     assert not (home_env["repo"] / "backend" / ".setup_code").exists()
+
+
+# ---------------------------------------------------- --
+# The editor runs outside the sandbox: a case variant of the live repo got
+# past a string comparison, and the .trash copy was written through
+
     assert not list((home_env["home"] / ".trash").iterdir())
 
 

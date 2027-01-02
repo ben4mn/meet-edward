@@ -10,59 +10,11 @@ import asyncio
 import logging
 from typing import List
 
-from langchain_core.messages import HumanMessage, SystemMessage
 
-from services.llm_utils import build_background_llm, make_background_system_message
-from services.json_parsing import extract_json_payload
 
 from services.memory_service import retrieve_memories, Memory
-from services.database import async_session, MemoryEnrichmentModel
 
 logger = logging.getLogger(__name__)
-
-
-DEEP_QUERY_PROMPT = """Given this conversation, generate exactly 5 search queries to find relevant memories. The user's latest message may be short or ambiguous — use conversation context to infer what memories would be useful.
-
-Include diverse query strategies: direct topic, related context, names/entities, synonyms/rephrases, and broader themes.
-
-Return ONLY a JSON array of 5 query strings.
-
-Last 5 messages:
-{conversation}"""
-
-
-async def should_deep_retrieve(message: str, conversation_id: str, turn_count: int) -> bool:
-    """Decide whether to use deep retrieval instead of single-query retrieval.
-
-    Returns True if:
-    - Message is short (< 20 chars) — poor search query
-    - Turn count >= 3 — conversation has enough context for better queries
-    - No unconsumed enrichments exist — reflection hasn't run yet
-    """
-    if len(message.strip()) < 20:
-        return True
-
-    if turn_count >= 3:
-        return True
-
-    # Check for unconsumed enrichments
-    try:
-        from sqlalchemy import select, func
-        async with async_session() as session:
-            result = await session.execute(
-                select(func.count(MemoryEnrichmentModel.id))
-                .where(
-                    MemoryEnrichmentModel.conversation_id == conversation_id,
-                    MemoryEnrichmentModel.consumed == False,
-                )
-            )
-            count = result.scalar() or 0
-            if count == 0:
-                return True
-    except Exception:
-        pass
-
-    return False
 
 
 async def generate_search_queries(
@@ -75,7 +27,7 @@ async def generate_search_queries(
     caching contract — both call the same helper so one LLM call per turn
     serves both subsystems.
     """
-    from services.dream.context import DEEP_RETRIEVAL_TIMEOUT_SECONDS, generate_search_queries as dream_gen
+    from services.recall_cache.context import DEEP_RETRIEVAL_TIMEOUT_SECONDS, generate_search_queries as dream_gen
 
     # Pre-turn: the owner is waiting on first-token latency; a slow answer is
     # left running for reflection to pick up rather than cancelled.

@@ -1,4 +1,4 @@
-// The hub is the household's screen (review 2026-09-26).
+// The hub is the household's screen.
 //
 // Its greeting Edward used to take /screen's presence as is, so Ellis's unread
 // thoughts (non-zero most of the day) and his held approvals put an amber
@@ -23,7 +23,6 @@ const SIGNALS = {
   pending_interrupt: null,
   voice_state: "idle",
   active_chat_streams: 0,
-  active_orchestrator_tasks: 0,
   recent_alert_at: null,
   calendar_near_fire_at: null,
   fetched_at: new Date().toISOString(),
@@ -35,7 +34,7 @@ const MIND = {
   recent: [],
   approvals_waiting: 1,
   unread_thoughts: 3,
-  quota: { used_percent: 40, exhausted: false, resets_at: null },
+  quota: { exhausted: false, resets_at: null },
   hands: { connected: false, down_for_s: 300 },
 };
 
@@ -93,10 +92,11 @@ describe("Edward's presence for the household hub", () => {
   it("the hub home asks for the household's presence", () => {
     // Since the 2026-09-26 perf pass the greeting's Edward (and his
     // presence) is its own chunk: the page mounts HubEdward, which asks.
-    const page = readFileSync(new URL("../app/(display)/hub/page.tsx", import.meta.url), "utf8");
-    assert.match(page, /import\("\.\/components\/HubEdward"\)/);
+    const page = readFileSync(new URL("../app/(display)/hub/os/HubOS.tsx", import.meta.url), "utf8");
+    assert.match(page, /import\("\.\.\/components\/HubEdward"\)/);
     assert.match(page, /<HubEdward\b/);
     const src = readFileSync(new URL("../app/(display)/hub/components/HubEdward.tsx", import.meta.url), "utf8");
-    assert.match(src, /useEdwardState\([^;]{0,80}\{\s*audience:\s*"household"\s*\}\s*\)/);
+    // it also asks more slowly than /screen (no lip sync at the counter).
+    assert.match(src, /useEdwardState\([^;]{0,80}\{\s*audience:\s*"household"(,\s*pollMs:\s*HUB_POLL_MS)?\s*\}\s*\)/);
   });
 });

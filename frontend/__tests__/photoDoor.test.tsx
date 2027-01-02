@@ -1,8 +1,8 @@
-// The household photo door (2026-10-11): /photos, a small PWA with its own
-// password for someone else in the household. It shows the hub's
-// screensaver album, adds photos, turns or removes them, and sets the
-// screensaver — and nothing of Ellis's: the page talks only to
-// /api/photo-door/*. Off until the server has PHOTO_DOOR_PASSWORD_HASH.
+// The household photo door: /photos, a small PWA with its own password for
+// someone else in the household. It shows the hub's screensaver album, adds
+// photos, turns or removes them, and sets the screensaver — and nothing of
+// Ellis's: the page talks only to /api/photo-door/*. Off until the server has
+// PHOTO_DOOR_PASSWORD_HASH.
 
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

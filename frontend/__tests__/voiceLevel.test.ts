@@ -1,6 +1,6 @@
-// R/G red: the level of Edward's own voice for his mouth (lib/voice/level.ts).
-// An AnalyserNode after the player's gain hands back unsigned bytes centred
-// on 128; the mouth wants 0..1.
+// The level of Edward's own voice for his mouth (lib/voice/level.ts). An
+// AnalyserNode after the player's gain hands back unsigned bytes centred on 128;
+// the mouth wants 0..1.
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";

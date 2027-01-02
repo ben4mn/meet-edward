@@ -1,5 +1,4 @@
-"""The runner's own reply or fallback into the ping's chat (AREA 3,
-2026-10-11; docs/architecture/pings.md).
+"""The runner's own reply or fallback into the ping's chat (docs/architecture/pings.md).
 
 The runner posts only when the turn didn't send: the turn's final text
 (``purpose="reply"``), a template (``fallback``) or the rate-limit line
@@ -15,8 +14,7 @@ The runner posts only when the turn didn't send: the turn's final text
 2. **Sign** (``ensure_message_signature``).
 3. **Dedupe**: an ok send of the same normalised text into this chat in the
    last 10 minutes (aware UTC) *for this same ping* means it is already
-   there. Another ping's identical template is its own reply (review
-   2026-10-11: one ping's timeout template was "deduped" against another's).
+   there. Another ping's identical template is its own reply.
 4. **Send** through the transport (``imessage_service.send_to_chat``).
 5. **On a reported failure**: chat.db is read for the row (a timeout often
    sent anyway), again after 10 s, and only then is the send retried, once.
@@ -130,6 +128,26 @@ async def _found_in_chat_db(chat: str, since: datetime, text: str) -> Optional[D
         return await asyncio.to_thread(imessage_service.recent_from_me_since, chat, since, text)
     except Exception:  # noqa: BLE001
         return None
+
+
+def postable(line: str) -> bool:
+    """May his first words go out as they are: no secret, no tool call
+    written as text? Nothing goes in their place; the answer still comes."""
+    from services import tool_markup
+
+    return _scan(line) is None and not tool_markup.clean_reply(line).found
+
+
+async def ack(ping: Dict[str, Any], line: str, *, ctx: Dict[str, Any]) -> None:
+    """His first words (``first_words``), signed, tried once: the answer is
+    what has to arrive. Never raises."""
+    from utils.message_signature import ensure_message_signature
+
+    chat = str(ping.get("chat_identifier") or ping.get("chat_guid") or "")
+    try:
+        await _send(chat, ensure_message_signature(line), "ack", ctx)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[pings] ping {ping.get('id')}: first words not sent: {type(exc).__name__}")
 
 
 async def deliver(ping: Dict[str, Any], text: str, *, purpose: str,

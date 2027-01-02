@@ -1,9 +1,9 @@
-// Ways into a new chat (2026-09-26): the empty chat shows Edward, his
-// greeting, and a quiet suggestion taken from Today — the top thing that
-// needs the owner (worded as a prompt to handle it) — plus "Resume" for their last
-// thread. (A live goal and one of Edward's ideas were suggestions too until
-// unit G took them off Today, 2026-10-11.) A suggestion only fills the
-// composer (`/chat?prompt=`); the owner still presses send. Pure.
+// Ways into a new chat: the empty chat shows Edward, his greeting, and a quiet
+// suggestion taken from Today — the top thing that needs the owner (worded as a
+// prompt to handle it) — plus "Resume" for their last thread. (A live goal and
+// one of Edward's ideas were suggestions too until unit G took them off Today,
+// 2026-10-11.) A suggestion only fills the composer (`/chat?prompt=`); the owner
+// still presses send. Pure.
 
 import type { TodayConversation, TodayFeed, TodayNeed } from "@/components/today/todayModel";
 

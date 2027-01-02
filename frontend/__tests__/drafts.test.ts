@@ -1,4 +1,4 @@
-// R/G red: per-conversation composer drafts (lib/drafts.ts).
+// Per-conversation composer drafts (lib/drafts.ts).
 //
 // What Ellis types in one thread stays with that thread: switch to another
 // and back, and the half-written message is still there. sessionStorage,

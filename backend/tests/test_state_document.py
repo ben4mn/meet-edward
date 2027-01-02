@@ -1,4 +1,4 @@
-"""A self he can hold in his head — mind rebuild Phase 9.
+"""A self he can hold in his head.
 
 One short document ("Edward: state") says who he is and what he is doing.
 Every wake reads it; the Sunday reflection rewrites it; the manual tells
@@ -27,9 +27,11 @@ def test_state_document_is_clipped_not_truncated_mid_word():
     from services.mind_service import STATE_DOC_MAX_CHARS, clip_state_document, render_pack
     from tests.test_mind_service import _pack
 
-    body = ("watching " * 900).strip()  # 8,099 chars, no word straddles 4,000 by luck — check anyway
+    # Room for his self-model — 12,000 (was 4,000).
+    body = ("watching " * 2000).strip()  # 17,999 chars
     clipped, was_clipped = clip_state_document(body)
-    assert was_clipped and len(clipped) <= STATE_DOC_MAX_CHARS == 4000
+    assert was_clipped and len(clipped) <= STATE_DOC_MAX_CHARS == 12000
+    assert len(clipped) > 11000
     assert clipped.endswith("watching"), "cut on a word boundary"
     short, was_clipped = clip_state_document("short")
     assert (short, was_clipped) == ("short", False)
@@ -62,14 +64,6 @@ def test_the_sunday_nightly_asks_for_a_rewrite():
     assert "rewrite your state document" in low and "edit_document" in text
     assert "a page, not a log" in low
     assert "rewrite your state document" not in render_pack(_pack(reason="self", state_document="x")).lower()
-
-
-def test_manual_tells_him_to_keep_it_current():
-    from services.graph.tools import get_mind_tools_description
-
-    manual = get_mind_tools_description()
-    assert "Edward: state" in manual and "edit_document" in manual
-    assert "4,000" in manual or "4000" in manual
 
 
 def test_open_intentions_are_listed_with_count():

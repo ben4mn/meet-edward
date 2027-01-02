@@ -1,8 +1,8 @@
-// useEdwardState: the screen's and the hub's Edward, from real signals only
-// (2026-09-26). It reads the shared signals poll and /api/mind/now, derives
-// his presence (lib/screenPresence.ts), and reports news as one-off cues —
-// a fresh alert is a glance, a wake that acted outward is the `acted` beat.
-// There is no timer-driven "consulting memory" any more.
+// UseEdwardState: the screen's and the hub's Edward, from real signals only. It
+// reads the shared signals poll and /api/mind/now, derives his presence
+// (lib/screenPresence.ts), and reports news as one-off cues — a fresh alert is a
+// glance, a wake that acted outward is the `acted` beat. There is no
+// timer-driven "consulting memory" any more.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -24,14 +24,14 @@ function json(body: unknown) {
 beforeEach(() => {
   resetSharedPolls();
   signals = {
-    voice_state: "idle", active_chat_streams: 0, active_orchestrator_tasks: 0,
+    voice_state: "idle", active_chat_streams: 0,
     recent_alert_at: null, calendar_near_fire_at: null, fetched_at: new Date().toISOString(),
   };
   mindNow = {
     now: new Date().toISOString(),
     waking: { reason: "morning", started_at: null, conversation_id: "edward-mind" },
     last: null, recent: [], next_wake_at: null, approvals_waiting: 0, unread_thoughts: 0,
-    quota: { used_percent: 10, exhausted: false, resets_at: null }, hands: { connected: true, down_for_s: null },
+    quota: { exhausted: false, resets_at: null }, hands: { connected: true, down_for_s: null },
   };
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);

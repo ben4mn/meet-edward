@@ -1,5 +1,5 @@
-// R/G red: what the Enter key does in the composer, and where the
-// composer's bottom inset comes from (lib/composerAction.ts).
+// What the Enter key does in the composer, and where the composer's bottom inset
+// comes from (lib/composerAction.ts).
 //
 // Phone (coarse pointer): Enter is a newline — the send button sends, the
 // way Messages works; a mis-tap on return never fires half a thought.

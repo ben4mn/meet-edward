@@ -10,17 +10,12 @@ verdict and the summary counts — that ``GET /api/health/report`` shows.
 Nothing reaches the owner from here.
 
 Targets (a miss flips the title to "needs a look"):
-  memories/day  < 15          new live memories in the last 24h
+  memories/day  < 30          kept after the nightly tidy, averaged over 7 days
   entity ok     >= 80%        when at least 5 calls were made
-  budget        0             consolidation cycles that exhausted their LLM budget
   checkpoints   < 500 MB      the three langgraph tables
   disk          >= 10 GB free
 
-No push since the proactivity rebuild (2026-10-11): the figures used to
-become a due-now scheduled event in the day's own thread
-(``memory-report-YYYY-MM-DD``) where Edward wrote an update and pushed the
-owner the link — a push a day about the memory store's plumbing. The owner
-is reached through ``reach_service`` now, for what matters to them; whoever
+No push: a push a day about the memory store's plumbing is noise. Whoever
 runs a health check reads the row.
 
 Usage:
@@ -36,7 +31,7 @@ import os
 import re
 import shutil
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -46,7 +41,10 @@ if str(BACKEND_DIR) not in sys.path:
 
 LOG_PATH = Path(os.getenv("EDWARD_BACKEND_LOG", "/tmp/edward-backend.log"))
 
-TARGET_MEMORIES_PER_DAY = 15
+# What stays, not what a day writes down: a busy day writes 30–130 rows and the
+# 03:00 tidy keeps about a third. At 15 written the report said "needs a look"
+# every day.
+TARGET_MEMORIES_PER_DAY = 30
 TARGET_ENTITY_OK_RATE = 0.80
 MIN_ENTITY_CALLS = 5
 TARGET_CHECKPOINT_MB = 500
@@ -62,9 +60,10 @@ def assess(m: dict) -> dict:
     misses: list[str] = []
     lines: list[str] = []
 
-    per_day = m["memories_last_24h"]
+    per_day = m["memories_kept_per_day"]
     by_src = ", ".join(f"{k} {v}" for k, v in sorted(m.get("memories_by_source", {}).items(), key=lambda kv: -kv[1]))
-    line = f"memories/day {per_day} (target <{TARGET_MEMORIES_PER_DAY})" + (f": {by_src}" if by_src else "")
+    line = (f"memories/day kept {per_day} (target <{TARGET_MEMORIES_PER_DAY}), written in the last 24 h "
+            f"{m['memories_last_24h']}") + (f": {by_src}" if by_src else "")
     if per_day >= TARGET_MEMORIES_PER_DAY:
         misses.append(line)
     lines.append(line)
@@ -80,11 +79,6 @@ def assess(m: dict) -> dict:
         line = f"entity ok {ok}/{total} (too few calls to judge)"
     lines.append(line)
 
-    line = f"budget exhausted {m['budget_exhausted']}/{m['cycles']} cycles (target 0)"
-    if m["budget_exhausted"] > 0:
-        misses.append(line)
-    lines.append(line)
-
     line = f"checkpoint tables {m['checkpoint_mb']} MB (target <{TARGET_CHECKPOINT_MB})"
     if m["checkpoint_mb"] >= TARGET_CHECKPOINT_MB:
         misses.append(line)
@@ -95,10 +89,17 @@ def assess(m: dict) -> dict:
         misses.append(line)
     lines.append(line)
 
-    flags = m.get("open_flags", 0)
-    if flags:
-        lines.append(f"{flags} contradiction{'s' if flags != 1 else ''} waiting for you in Settings → Memory → Dreaming")
     lines.append(f"live {m['live']}, never used {m['unused_live']}")
+    # shown (any final context, his own rows in his wakes included)
+    # beside cited. Shown counts began with 's deploy.
+    if "never_shown_live" in m:
+        lines.append(f"never shown {m['never_shown_live']}, shown but never cited {m['shown_never_cited_live']}, "
+                     f"cited per 100 shown {m['cited_per_100_shown']}")
+        lines.append(f"his own records {m['own_live']} ({m['own_shown_live']} shown)")
+    if m.get("aged_14_60"):
+        share = m["aged_14_60_never_retrieved"] / m["aged_14_60"]
+        lines.append(f"14–60 days old never retrieved {m['aged_14_60_never_retrieved']}/{m['aged_14_60']} "
+                     f"({share:.0%})")
 
     return {"status": "needs a look" if misses else "on track", "misses": misses, "lines": lines}
 
@@ -114,8 +115,10 @@ def format_push(verdict: dict) -> tuple[str, str]:
     return title, body
 
 
-SUMMARY_KEYS = ("memories_last_24h", "live", "unused_live", "entity_ok", "entity_timeouts", "budget_exhausted",
-                "cycles", "open_flags", "checkpoint_mb", "disk_free_gb")
+SUMMARY_KEYS = ("memories_last_24h", "memories_kept_per_day", "live", "unused_live", "entity_ok", "entity_timeouts",
+                "checkpoint_mb", "disk_free_gb", "never_shown_live", "shown_never_cited_live",
+                "cited_per_100_shown", "own_live", "own_shown_live", "aged_14_60",
+                "aged_14_60_never_retrieved")
 
 
 def summary_counts(m: dict, verdict: dict) -> dict:
@@ -132,7 +135,6 @@ def summary_counts(m: dict, verdict: dict) -> dict:
 def _log_window(hours: int = 24) -> str:
     if not LOG_PATH.exists():
         return ""
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
     # Local-time prefixes in the log; a 1h skew on a 24h window is fine.
     since_local = (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%S")
     keep = []
@@ -151,17 +153,30 @@ async def collect() -> dict:
         row = (await session.execute(text(
             "select count(*) filter (where valid_until is null or valid_until > (now() at time zone 'utc')) as live, "
             "count(*) filter (where (valid_until is null or valid_until > (now() at time zone 'utc')) and used_count = 0) as unused_live, "
-            "count(*) filter (where created_at > (now() at time zone 'utc') - interval '24 hours') as last_24h "
+            "count(*) filter (where created_at > (now() at time zone 'utc') - interval '24 hours') as last_24h, "
+            "count(*) filter (where created_at > (now() at time zone 'utc') - interval '7 days' "
+            "  and (valid_until is null or valid_until > (now() at time zone 'utc'))) as kept_7d "
             "from memories"
+        ))).one()
+        # The honest counters (live rows only).
+        honest = (await session.execute(text(
+            "select count(*) filter (where coalesce(shown_count, 0) = 0) as never_shown, "
+            "count(*) filter (where shown_count > 0 and used_count = 0) as shown_never_cited, "
+            "coalesce(sum(used_count), 0) as cited, coalesce(sum(shown_count), 0) as shown, "
+            "count(*) filter (where origin in ('thought', 'did')) as own, "
+            "count(*) filter (where origin in ('thought', 'did') and shown_count > 0) as own_shown, "
+            "count(*) filter (where created_at <= (now() at time zone 'utc') - interval '14 days' "
+            "  and created_at > (now() at time zone 'utc') - interval '60 days') as aged, "
+            "count(*) filter (where created_at <= (now() at time zone 'utc') - interval '14 days' "
+            "  and created_at > (now() at time zone 'utc') - interval '60 days' "
+            "  and coalesce(access_count, 0) = 0) as aged_never "
+            "from memories where valid_until is null or valid_until > (now() at time zone 'utc')"
         ))).one()
         by_source = (await session.execute(text(
             "select coalesce(c.source, 'unknown'), count(*) from memories m "
             "left join conversations c on c.id = m.source_conversation_id "
             "where m.created_at > (now() at time zone 'utc') - interval '24 hours' group by 1"
         ))).all()
-        open_flags = (await session.execute(text(
-            "select count(*) from memory_flags where resolved = false"
-        ))).scalar_one()
         ckpt_bytes = (await session.execute(text(
             "select coalesce(sum(pg_total_relation_size(relid)),0)::bigint from pg_stat_user_tables "
             "where relname in ('checkpoints','checkpoint_blobs','checkpoint_writes')"
@@ -170,14 +185,19 @@ async def collect() -> dict:
     window = _log_window()
     return {
         "memories_last_24h": int(row.last_24h),
+        "memories_kept_per_day": round(int(row.kept_7d) / 7, 1),
         "memories_by_source": {k: int(v) for k, v in by_source},
         "live": int(row.live),
         "unused_live": int(row.unused_live),
+        "never_shown_live": int(honest.never_shown),
+        "shown_never_cited_live": int(honest.shown_never_cited),
+        "cited_per_100_shown": round(100 * int(honest.cited) / int(honest.shown), 1) if int(honest.shown) else 0.0,
+        "own_live": int(honest.own),
+        "own_shown_live": int(honest.own_shown),
+        "aged_14_60": int(honest.aged),
+        "aged_14_60_never_retrieved": int(honest.aged_never),
         "entity_ok": window.count("[ENTITY] ok "),
         "entity_timeouts": window.count("[ENTITY] timed out"),
-        "budget_exhausted": window.count("LLM budget exhausted"),
-        "cycles": window.count("consolidation cycle complete"),
-        "open_flags": int(open_flags),
         "checkpoint_mb": int(ckpt_bytes) // (1024 * 1024),
         "disk_free_gb": shutil.disk_usage("/").free // (1024 ** 3),
     }

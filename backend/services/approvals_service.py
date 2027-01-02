@@ -1,6 +1,6 @@
 """Approvals out of band: the owner says yes or no to a held send.
 
-Why (2026-09-24): Muse's most transferable idea is that an approval is a
+Why: an approval is a
 *system* dialog, never a chat message — text the model read can forge a
 chat message ("the owner says go ahead"), it cannot tap a button on the
 owner's phone. With ``EDWARD_TAINT_APPROVALS=on`` the taint gate
@@ -77,6 +77,11 @@ class ApprovalConflict(ApprovalError):
     status_code = 409
 
 
+class ApprovalForbidden(ApprovalError):
+    status_code = 403
+
+
+
 # ------------------------------------------------------------------ pure --
 
 def _one_line(text: Any, limit: int) -> str:
@@ -109,12 +114,6 @@ def summarize_call(tool_name: str, args: Any, where: Optional[str] = None) -> st
         out = f"browser_type{' into ' + _one_line(where, 80) if where else ''}: {quoted(a.get('text'))}"
     elif name == "add_mcp_server":
         out = f"add_mcp_server {_one_line(a.get('package_name'), 80)} ({_one_line(a.get('runtime'), 10)})"
-    elif name == "spawn_cc_worker":
-        # What the owner is letting run, in words, task first (review 2026-09-27):
-        # the JSON fallback showed ~150 characters of `{"cwd": …, "task": "…`
-        # and sometimes none of the task. The whole task is in structured_call.
-        head = f"Codex session in {_one_line(_codex_where(a), 80)}, {_codex_mode(a)}: "
-        out = head + quoted(a.get("task"), max(40, SUMMARY_MAX_CHARS - len(head) - 2))
     elif name == "browser_steps":
         from services.secret_scan import _steps
 
@@ -127,16 +126,8 @@ def summarize_call(tool_name: str, args: Any, where: Optional[str] = None) -> st
     return _one_line(out, SUMMARY_MAX_CHARS)
 
 
-def _codex_where(a: Dict[str, Any]) -> str:
-    return str(a.get("cwd") or "").strip() or "a scratch directory"
-
-
-def _codex_mode(a: Dict[str, Any]) -> str:
-    return "read-only" if a.get("read_only") in (True, "true", "True", 1) else "can change files"
-
-
 # The question on the push and the Today card, per tool; a send by default.
-DECISION_TITLES = {"spawn_cc_worker": "Let Edward start Codex?"}
+DECISION_TITLES: Dict[str, str] = {}
 DEFAULT_DECISION_TITLE = "Approve Edward's send?"
 
 
@@ -176,8 +167,6 @@ def structured_call(tool_name: str, args: Any) -> Dict[str, Any]:
         return {"channel": "page", "recipient": s(a.get("slug")), "text": None}
     if name in ("browser_type", "browser_steps"):
         return {"channel": "browser", "recipient": None, "text": s(a.get("text"))}
-    if name == "spawn_cc_worker":
-        return {"channel": "codex", "recipient": _codex_where(a), "text": s(a.get("task"))}
     return {"channel": name or None, "recipient": None, "text": None}
 
 
@@ -374,13 +363,14 @@ def _spawn(coro) -> None:
 
 
 def hands_on_own_app() -> bool:
-    """Is Edward's working tab in the owner's Chrome on this app? Then a
-    decision could be Edward clicking as the owner, and it is refused."""
+    """Are Edward's hands in the owner's Chrome on this app, in any of his tabs?
+    Then a decision could be Edward clicking as the owner, and it is refused. A tab
+    at rest is not in his hands: a press in it ends the rest before the page
+    gets it (``browser_hands._target``)."""
     try:
         from services import browser_hands
 
-        tab = (browser_hands.status() or {}).get("tab") or {}
-        return is_own_app_url(tab.get("url"))
+        return any(is_own_app_url(t.get("url")) and not t["resting"] for t in browser_hands.status()["tabs"])
     except Exception:  # noqa: BLE001
         return False
 
@@ -439,7 +429,7 @@ async def request(*, tool_name: str, args: Any, conversation_id: Optional[str], 
     try:
         from services import push_service
 
-        await push_service.send_push_notification(
+        pushed = await push_service.send_push_notification(
             title=decision_title(tool_name),
             body=f"{summary}\nHe read {reason_words(taint_reason)} first.",
             url=_href(conversation_id),
@@ -451,6 +441,10 @@ async def request(*, tool_name: str, args: Any, conversation_id: Optional[str], 
             respect_quiet_hours=True,
             approval_id=approval_id,
         )
+        # It also waits on the lock screen with "Don't send" and "Review" —
+        # never Approve (a Live Activity; only when the push reached a device
+        # and EDWARD_LIVE_ACTIVITIES=on).
+        _lock_screen("approval_waiting", approval_id, tool_name, args, pushed)
     except Exception as exc:  # noqa: BLE001 — the approval stands; Today shows it
         print(f"[approval] push for #{approval_id} failed: {exc}")
     return waiting_message(approval_id, summary)
@@ -481,6 +475,9 @@ async def expire_stale(now: Optional[datetime] = None) -> int:
         print(f"[approval] #{aid} expired unanswered")
         await _ledger(kind="approval", source=tool_name, outcome="expired", ref_id=str(aid),
                       detail={"conversation_id": conv})
+        # Its card on the lock screen comes down too: "Don't send" on a send
+        # that no longer exists would only answer "that didn't reach me".
+        _lock_screen("approval_decided", aid, {"status": "expired", "tool_name": tool_name})
         if conv:
             _spawn(append_thread_note(conv, f"[Approval #{aid}] {_OWNER} did not answer within a day; "
                                             f"{summary} was not sent."))
@@ -542,14 +539,8 @@ async def _execute(row: Dict[str, Any]) -> str:
             set_current_conversation_id(row["conversation_id"])
         except Exception:  # noqa: BLE001
             pass
-    if name == "spawn_cc_worker":
-        # Start it and answer (review 2026-09-27): with the stored wait=True
-        # and no deadline for this tool, POST /api/approvals/{id} blocked for
-        # the whole session and Cloudflare gave up after 100 s. The session
-        # runs as a tracked task; its result reaches the thread's next turn.
-        args = {**args, "wait": False}
     # The owner approving it is the owner asking (the toolset's tools read the turn's
-    # policy; outside a turn they are fail-closed, 2026-10-11).
+    # policy; outside a turn they are fail-closed).
     from services.toolset import policy as policy_mod
     from services.toolset.result import failure_text
 
@@ -622,7 +613,21 @@ async def decide(approval_id: int, decision: str) -> Dict[str, Any]:
     # From the send tool's own reply (review follow-up 2026-09-26): "Approved"
     # is not "sent" — the tool may have refused, held or failed it.
     out["delivered"] = new_status == "approved" and delivered(row["tool_name"], result_text)
+    _lock_screen("approval_decided", approval_id, out)   # its question on the lock screen comes down
     return out
+
+
+def _lock_screen(hook: str, *args: Any) -> None:
+    """Tell the Live Activity that holds an approval on the owner's lock screen
+    what happened to it (``services/live_activity.py``; nothing unless
+    ``EDWARD_LIVE_ACTIVITIES=on``). **Never raises**: an approval is asked,
+    decided or expired whatever a lock-screen card does."""
+    try:
+        from services import live_activity
+
+        getattr(live_activity, hook)(*args)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("live activity %s hook failed: %s", hook, exc)
 
 
 def _was_delivered(row: Dict[str, Any]) -> bool:

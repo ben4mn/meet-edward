@@ -1,6 +1,6 @@
 #!/bin/bash
 # Ask macOS, once, to let Edward change the owner's calendar and Reminders
-# (2026-10-11; docs/architecture/computer.md "Reminders and EventKit").
+# (docs/architecture/computer.md "Reminders and EventKit").
 #
 #   bash backend/scripts/eventkit_request_access.sh [events] [reminders] [--dry-run]
 #
@@ -13,7 +13,7 @@
 # from Terminal, the helper's `request` would grant Terminal. The backend's
 # python3.12 (a gui/$UID LaunchAgent) is what spawns the helper, so this asks
 # through a one-shot launchd job under that same python, then removes the
-# job. Measured 2026-10-11: Calendar was write-only and Reminders never asked
+# job. Measured: Calendar was write-only and Reminders never asked
 # for python3.12. When a dialog doesn't appear (an earlier "Don't Allow"),
 # turn python3.12 on in System Settings → Privacy & Security → Calendars
 # (Full Access) / Reminders instead.

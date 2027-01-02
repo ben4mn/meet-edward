@@ -57,8 +57,7 @@ async def context_for_chat(
         )
     except Exception:
         memories = []
-    # What Edward has read or been told about this contact (Phase 8: the
-    # relationship fact graph is folded into ``memories about=contact``).
+    # What Edward has read or been told about this contact.
     try:
         contact_memories = await retrieve_memories(
             query=query,

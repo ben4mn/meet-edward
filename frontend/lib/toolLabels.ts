@@ -1,4 +1,4 @@
-// What a tool call reads as in the chat's work rail (2026-09-26).
+// What a tool call reads as in the chat's work rail.
 //
 // The backend names tools for the model ("browser_open",
 // "get_recent_messages"); the owner reads what Edward *did*: 'Opened
@@ -13,11 +13,11 @@
 // or `id: 42` (services/graph/streaming.py _summarize_tool_args). Pure — no
 // React — so it runs under node --test; the rail maps `icon` to a lucide icon.
 //
-// The one toolset (2026-10-11) has action tools — browser, chrome, messages,
-// memory, schedule, screen, tell_owner and the file editor — whose summary is
+// The one toolset has action tools — browser, chrome, messages, memory,
+// schedule, screen, tell_owner and the file editor — whose summary is
 // `"{action}: {detail}"` ("open: https://…", 'search: "Biscuit's meds"'). Each
-// action has its own label (`ACTION_SPECS`); old tool names keep theirs, for
-// the receipts already in history.
+// action has its own label (`ACTION_SPECS`); old tool names keep theirs, for the
+// receipts already in history.
 
 import { EXECUTION_TOOLS, isOutwardTool } from "./turnModel";
 
@@ -49,11 +49,13 @@ export type ToolIcon =
   | "lightbulb"
   | "link"
   | "list-checks"
+  | "smile"
   | "mail"
   | "map-pin"
   | "messages"
   | "monitor"
   | "note"
+  | "phone"
   | "pointer"
   | "search"
   | "send"
@@ -145,6 +147,7 @@ const TEXTED: SendTally = { key: "texted", verb: "texted", one: "sent a text", m
 const WHATSAPPED: SendTally = { key: "whatsapp", verb: "messaged", one: "sent a WhatsApp", many: "sent {n} WhatsApps" };
 const EMAILED: SendTally = { key: "emailed", verb: "emailed", one: "sent an email", many: "sent {n} emails" };
 const MAIL_READ = T("mail-read", "read an email", "read {n} emails");
+const CALLED = T("called", "made a call", "made {n} calls");
 
 function S(icon: ToolIcon, done: string, live: string, opts: Omit<Spec, "icon" | "done" | "live"> = {}): Spec {
   return { icon, done, live, ...opts };
@@ -162,14 +165,9 @@ const SPECS: Record<string, Spec> = {
     tally: MEMORY,
   }),
   update_memory_confidence: S("brain", "Adjusted how sure I am of a memory", "Adjusting a memory…"),
-  graph_memory_search: S("brain", "Searched connections for {arg}", "Searching connections for {arg}…", {
-    bare: "Searched connections",
-    bareLive: "Searching connections…",
-    tally: MEMORY,
-  }),
   how_do_i_know: S("history", "Traced where that came from", "Tracing where that came from…"),
-  // One of his own intentions, done or dropped (2026-09-27); the chip is its
-  // outcome (streaming._summarize_tool_args).
+  // One of his own intentions, done or dropped; the chip is its outcome
+  // (streaming._summarize_tool_args).
   close_intention: S("brain", "Closed an intention", "Closing an intention…"),
   forget_about: S("trash", "Looked at what to forget about {arg}", "Looking at what to forget…", {
     bare: "Looked at what to forget",
@@ -290,6 +288,7 @@ const SPECS: Record<string, Spec> = {
   // The widget and the screens
   update_widget: S("layout", "Updated your widget", "Updating your widget…"),
   get_widget_state_tool: S("layout", "Checked your widget", "Checking your widget…"),
+  // Kept: old chat receipts still name them (Scriptable retired, 2026-12-20).
   update_widget_code: S("layout", "Rewrote your widget", "Rewriting your widget…"),
   clear_widget_code: S("layout", "Reset your widget", "Resetting your widget…"),
   show_on_screen: S("monitor", "Put something on the screen", "Putting something on the screen…"),
@@ -377,7 +376,7 @@ const SPECS: Record<string, Spec> = {
     tally: WHATSAPPED,
   }),
 
-  // ---- the one toolset (2026-10-11); action tools fall back to these
+  // The one toolset; action tools fall back to these
   bash: S("terminal", "Ran a command", "Running a command…", { tally: SHELL, chipMax: 60 }),
   str_replace_based_edit_tool: S("file-pen", "Worked on a file", "Working on a file…", { tally: FILES_EDITED }),
   web_fetch: S("globe", "Read {arg}", "Reading {arg}…", { bare: "Read a page", bareLive: "Reading a page…", arg: "host", tally: PAGES_READ }),
@@ -390,6 +389,14 @@ const SPECS: Record<string, Spec> = {
   schedule: S("calendar", "Checked the schedule", "Checking the schedule…"),
   screen: S("monitor", "Used the screen", "Using the screen…"),
   plan: S("list-checks", "Updated the plan", "Updating the plan…", { tally: PLAN }),
+  // 2026-11-08: a goal he works at over days. The owner's words for it are "what
+  // I'm working on" (the Today section), so the rail says the same.
+  pursue: S("target", "Worked on something long-running", "Working on something long-running…"),
+  // He phones someone; the number or goal rides as a chip.
+  call: S("phone", "Made a call", "Making a call…", { tally: CALLED }),
+  devices: S("globe", "Checked the devices", "Checking the devices…"),
+  // 2026-12-30: his emoji on a message of the owner's; which one rides as the chip.
+  react: S("smile", "Reacted", "Reacting…"),
 };
 
 // The action tools' labels, by the action at the head of their summary.
@@ -471,12 +478,18 @@ const ACTION_SPECS: Record<string, Record<string, Spec>> = {
       bareLive: "Stepping back…",
       arg: "plain",
     }),
-    // The owner's email, iCloud and Gmail (2026-10-11).
+    // The owner's email, iCloud and Gmail.
     mail_search: S("mail", "Searched your email for {arg}", "Searching your email for {arg}…", {
       bare: "Searched your email",
       bareLive: "Searching your email…",
     }),
     mail_read: S("mail", "Read an email", "Reading an email…", { tally: MAIL_READ }),
+    // His own phone calls: a look back, never "Made a call".
+    calls: S("phone", "Looked back at my calls: {arg}", "Looking back at my calls: {arg}…", {
+      bare: "Looked back at my calls",
+      bareLive: "Looking back at my calls…",
+      arg: "plain",
+    }),
   },
   // send_message with a subject is an email from the owner's Gmail; its chip reads
   // "email: <to>". A text's "to: X" still resolves to SPECS.send_message
@@ -495,6 +508,9 @@ const ACTION_SPECS: Record<string, Record<string, Spec>> = {
       bareLive: "Searching memory…",
       tally: MEMORY,
     }),
+    history: S("history", "Looked back over what I did", "Looking back over what I did…"),
+    runs: S("history", "Looked at what else I'm doing", "Looking at what else I'm doing…"),
+    tell_run: S("history", "Left word for another run of me", "Leaving word for another run of me…"),
     remember: S("brain", "Remembered", "Remembering…", { tally: REMEMBERED }),
     update: S("brain", "Updated a memory", "Updating a memory…", { tally: REMEMBERED }),
     close: S("brain", "Closed an intention", "Closing an intention…"),
@@ -505,7 +521,9 @@ const ACTION_SPECS: Record<string, Record<string, Spec>> = {
     }),
     doc_read: S("file", "Read a document", "Reading a document…", { tally: DOCS_READ }),
     doc_write: S("file-plus", "Saved {arg}", "Saving {arg}…", { bare: "Saved a document", bareLive: "Saving a document…" }),
+    undo: S("file-pen", "Put back what it said before", "Putting it back…"),
     doc_edit: S("file-pen", "Edited {arg}", "Editing {arg}…", { bare: "Edited a document", bareLive: "Editing a document…" }),
+    log: S("file-pen", "Took down what was said", "Taking down what is said…"),
   },
   schedule: {
     add: S("calendar-plus", "Scheduled {arg}", "Scheduling {arg}…", { bare: "Scheduled something", bareLive: "Scheduling…", tally: SCHEDULED }),
@@ -529,13 +547,40 @@ const ACTION_SPECS: Record<string, Record<string, Spec>> = {
     reset: SPECS.reset_screen_layout,
     bring_up: SPECS.bring_up_screen,
     widget: SPECS.update_widget,
+    widget_picture: S("layout", "Drew your widget", "Drawing your widget…"),
+    // Kept for old receipts: the Scriptable actions were retired.
     widget_code: SPECS.update_widget_code,
     widget_clear: SPECS.clear_widget_code,
     state: S("monitor", "Checked the screens", "Checking the screens…"),
+    // The kitchen screen's home (the hub rewrite, 2026-11-09)
+    note: S("monitor", "Left a note on the kitchen screen", "Leaving a note on the kitchen screen…"),
+    groceries: S("list-checks", "Went over the grocery list", "Going over the grocery list…"),
+    // target="desktop": his body on the owner's Mac (Edward for Mac)
+    act: S("sparkles", "Did a little routine on your Mac", "Doing a little routine on your Mac…"),
+    walk_to: S("map-pin", "Walked across your Mac", "Walking across your Mac…"),
+    point_at: S("pointer", "Pointed at something on your Mac", "Pointing at something on your Mac…"),
+    notify: S("bell", "Sent a notification to your Mac", "Sending a notification to your Mac…", { tally: PUSH }),
+  },
+  pursue: {
+    start: S("target", "Started working on {arg}", "Starting on {arg}…", {
+      bare: "Started working on something", bareLive: "Starting on something…", arg: "plain" }),
+    list: S("target", "Checked what he's working on", "Checking what he's working on…"),
+    show: S("target", "Looked at one of his jobs", "Looking at one of his jobs…"),
+    note: S("target", "Noted what he found", "Noting what he found…"),
+    watch: S("target", "Changed what one of his loops watches", "Changing what a loop watches…"),
+    done: S("target", "Finished something he'd been working on", "Finishing something he'd been working on…"),
+    give_up: S("target", "Gave up on something he'd been working on", "Giving up on something…"),
+    // By words it only lists what matches, so it claims nothing.
+    stop: S("target", "Went to stop something he'd started", "Stopping something he'd started…"),
+    pause: S("target", "Paused one of his jobs", "Pausing one of his jobs…"),
+    resume: S("target", "Picked a job back up", "Picking a job back up…"),
+    find: S("target", "Found something for you", "Saving a find for you…"),
+    ask: S("target", "Asked you what one of his jobs is waiting on", "Asking you what a job is waiting on…"),
   },
   tell_owner: {
     note: SPECS.tell_owner,
     urgent: S("bell", "Pinged you", "Pinging you…", { tally: PUSH }),
+    resolve: S("archive", "Took a settled note off Today", "Taking a settled note off Today…"),
   },
   str_replace_based_edit_tool: {
     view: S("file", "Read {arg}", "Reading {arg}…", { bare: "Read a file", bareLive: "Reading a file…", arg: "file", tally: FILES_EDITED }),
@@ -737,12 +782,11 @@ export function describeTool(name: string, argsSummary?: string | null): ToolDes
   return { icon: spec.icon, title, live, failed: failedFrom(live, title), chips: usable && !wantsArg ? [chip] : [], outward };
 }
 
-// ---------------------------------------------------------------- a call being composed
-// The stream's tool_args_delta buffer is the model's raw, partial JSON
-// ({"query": "…kayaking\non sat). The pending node shows what it says, the
-// way a finished call does (2026-09-26 review): the value pulled out of the
-// partial JSON, unescaped, in the backend's args_summary shape so
-// describeTool renders it — never braces, keys or escape sequences.
+// A call being composed The stream's tool_args_delta buffer is the model's raw,
+// partial JSON ({"query": "…kayaking\non sat). The pending node shows what it
+// says, the way a finished call does: the value pulled out of the partial JSON,
+// unescaped, in the backend's args_summary shape so describeTool renders it —
+// never braces, keys or escape sequences.
 
 const PENDING_PAIR = /"([A-Za-z_]\w*)"\s*:\s*"((?:[^"\\]|\\.)*)/g;
 const SEND_KEYS = ["to", "recipient", "phone_number", "chat_identifier", "chat_id"];
@@ -762,6 +806,15 @@ function unescapeJsonFragment(raw: string): string {
 /** Partial tool-call JSON → an args_summary (`"text"` or `to: Name`), or null while there is nothing to show. */
 export function pendingArgsSummary(name: string, partialJson: string | null | undefined): string | null {
   if (!partialJson || EXECUTION_TOOLS.has(name)) return null;
+  // Text being typed into a page can be a password: like the backend's own
+  // summary (turn_trace.args_summary), only the action shows.
+  if (name === "browser_type" || name === "browser_steps") return null;
+  if (name === "chrome" || name === "browser") {
+    const action = /"action"\s*:\s*"(type|steps)"/i.exec(partialJson);
+    if (action) return action[1].toLowerCase();
+    // Until the action is known, a value written before it may be the text.
+    if (!/"action"\s*:\s*"/.test(partialJson)) return null;
+  }
   const values = new Map<string, string>();
   const order: string[] = [];
   PENDING_PAIR.lastIndex = 0;
@@ -783,6 +836,7 @@ export function pendingArgsSummary(name: string, partialJson: string | null | un
     const action = values.get(actionKey);
     const valueKey = VALUE_KEYS.find((k) => values.has(k) && k !== actionKey);
     if (name === "tell_owner") {
+      if (values.has("resolve")) return `resolve: "${cut(values.get("message") || values.get("resolve")!)}"`;
       const head = values.get("title") ?? values.get("message");
       return head ? `"${cut(head)}"` : null;
     }

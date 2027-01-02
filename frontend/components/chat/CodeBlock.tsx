@@ -1,9 +1,9 @@
 "use client";
 
-// Code Edward ran, as a node of the work rail's timeline (2026-09-26): the
-// label ("Ran Python", live "Running Python…") and status on the hairline,
-// the code in mono right under it — it is the work, so it is not hidden —
-// and the output one tap away (open by itself when it is short and fine).
+// Code Edward ran, as a node of the work rail's timeline: the label ("Ran
+// Python", live "Running Python…") and status on the hairline, the code in mono
+// right under it — it is the work, so it is not hidden — and the output one tap
+// away (open by itself when it is short and fine).
 
 import React, { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronRight, Code2, Copy } from "lucide-react";
@@ -12,6 +12,7 @@ import type { CodeBlock as CodeBlockType } from "@/lib/ChatContext";
 import { describeTool } from "@/lib/toolLabels";
 import { codeToolName } from "@/lib/workRail";
 import { NodeRow, NodeStatus, RailNode, type NodeState } from "./ToolActivityBlock";
+import type { ReasoningStep } from "@/lib/workRail";
 
 function isShortOutput(output: string | undefined, success: boolean | undefined): boolean {
   if (!output || success === false) return false;
@@ -31,7 +32,7 @@ export function codeState(block: CodeBlockType): NodeState {
   return "done";
 }
 
-export function CodeNode({ block, last }: { block: CodeBlockType; last?: boolean }) {
+export function CodeNode({ block, last, lead }: { block: CodeBlockType; last?: boolean; lead?: ReasoningStep }) {
   const d = describeTool(codeToolName(block.language));
   const state = codeState(block);
   const [outputOpen, setOutputOpen] = useState(false);
@@ -60,6 +61,7 @@ export function CodeNode({ block, last }: { block: CodeBlockType; last?: boolean
   const output = block.output ?? "";
   return (
     <RailNode
+      lead={lead}
       chip={<Code2 />}
       tone={state === "running" ? "running" : state === "error" ? "error" : "neutral"}
       last={last}

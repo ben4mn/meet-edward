@@ -1,21 +1,4 @@
-"""Pricing a Claude call in dollars (2026-10-10).
-
-Under ``EDWARD_LLM_PROVIDER=anthropic`` Edward pays per token from a
-prepaid balance, so every call is priced from its ``usage`` and the daily
-cap (``services/llm_spend.py``) adds those dollars up. The table and the
-arithmetic live in ``services/llm_pricing.py``, pure.
-
-Usage fields, as the Messages API reports them: ``input_tokens`` is the
-*uncached remainder* of the prompt; ``cache_read_input_tokens`` and
-``cache_creation_input_tokens`` are the rest, the write split by TTL under
-``cache_creation.ephemeral_5m_input_tokens`` / ``ephemeral_1h_input_tokens``;
-``output_tokens`` includes thinking (``output_tokens_details.thinking_tokens``
-says how much); ``server_tool_use.web_search_requests`` counts searches.
-Prices per MTok: opus-5-5 $4/$20 (read $0.20, 5m write $5, 1h write $8);
-sonnet-5-5 $2/$10 (read $0.20, 5m $2.50, 1h $4); haiku-5-5 $0.10/$0.50
-(read $0.01, 5m $0.125, 1h $0.20) and, for a prompt over 100K tokens,
-$0.50/$2.50 (read $0.05, 5m $0.625, 1h $1). Web search $10 per 1,000.
-"""
+"""Pricing a Claude call in dollars."""
 
 from __future__ import annotations
 
@@ -76,7 +59,22 @@ def test_a_write_breakdown_short_of_the_total_prices_the_rest_at_the_default_ttl
 
 def test_sonnet_rates():
     priced = lp.price("claude-sonnet-5-5", {"input_tokens": M, "output_tokens": M, "cache_read_input_tokens": M})
-    assert priced.total == pytest.approx(2.0 + 10.0 + 0.20)
+    assert priced.total == pytest.approx(2.0 + 10.0 + 0.10)
+
+
+@pytest.mark.parametrize("model,rates", [   # USD per MTok: input, output, cache read, 5m write, 1h write
+    ("claude-opus-5-6", (4.0, 20.0, 0.20, 5.0, 8.0)),
+    ("claude-sonnet-5-6", (2.0, 10.0, 0.10, 2.5, 4.0)),
+    ("claude-fable-5-2", (8.0, 40.0, 0.20, 10.0, 16.0)),
+])
+def test_the_5_6_models_are_known(model, rates):
+    inp, out, read, write_5m, write_1h = rates
+    priced = lp.price(model, {"input_tokens": M, "output_tokens": M, "cache_read_input_tokens": M,
+                              "cache_creation_input_tokens": 2 * M,
+                              "cache_creation": {"ephemeral_5m_input_tokens": M, "ephemeral_1h_input_tokens": M}})
+    assert priced.known and priced.priced_as == model
+    assert priced.tier == "base"  # No dearer card for a long prompt
+    assert priced.total == pytest.approx(inp + out + read + write_5m + write_1h)
 
 
 def test_haiku_short_prompt_rates():
@@ -172,7 +170,7 @@ def test_an_unknown_model_is_priced_high_not_free_and_says_so():
     assert lp.price("claude-sonnet-9", {"input_tokens": M}).total == pytest.approx(6.0)   # and its 1M premium
 
 
-# Review 2026-10-11: the family fallback under-priced real ids —
+# The family fallback under-priced real ids —
 # claude-fable-5 / claude-mythos-5 read the cache at $1/MTok, not Fable
 # 5.1's $0.25 (4x under), and claude-opus-4-0 / 4-1 cost $15/$75, not Opus
 # 5's $5/$25 (3x under). EDWARD_CLAUDE_<PURPOSE>_MODEL accepts any claude-*
@@ -279,7 +277,7 @@ def test_an_attempt_after_the_fallback_is_priced_at_the_served_model():
     (sticky routing): an attempt itemized after the first
     ``fallback_message`` with no ``model`` of its own ran on the served
     model, not the one asked for — the rule ``claude_chat_model`` priced by
-    before its price table moved here (merge 2026-10-11). One that names
+    before its price table moved here. One that names
     its model is priced at it wherever it sits."""
     usage = {"iterations": [
         {"type": "message", "input_tokens": M, "output_tokens": 0},

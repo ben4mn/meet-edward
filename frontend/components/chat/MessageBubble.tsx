@@ -1,13 +1,14 @@
 "use client";
 
-// One message of the transcript (2026-09-26).
+// One message of the transcript.
 //
 //   Owner   — a neutral, high-contrast bubble on the right (emerald means
 //             Edward, so the owner's words never wear it); body 15/22.
 //   Edward  — no bubble, no avatar: the work rail (what he did), then the
-//             answer in the reading column, then Copy · Retry · Read aloud
-//             once it is finished (low emphasis on touch, on hover with a
-//             mouse; always shown under the last answer).
+//             answer in the reading column, then what he asked, as cards to
+//             answer on (components/questions), then Copy · Retry · Read
+//             aloud once it is finished (low emphasis on touch, on hover
+//             with a mouse; always shown under the last answer).
 //
 // Memoised: while a turn streams only the live message re-renders.
 // `live` comes from the turn model (ChatContext streamingMessageId), never
@@ -21,9 +22,13 @@ import type { Turn } from "@/lib/turnModel";
 import { isPackMessage } from "@/lib/packMessage";
 import { describeTrigger, speakableText } from "@/lib/answerText";
 import { withoutUnfinishedTable } from "@/lib/partialMarkdown";
+import { withoutUi } from "@/lib/answerUi";
 import { synthesizeSpeech } from "@/lib/api";
 import { Notice } from "@/components/ui/Feedback";
+import { QuestionCard } from "@/components/questions";
+import { isSaidIn } from "@/lib/questions";
 import { MarkdownContent } from "./MarkdownContent";
+import { ReactionChips, ReactionPicker } from "./Reactions";
 import { WorkRail } from "./WorkRail";
 import { PackCard } from "./PackCard";
 
@@ -40,6 +45,8 @@ interface MessageBubbleProps {
   canReadAloud?: boolean;
   /** The newest answer: its actions stay visible with a mouse too. */
   isLast?: boolean;
+  /** Put the owner's emoji on it, or take it off. */
+  onReact?: (message: Message, emoji: string) => void;
 }
 
 function formatFileSize(bytes: number): string {
@@ -349,23 +356,26 @@ function ActionButton({
 }
 
 function AnswerActions({
-  content,
+  message,
+  onReact,
   retryText,
   onRetry,
   canReadAloud,
   isLast,
 }: {
-  content: string;
+  message: Message;
+  onReact?: (emoji: string) => void;
   retryText?: string;
   onRetry?: (text: string) => void;
   canReadAloud?: boolean;
   isLast?: boolean;
 }) {
+  const content = message.content;
   const [copied, setCopied] = useState(false);
   const read = useReadAloud(content);
   const copy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(content);
+      await navigator.clipboard.writeText(withoutUi(content));
       setCopied(true);
       setTimeout(() => setCopied(false), 1600);
     } catch {
@@ -386,6 +396,7 @@ function AnswerActions({
       <ActionButton label={copied ? "Copied" : "Copy answer"} onClick={copy} active={copied}>
         {copied ? <Check className="motion-safe:animate-scale-in" /> : <Copy />}
       </ActionButton>
+      {onReact ? <ReactionPicker message={message} onReact={onReact} /> : null}
       {retryText && onRetry ? (
         <ActionButton label="Retry" onClick={() => onRetry(retryText)}>
           <RotateCcw />
@@ -409,7 +420,7 @@ function AnswerActions({
 }
 
 // ---------------------------------------------------------------- the message
-function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRetry, canReadAloud, isLast }: MessageBubbleProps) {
+function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRetry, canReadAloud, isLast, onReact }: MessageBubbleProps) {
   const isUser = message.role === "user";
   const hasAttachments = Boolean(message.attachments && message.attachments.length > 0);
 
@@ -421,7 +432,7 @@ function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRe
 
   if (isUser) {
     return (
-      <div className="flex justify-end pl-10">
+      <div className="flex flex-col items-end pl-10">
         <div
           data-testid="user-bubble"
           className="min-w-0 max-w-[85%] rounded-lg rounded-br-xs border border-border bg-surface-3 px-3.5 py-2.5 text-body text-text-primary shadow-e1 md:max-w-[75%]"
@@ -429,11 +440,15 @@ function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRe
           {hasAttachments && <Attachments attachments={message.attachments!} alone={!message.content} />}
           {message.content && <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{message.content}</p>}
         </div>
+        {/* Edward's sits on the bubble's edge, as in Messages. */}
+        <ReactionChips reactions={message.reactions} className="-mt-2 mr-3 justify-end" />
       </div>
     );
   }
 
   const finished = !live && Boolean(message.content.trim());
+  // Only a message the server has saved can carry one.
+  const react = onReact && message.serverId ? (emoji: string) => onReact(message, emoji) : undefined;
   return (
     <div className="group min-w-0">
       <WorkRail message={message} live={live} turn={turn} />
@@ -462,6 +477,13 @@ function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRe
           <MarkdownContent content={live || message.wasInterrupted ? withoutUnfinishedTable(message.content) : message.content} />
         </div>
       )}
+
+      {message.asks?.map((q) => (
+        <div key={q.id} className="mt-3 max-w-xl space-y-2">
+          {isSaidIn(q, message.content) ? null : <p className="text-body text-text-primary">{q.question}</p>}
+          <QuestionCard question={q} />
+        </div>
+      ))}
 
       {message.wasCutOff && !live ? (
         <Notice
@@ -502,8 +524,10 @@ function MessageBubbleImpl({ message, live = false, turn = null, retryText, onRe
         </p>
       )}
 
+      <ReactionChips reactions={message.reactions} onTakeOff={react} className="mt-2.5" />
+
       {finished ? (
-        <AnswerActions content={message.content} retryText={retryText} onRetry={onRetry} canReadAloud={canReadAloud} isLast={isLast} />
+        <AnswerActions message={message} onReact={react} retryText={retryText} onRetry={onRetry} canReadAloud={canReadAloud} isLast={isLast} />
       ) : null}
     </div>
   );

@@ -4,15 +4,17 @@
 // phone's presence bar). A bottom sheet on the phone, a dialog near the top
 // of the screen on md+ (the Sheet primitive). One list, grouped and ranked
 // by commandPaletteModel.ts: recent conversations and actions when nothing
-// is typed; conversations (server search), settings and actions
-// once the owner types. ↑↓ move, ↵ opens, Esc closes.
+// is typed; everything in the flow (his chats, Edward's own thoughts,
+// errands, calls: the server searches), settings and actions once the owner types. ↑↓ move, ↵ opens, Esc closes.
 
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   AudioLines,
+  Brain,
   ChevronRight,
   CornerDownLeft,
+  ListChecks,
   LogOut,
   MessageSquare,
   Monitor,
@@ -26,15 +28,16 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { Sheet, useToast } from "@/components/ui";
 import { useIsDesktop } from "@/components/ui/motion";
-import { getConversations, wakeMind, type Conversation } from "@/lib/api";
+import { wakeMind, type Conversation } from "@/lib/api";
 import { useChat } from "@/lib/ChatContext";
+import { fetchFlow, flowHref, type FlowItem } from "@/lib/flow";
 import { useEdwardPresence } from "@/lib/presence";
 import { isMacPlatform, shortcutLabel } from "@/lib/hotkeys";
 import { useThemeMode } from "@/lib/themeMode";
 import { formatRelative } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { ROOMS } from "@/components/settings/settingsRooms";
-import { buildPalette, moveActive, type PaletteItem } from "./commandPaletteModel";
+import { buildPalette, moveActive, settingPaletteItems, type PaletteItem } from "./commandPaletteModel";
 import { openEdwardScreen, paletteStore, signOutStore, usePaletteOpen } from "./shellStores";
 
 const SEARCH_DEBOUNCE_MS = 180;
@@ -43,19 +46,33 @@ interface SettingEntry {
   slug: string;
   title: string;
   description: string;
+  keywords?: string;
   icon: LucideIcon;
 }
 
-function convItem(c: Conversation, keywords?: string[]): PaletteItem {
+function convItem(c: Conversation): PaletteItem {
   return {
     id: `c:${c.id}`,
     group: "conversations",
     label: c.title || "Untitled",
     detail: c.updated_at ? formatRelative(c.updated_at) : undefined,
     href: `/chat?c=${encodeURIComponent(c.id)}`,
-    keywords,
   };
 }
+
+function flowPaletteItem(i: FlowItem, q: string): PaletteItem {
+  return {
+    id: `f:${i.ref}`,
+    group: "conversations",
+    label: i.title || "Untitled",
+    detail: [i.who, formatRelative(i.at)].filter(Boolean).join(" · "),
+    href: flowHref(i),
+    // The server matched it, perhaps on words this row doesn't show.
+    keywords: [q],
+  };
+}
+
+const FLOW_ICON: Partial<Record<FlowItem["kind"], LucideIcon>> = { own: Brain, rest: Moon, errand: ListChecks };
 
 export function CommandPalette() {
   const open = usePaletteOpen();
@@ -90,7 +107,7 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
   // On touch a pre-highlighted row reads as a selection: show the active row
   // only on desktop or once the arrow keys are in use.
   const [keyed, setKeyed] = useState(false);
-  const [hits, setHits] = useState<Conversation[] | null>(null);
+  const [hits, setHits] = useState<FlowItem[] | null>(null);
   const [settings, setSettings] = useState<SettingEntry[]>([]);
   const mac = typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
 
@@ -101,7 +118,13 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
       .then((mod) => {
         if (!alive) return;
         setSettings(
-          mod.SETTINGS_ITEMS.map((i) => ({ slug: i.slug, title: i.title, description: i.description, icon: i.icon })),
+          mod.SETTINGS_ITEMS.map((i) => ({
+            slug: i.slug,
+            title: i.title,
+            description: i.description,
+            keywords: i.keywords,
+            icon: i.icon,
+          })),
         );
       })
       .catch(() => {});
@@ -110,7 +133,7 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
     };
   }, []);
 
-  // Server search for conversations (titles, content, tags), debounced.
+  // Server search of the whole flow, debounced.
   const q = query.trim();
   useEffect(() => {
     if (!q) {
@@ -119,8 +142,8 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
     }
     let alive = true;
     const t = setTimeout(() => {
-      getConversations(8, 0, false, q)
-        .then((r) => alive && setHits(r.conversations ?? []))
+      fetchFlow({ show: "all", q })
+        .then((r) => alive && setHits(r.items))
         .catch(() => alive && setHits(null));
     }, SEARCH_DEBOUNCE_MS);
     return () => {
@@ -204,7 +227,10 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
   }, [theme, mac, chat, router, presence, toast, setMode]);
 
   const convItems = useMemo(() => {
-    if (q && hits) return hits.map((c) => convItem(c, [q]));
+    if (q && hits) {
+      for (const i of hits) icons.current.set(`f:${i.ref}`, FLOW_ICON[i.kind] ?? MessageSquare);
+      return hits.map((i) => flowPaletteItem(i, q));
+    }
     return chat.conversations.map((c) => convItem(c));
   }, [q, hits, chat.conversations]);
 
@@ -216,10 +242,8 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
       detail: r.question,
       href: `/settings/room/${r.id}`,
     }));
-    const panels = settings.map<PaletteItem>((s) => {
-      icons.current.set(`s:${s.slug}`, s.icon);
-      return { id: `s:${s.slug}`, group: "settings", label: s.title, detail: s.description, href: `/settings/${s.slug}` };
-    });
+    for (const s of settings) icons.current.set(`s:${s.slug}`, s.icon);
+    const panels = settingPaletteItems(settings);
     return [...rooms, ...panels];
   }, [settings]);
 
@@ -273,7 +297,7 @@ function PaletteBody({ inputRef, desktop }: { inputRef: React.RefObject<HTMLInpu
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={onKeyDown}
-            placeholder="Search chats, settings…"
+            placeholder="Search chats, thoughts, settings…"
             aria-label="Search Edward"
             role="combobox"
             aria-expanded="true"

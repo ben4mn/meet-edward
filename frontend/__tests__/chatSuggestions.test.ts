@@ -1,4 +1,4 @@
-// R/G for the new-chat suggestions (2026-09-26).
+// For the new-chat suggestions.
 //
 // A new chat opens on Edward and his greeting, then two or three quiet ways
 // in, taken from Today: the top thing that needs Ellis (as a prompt to handle
@@ -18,7 +18,7 @@ const FEED = {
   ],
   conversations: [
     { id: "hb", title: "Family", source: "heartbeat", updated_at: "", href: "/chat?c=hb" },
-    { id: "c1", title: "Cabin weekend at Lake Tahoe", source: "user", updated_at: "", href: "/chat?c=c1" },
+    { id: "c1", title: "Cabin weekend at Pine Lake", source: "user", updated_at: "", href: "/chat?c=c1" },
   ],
 };
 
@@ -42,7 +42,7 @@ describe("chatSuggestions", () => {
 
 describe("resumeTarget", () => {
   it("is Ellis's last conversation, not one of Edward's threads", () => {
-    assert.deepEqual(resumeTarget(FEED), { id: "c1", title: "Cabin weekend at Lake Tahoe", href: "/chat?c=c1" });
+    assert.deepEqual(resumeTarget(FEED), { id: "c1", title: "Cabin weekend at Pine Lake", href: "/chat?c=c1" });
     assert.equal(resumeTarget({ conversations: [FEED.conversations[0]] }), null);
     assert.equal(resumeTarget(null), null);
   });

@@ -1,9 +1,9 @@
-// R/G red: the app shell (2026-09-26, design system §1, §5).
+// The app shell (2026-09-26, design system §1, §5).
 //
 //  - The dock is a native tab bar: tapping the tab you are on scrolls Today
 //    to the top, pops an Edward sub-page to its root and starts a new chat
-//    on chat; the Edward tab carries a pip when he wants Ellis; it tells the
-//    toasts how tall it is (--dock-h) and folds away while Ellis types.
+//    on chat; the Today tab carries a pip when something waits on Ellis; it
+//    tells the toasts how tall it is (--dock-h) and folds away while Ellis types.
 //  - The phone presence bar is the live Edward and his honest line; tapping
 //    him opens the presence sheet; its one contextual slot is history + new
 //    chat on chat and search elsewhere; a page's hero Edward takes over.
@@ -12,7 +12,7 @@
 //  - The keyboard layer: Ctrl/⌘K palette, "/" composer, Esc stops a turn.
 //  - AuthGuard waits with a still Edward and a pulse, never a spinner.
 
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -30,7 +30,7 @@ import { PresenceSheet } from "../components/layout/PresenceSheet.tsx";
 import { KeyboardLayer } from "../components/layout/KeyboardLayer.tsx";
 import { paletteStore } from "../components/layout/shellStores.ts";
 import { AuthGuard } from "../components/auth/AuthGuard.tsx";
-import { DesktopHeader } from "../components/layout/DesktopHeader.tsx";
+import { DesktopSide } from "../components/layout/DesktopSide.tsx";
 import { signOutStore } from "../components/layout/shellStores.ts";
 import { ThemeProvider } from "../lib/theme.tsx";
 
@@ -55,7 +55,7 @@ const QUIET = {
   next_wake_at: "2026-09-27T12:00:00Z",
   approvals_waiting: 2,
   unread_thoughts: 3,
-  quota: { used_percent: 41, exhausted: false, resets_at: "2026-09-27T02:30:00Z" },
+  quota: { exhausted: false, resets_at: "2026-09-27T02:30:00Z" },
   hands: { connected: false, down_for_s: 95 },
 };
 
@@ -146,7 +146,7 @@ afterEach(async () => {
 describe("ThumbDock", () => {
   it("marks the tab you are on and scrolls Today to the top when it is tapped again", async () => {
     await mount("/today", <ThumbDock />);
-    const today = screen.getByRole("link", { name: "Today" });
+    const today = screen.getByRole("link", { name: /^Today/ });
     assert.equal(today.getAttribute("aria-current"), "page");
     let scrolled = 0;
     const on = () => scrolled++;
@@ -170,12 +170,23 @@ describe("ThumbDock", () => {
     assert.deepEqual(pushes, ["/settings"]);
   });
 
-  it("the Edward tab shows a pip while he wants Ellis", async () => {
-    await mount("/today", <ThumbDock />);
+  it("the Today tab shows a pip while something there waits on Ellis, and the Edward tab none", async () => {
+    await mount("/chat", <ThumbDock />);
+    const today = document.querySelector('a[data-tab="/today"]') as HTMLAnchorElement;
     const edward = document.querySelector('a[data-tab="/settings"]') as HTMLAnchorElement;
-    assert.equal(edward.getAttribute("aria-label"), "Edward, 2 waiting for your approval, 3 new thoughts");
-    assert.equal(present(edward.querySelector("[data-pip]")), true);
+    assert.equal(today.getAttribute("aria-label"), "Today, 2 things waiting for your approval");
+    assert.equal(present(today.querySelector("[data-pip]")), true);
+    assert.equal(edward.getAttribute("aria-label"), "Edward");
+    assert.equal(present(edward.querySelector("[data-pip]")), false, "nothing that waits is on his tab");
     assert.equal(present(edward.querySelector(".is-live")), false, "the dock's Edward never breathes");
+  });
+
+  it("no pip for unread thoughts alone (the false 68)", async () => {
+    mindNow = { ...QUIET, approvals_waiting: 0, unread_thoughts: 68, needs_waiting: 0 };
+    await mount("/today", <ThumbDock />);
+    const today = document.querySelector('a[data-tab="/today"]') as HTMLAnchorElement;
+    assert.equal(today.getAttribute("aria-label"), "Today");
+    assert.equal(present(document.querySelector("[data-pip]")), false);
   });
 
   it("tells the toasts its height and folds away while Ellis types on chat", async () => {
@@ -208,7 +219,7 @@ describe("PresenceBar", () => {
 
   it("carries history and a new chat on chat, search elsewhere", async () => {
     await mount("/chat", <PresenceBar />);
-    assert.equal(present(screen.queryByRole("button", { name: "Chat history" })), true);
+    assert.equal(present(screen.queryByRole("button", { name: /^Chat history/ })), true);
     fireEvent.click(screen.getByRole("button", { name: "New chat" }));
     assert.deepEqual(pushes, ["/chat"]);
     assert.equal(present(screen.queryByRole("button", { name: "Search" })), false);
@@ -266,7 +277,6 @@ describe("PresenceSheet", () => {
     assert.match(text, /Didn't finish/);
     assert.doesNotMatch(text, /ValueError|HTTP 503/, "no exceptions on Ellis's screen");
     assert.match(text, /2 messages are waiting for your approval/);
-    assert.match(text, /41% of the week used/);
     assert.match(text, /Link to your Chrome down for 2m/);
     const thinking = screen.getByRole("link", { name: /Read my thinking/ });
     assert.equal(thinking.getAttribute("href"), "/chat?c=t-parker");
@@ -319,6 +329,9 @@ describe("PresenceSheet", () => {
 // ---------------------------------------------------------------------------
 
 describe("KeyboardLayer", () => {
+  // jsdom reports the host's platform: the shortcuts here are the Mac's.
+  before(() => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true }));
+
   it("⌘K opens the palette (even from a field); / asks for the composer; Esc asks to stop", async () => {
     await mount(
       "/chat",
@@ -340,7 +353,7 @@ describe("KeyboardLayer", () => {
     fireEvent.keyDown(ta, { key: "/" });
     assert.deepEqual(events, ["edward:focus-composer"], "a / typed in a field is just a /");
 
-    fireEvent.keyDown(ta, { key: "k", metaKey: true }); // jsdom reports MacIntel
+    fireEvent.keyDown(ta, { key: "k", metaKey: true });
     assert.equal(paletteStore.get(), true);
     act(() => paletteStore.close());
 
@@ -421,29 +434,30 @@ describe("AuthGuard", () => {
 
 // ---------------------------------------------------------------------------
 
-describe("DesktopHeader", () => {
-  const header = (path: string) =>
+describe("DesktopSide", () => {
+  const header = (path: string, rail = false) =>
     mount(
       path,
       <ThemeProvider>
-        <DesktopHeader />
+        <DesktopSide rail={rail} />
       </ThemeProvider>,
     );
 
-  it("segmented tabs: the page you are on is current; Chat on chat starts a new chat", async () => {
-    await header("/chat?c=abc");
+  it("Home and Settings, and the page you are on is current", async () => {
+    await header("/settings/thoughts");
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    const chat = Array.from(nav.querySelectorAll("a")).find((a) => a.getAttribute("href") === "/chat")!;
-    assert.equal(chat.getAttribute("aria-current"), "page");
-    fireEvent.click(chat);
-    assert.deepEqual(pushes, ["/chat"]);
+    const links = Array.from(nav.querySelectorAll("a")).map((a) => [a.getAttribute("href"), a.getAttribute("aria-current")]);
+    assert.deepEqual(links, [["/today", null], ["/settings", "page"]]);
+    assert.equal(document.querySelectorAll("aside svg.lucide-sun").length, 0, "the theme lives in the menu only");
   });
 
-  it("Search opens the palette; only one Sun on the page (inside the menu)", async () => {
-    await header("/today");
-    fireEvent.click(screen.getByRole("button", { name: /Search/ }));
+  it("the rail keeps every way in: a new chat, search, showing the list again", async () => {
+    await header("/today", true);
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
     assert.equal(paletteStore.get(), true);
-    assert.equal(document.querySelectorAll("header svg.lucide-sun").length, 0, "no theme toggle in the bar itself");
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    assert.deepEqual(pushes, ["/chat"]);
+    assert.equal(present(screen.queryByRole("button", { name: "Show conversations" })), true);
   });
 
   it("the avatar menu: arrow keys, Esc returns focus, sign out asks first", async () => {
@@ -469,8 +483,8 @@ describe("DesktopHeader", () => {
   it("announces his line politely on md+, where the phone bar's region is display:none (review)", async () => {
     await header("/today");
     await flush(100);
-    const live = document.querySelector('header [aria-live="polite"]');
-    assert.equal(present(live), true, "a polite live region in the desktop header");
+    const live = document.querySelector('aside [aria-live="polite"]');
+    assert.equal(present(live), true, "a polite live region in the desktop column");
     assert.equal(live!.textContent, "Edward · Waiting on your approval · 2 · Chrome link down");
   });
 

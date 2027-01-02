@@ -15,8 +15,11 @@ an approval, delete a memory) change it until the mock restarts.
 
 from __future__ import annotations
 
+import itertools
 import copy
 import re
+import struct
+import zlib
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -64,8 +67,11 @@ def naive_iso(dt: Optional[datetime]) -> Optional[str]:
 # Conversations and their messages
 # ---------------------------------------------------------------------------
 
+_ids = itertools.count(1)
+
+
 def _m(role: str, content: str, **extra) -> Dict[str, Any]:
-    msg = {"role": role, "content": content, "attachments": None, "is_trigger": False, "trigger_type": None}
+    msg = {"id": f"m-{next(_ids)}", "role": role, "content": content, "attachments": None, "is_trigger": False, "trigger_type": None}
     msg.update(extra)
     return msg
 
@@ -210,16 +216,16 @@ GARAGE = [
 ]
 
 BDAY = [
-    _u("Rowan's birthday is on the 29th. Ideas for dinner that aren't the usual?"),
+    _u("Rowan's birthday is on the 14th. Ideas for dinner that aren't the usual?"),
     _a(
         "Three that fit what she's liked before:\n\n"
-        "1. **Olive & Ash** — a Mediterranean tasting menu; she loved the mezze place you tried in spring\n"
+        "1. **Olive & Ash** — a Mediterranean tasting menu; they loved the mezze place you tried in spring\n"
         "2. **Ember** — tiny and very hard to book; I can watch for a 7pm table\n"
         "3. **A pasta-night cooking class** — you make it, then you eat what you made\n\n"
-        "Want me to check availability for the 29th?"
+        "Want me to check availability for the 14th?"
     ),
     _u("Watch Ember for a 7pm table for two"),
-    _a("I'll check Ember's booking page twice a day and tell you the moment a 7pm (or 6:30–7:30) table for two opens on the 29th."),
+    _a("I'll check Ember's booking page twice a day and tell you the moment a 7pm (or 6:30–7:30) table for two opens on the 14th."),
 ]
 
 VOICE = [
@@ -279,7 +285,7 @@ MIND_PACK_MORNING = (
     "I'm Edward. I keep Ellis's days light: I watch their messages, calendar and the pet board, and I only "
     "interrupt when something can't wait until they next look at Today. This week I'm watching Biscuit's "
     "PM dose adherence, Parker's Saturday plans, and Ellis's half-marathon training.\n\n"
-    "## Ellis's goals\n- Run the Springfield half in under 2 hours (active, last: 2026-09-21 ran 8 mi at 9:31)\n"
+    "## What I'm working on\n- Run the Springfield half in under 2 hours (last: 8 mi at 9:31)\n"
     "- Hold a 10-minute conversation in Spanish (active)\n\n"
     "## Today's calendar\n- 09:30 Standup (Zoom)\n- 16:30 1:1 with Kai\n- 18:00 Biscuit PM meds\n\n"
     "## Pet board\n- Biscuit: AM meds given 06:12 by Rowan\n- Pepper: AM bowl done\n\n"
@@ -290,7 +296,6 @@ MIND_PACK_MORNING = (
     "[Jordan] Jordan: can you guys do dinner sat or sun?\n"
     "…\n\n"
     "## Waiting on you\n- #8812 Jordan (Jordan): can you guys do dinner sat or sun? — 06:41\n\n"
-    "## Ellis's verdicts since your last wake\n- right call on your wake: messages: acted — replied to Parker\n\n"
     "## Open intentions (3)\n- Check whether Parker confirmed Saturday before noon\n- Watch Biscuit's PM dose adherence this week\n"
     "- Find a quiet dishwasher under $900 for Ellis\n"
 )
@@ -343,9 +348,9 @@ RESEARCH = [
     _u(RESEARCH_PACK),
     _a(
         "Findings saved as **Research: quiet dishwashers**.\n\n"
-        "| Model | dBA | Price |\n|---|---:|---:|\n| Bosch 500 SHP65CM5N | 44 | $849 |\n"
-        "| Miele G 5008 SCU | 45 | $899 |\n| KitchenAid KDTM404KPS | 44 | $879 |\n\n"
-        "The Bosch is the pick: quietest, cheapest, and in stock at two stores near you."
+        "| Model | dBA | Price |\n|---|---:|---:|\n| Hearthside Quiet 24 | 44 | $849 |\n"
+        "| Larkin 500 SCU | 45 | $899 |\n| KitchenAid KDTM404KPS | 44 | $879 |\n\n"
+        "The Hearthside is the pick: quietest, cheapest, and in stock at two stores near you."
     ),
 ]
 
@@ -356,7 +361,7 @@ ENTRY_PARKER = (
     "**What I did**\n"
     "- Replied to Parker: \"Saturday's still on — Ellis says yes to you driving, pick-up around 5:15?\"\n"
     "- Also: remembered that Parker is driving Saturday; set a check for 11:30 Saturday to confirm the time\n\n"
-    "**Why** — He asked me by name and the answer was already in what Ellis said. Leaving him waiting would "
+    "**Why** — Parker asked me by name and the answer was already in what Ellis said. Leaving them waiting would "
     "have cost Ellis a text later."
 )
 
@@ -410,15 +415,6 @@ JORDAN_THREAD = [
     _a("Drafted a reply for Ellis to approve: \"Sunday works — 6pm at ours?\""),
 ]
 
-WORKER_FLIGHTS = [
-    _u("Compare nonstop flights SPI → DEN for Thanksgiving week, 2 adults, back Sunday. Keep it under $450/person."),
-    _a(
-        "Best three, all nonstop:\n\n"
-        "| Airline | Out (Wed) | Back (Sun) | Price/person |\n|---|---|---|---:|\n"
-        "| United | 7:05am | 6:40pm | $389 |\n| Southwest | 9:20am | 4:55pm | $402 |\n| Frontier | 6:00am | 9:15pm | $241 |\n\n"
-        "United is the pick — best times and it's refundable to credit."
-    ),
-]
 
 SCHEDULED_PLANTS = [
     _trigger("[Scheduled Event] Remind Ellis to water the plants (fern + fiddle leaf)", "scheduled_event"),
@@ -450,20 +446,117 @@ def _conv(cid: str, title: str, source: str, updated: datetime, messages: List[d
     }
 
 
-def _thought(ledger_id: int, reason: str, acted: datetime, outward: bool, verdict: Optional[str]) -> dict:
+def _asked(n: int, who: str, words: str, when: datetime, said: str, chat: Optional[dict]) -> Dict[str, Any]:
+    """A text to Edward: a conversation of its own, titled by its sender
+    (services/pings/runner.py)."""
+    conv = _conv(f"ping-{n}", f"{who}: {words}", "external_message", when, [_u(words), _a(said)], channel="imessage")
+    conv["asked_in"] = chat
+    return conv
+
+
+def _thought(ledger_id: int, reason: str, acted: datetime, outward: bool) -> dict:
     return {"kind": "mind_action", "ledger_id": ledger_id, "reason": reason, "acted_at": iso(acted),
-            "outward": outward, "verdict": verdict}
+            "outward": outward}
 
 
-def build_conversations() -> Dict[str, Dict[str, Any]]:
+# Edward's questions for Ellis and the chat each came from, which is where the
+# answer becomes Ellis's turn.
+QUESTION_THREADS = {"q-fence": "c-back-fence", "q-walker": "c-dog-walker", "q-table": "c-rowan-bday",
+                    "q-cake": "c-rowan-bday", "q-night": "c-rowan-bday"}
+
+
+def build_questions() -> Dict[str, Dict[str, Any]]:
+    """The questions by id, as the backend draws them (its own
+    ``question_card``): a task's with choices, a task's with none, two notes'
+    with choices in one chat, and one Ellis answered. The note, and the message
+    in the chat, hold this same dict, so an answer closes the card in every
+    place."""
+    from services import question_card as card
+
+    def ask(qid: str, hours: float, question: str, choices=None, pick=None, why=None, answered=None) -> Dict[str, Any]:
+        made = card.build(choices, pick, why)
+        if answered is not None:
+            made["answer"] = {"text": made["choices"][answered]["label"], "choice": answered,
+                              "thread": QUESTION_THREADS[qid], "at": iso(ago(hours=hours - 0.5))}
+        return card.public(qid, question, made, asked_at=iso(ago(hours=hours)))
+
+    return {
+        "q-fence": ask(
+            "q-fence", 2, "Fence Three never sent their quote. Take one of the two you have, or give them a week?",
+            [{"label": "Fence Two", "fact": "$7,450 · starts in a week · hauls the old fence away"},
+             {"label": "Fence One", "fact": "$6,800 · starts in three weeks"},
+             {"label": "Give them a week", "fact": "they promised a price by Friday"}],
+            1, "two weeks sooner, and hauling the old fence costs about $500 anywhere else"),
+        "q-table": ask(
+            "q-table", 1.5, "Bistro Lumen has three tables for two on the 14th. Which one do I take?",
+            [{"label": "6:00 pm", "fact": "by the window"}, {"label": "7:15 pm", "fact": "corner table, the quiet end"},
+             {"label": "8:45 pm", "fact": "at the bar"}, "None of them, keep watching"],
+            "7:15 pm", "closest to the 7 you asked for"),
+        "q-cake": ask(
+            "q-cake", 1, "And the cake: do I order one, or are you baking?",
+            [{"label": "Order the lemon one", "fact": "$64 · ready at noon on the 14th"},
+             {"label": "I'll bake it", "fact": "I put the butter and the lemons on the list"}],
+            1, "lemon was Rowan's favorite last year"),
+        "q-night": ask("q-night", 5, "On the birthday itself, or the Saturday after?",
+                       [{"label": "The 14th", "fact": "the birthday"}, {"label": "The Saturday after"}],
+                       1, "it is the day itself", answered=0),
+        "q-walker": ask("q-walker", 20, "What time on Tuesdays should the walk be?"),
+    }
+
+
+def owners_answer(q: Dict[str, Any], words: str, choice: Optional[int]) -> Dict[str, Any]:
+    """Ellis's answer as their turn in the chat: whole for Edward, its plain words
+    (``said``) for the apps."""
+    from services import question_card as card
+
+    return _u(card.turn_text(words, question=q["question"], card=q, choice=choice), said=words)
+
+
+def build_conversations(asks: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    from services import question_card as card
+
+    def asked(qid: str) -> Dict[str, Any]:
+        q = asks[qid]
+        return _a(f"{q['question']}\n{card.numbered(q)}", said=q["question"], asks=[q])
+
+    night = asks["q-night"]
+    bday = BDAY + [asked("q-night"), owners_answer(night, night["answer"]["text"], 0),
+                   _a("The 14th it is. I'll tell you when something opens."), asked("q-table"), asked("q-cake")]
+    fence = [_u("Three quotes for the back fence? Cedar, about 120 feet."),
+             _a("On it. I'll call four companies this week and bring you the numbers."), asked("q-fence")]
+    walker = [_u("Find me someone to walk Biscuit and Maple on Tuesdays"),
+              _a(f"Three near you are good with two dogs. {asks['q-walker']['question']}")]
+    chair = [_u("I want a proper reading chair for the corner by the window. Second-hand is fine, under $150."),
+             _a("I like this one. I'll look every few hours and only bring you the good ones: comfortable, in one piece, "
+                "and narrow enough for that corner."),
+             _u("Nothing beige please"),
+             _a("No beige. Noted, and I'll remember that for the curtains too.")]
+    parker = {"chat": "+15555550142", "name": "Parker", "is_group": False}
+    crew = {"chat": "chat551203", "name": "Lake house crew", "is_group": True}
+    unnamed = {"chat": "+12015550173", "name": None, "is_group": False}
     convs = [
+        # Asked by text: many conversations, few chats
+        _asked(41, "Lake house crew", "@edward who still owes for the cabin", ago(minutes=48),
+               "Sam and Jordan, $85 each. Everyone else has paid.", crew),
+        _asked(38, "Lake house crew", "@edward is the pontoon booked", ago(hours=6),
+               "Yes, Saturday from 10 to 2. The deposit is paid.", crew),
+        _asked(31, "Lake house crew", "@edward, how cold will it be Saturday night", ago(days=1, hours=3),
+               "Down to 34. Bring a real coat for the fire pit.", crew),
+        _asked(40, "Parker", "@edward what time is kickoff", ago(hours=1, minutes=20), "3:25, on channel 4.", parker),
+        _asked(22, "Parker", "@edward did Ellis send the photos", ago(days=2), "Yes, last night at 9.", parker),
+        _asked(35, "Ellis", "@edward when does the hardware store close", ago(hours=9), "8 tonight, 6 on Sundays.", unnamed),
+        # Its ping is gone, so nothing says which chat: it stands under its sender
+        _asked(9, "Rowan", "@edward remind Ellis about the cake", ago(days=3), "I will, at noon tomorrow.", None),
         # Ellis's own
         _conv("c-cabin-weekend", "Cabin weekend at Pine Lake", "user", ago(minutes=25), CABIN, created=ago(days=2)),
         _conv("c-biscuit-vet", "Biscuit's bloodwork results", "user", ago(hours=2), BISCUIT_VET),
         _conv("c-voice-morning", "Morning check-in", "user", ago(hours=3, minutes=10), VOICE, channel="voice"),
-        _conv("c-sms-dad", "SMS: Dad", "external_message", ago(hours=5), SMS_DAD, notified=True),
+        _conv("c-sms-dad", "Dad: are you and Rowan still coming Sunday", "external_message", ago(hours=5), SMS_DAD, notified=True),
         _conv("c-garage-shelves", "Garage shelving — how many brackets?", "user", ago(days=1, hours=2), GARAGE),
-        _conv("c-rowan-bday", "Rowan's birthday dinner", "user", ago(days=1, hours=6), BDAY),
+        _conv("c-rowan-bday", "Rowan's birthday dinner", "user", ago(hours=1, minutes=30), bday, created=ago(days=1)),
+        _conv("c-back-fence", "Back fence", "user", ago(hours=2), fence, created=ago(days=9)),
+        _conv("c-dog-walker", "A dog walker", "user", ago(hours=20), walker, created=ago(days=1)),
+        _conv("c-reading-chair", "A chair for the window", "user", ago(hours=21), chair, created=ago(days=1)),
         _conv("c-half-marathon", "Half marathon training plan", "user", ago(days=2, hours=3), HALF),
         _conv("c-thermostat", "Why is the upstairs so warm?", "user", ago(days=3), THERMOSTAT),
         _conv("c-montana", "What's the capital of Montana", "user", ago(days=4), QUICK),
@@ -474,18 +567,18 @@ def build_conversations() -> Dict[str, Dict[str, Any]]:
         _conv("edward-research", "Edward's research", "edward_thought", ago(hours=15), RESEARCH, created=ago(days=10)),
         # Journal entries: wakes that acted
         _conv("t-reply-parker", "Replied to Parker", "edward_thought", ago(hours=1, minutes=5),
-              [_a(ENTRY_PARKER)], thought=_thought(9104, "mention", ago(hours=1, minutes=5), True, None)),
+              [_a(ENTRY_PARKER)], thought=_thought(9104, "mention", ago(hours=1, minutes=5), True)),
         _conv("t-jordan-held", "Drafted a reply to Jordan", "edward_thought", ago(minutes=50),
-              [_a(ENTRY_JORDAN)], thought=_thought(9105, "messages", ago(minutes=50), True, None)),
+              [_a(ENTRY_JORDAN)], thought=_thought(9105, "messages", ago(minutes=50), True)),
         _conv("t-push-package", "Pushed you: dog food on the porch", "edward_thought", ago(hours=4), [_a(ENTRY_PUSH)],
-              notified=True, thought=_thought(9103, "messages", ago(hours=4), True, "right_call")),
+              notified=True, thought=_thought(9103, "messages", ago(hours=4), True)),
         _conv("t-biscuit-note", "Left a note: Biscuit's PM meds are late", "edward_thought", ago(hours=20),
               [_a(ENTRY_NOTE), _u("why a note and not a push?"),
                _a("You were driving until about 7, and a 40-minute-late dose isn't an emergency — a note you'd see when "
                   "you parked was enough. If it had gone past 10pm I would have pushed.")],
-              thought=_thought(9102, "evening", ago(hours=20), False, None)),
+              thought=_thought(9102, "self", ago(hours=20), False)),
         _conv("t-goal-log", "Logged progress on the half marathon", "edward_thought", ago(days=4), [_a(ENTRY_GOAL)],
-              thought=_thought(9101, "self", ago(days=4), False, "wrong_call")),
+              thought=_thought(9101, "self", ago(days=4), False)),
         # Older thoughts
         _conv("th-flight-moved", "Rowan's flight moved to 4:40", "edward_thought", ago(days=2), OLD_THOUGHT),
         _conv("th-untitled", "Edward", "edward_thought", ago(days=3, hours=4),
@@ -497,9 +590,7 @@ def build_conversations() -> Dict[str, Dict[str, Any]]:
               last_activity=ago(minutes=35), chat_identifier="chat874412"),
         _conv("hb-jordan", "iMessage: Jordan", "heartbeat", ago(minutes=52), JORDAN_THREAD, notified=True,
               last_activity=ago(minutes=55), chat_identifier="+15555550187"),
-        # Worker and scheduled
-        _conv("w-flight-research", "Worker: Thanksgiving flights to Denver", "orchestrator_worker",
-              ago(hours=6), WORKER_FLIGHTS),
+        # Scheduled
         _conv("s-plants", "Scheduled: water the plants", "scheduled_event", ago(hours=9), SCHEDULED_PLANTS),
     ]
     return {c["id"]: c for c in convs}
@@ -651,31 +742,15 @@ def build_heartbeat_status() -> Dict[str, Any]:
     }
 
 
-def build_triage_cycles() -> List[dict]:
-    out = []
-    for i in range(12):
-        total = [3, 0, 6, 2, 1, 9, 0, 4, 2, 5, 1, 3][i]
-        out.append({
-            "id": f"tc-{500 - i}", "cycle_number": 500 - i, "events_total": total,
-            "events_rule_filtered": max(0, total - 2), "events_dismissed": max(0, total - 3),
-            "events_noted": 1 if total > 2 else 0, "events_acted": 1 if i in (2, 5) else 0,
-            "events_escalated": 1 if i in (0, 5) else 0, "layer_reached": 3 if total > 4 else (2 if total else 1),
-            "haiku_input_tokens": total * 820, "haiku_output_tokens": total * 60, "sonnet_wakes": 1 if i in (0, 5) else 0,
-            "duration_ms": 900 + total * 410, "summary": None if not total else f"{total} messages; mind woke" if i in (0, 5) else f"{total} messages",
-            "created_at": iso(ago(minutes=3 + i * 2)),
-        })
-    return out
-
-
 # ---------------------------------------------------------------------------
 # The mind
 # ---------------------------------------------------------------------------
 
 def _wake(wid: int, when: datetime, source: str, outcome: str, note: str, *, tools=None, surfaces=None,
-          delivered=False, pushes=None, verdict=None, thought_id=None) -> dict:
+          delivered=False, pushes=None, thought_id=None) -> dict:
     row = {"id": wid, "at": iso(when), "source": source, "outcome": outcome, "note": note,
            "tools": tools or [], "surfaces": surfaces or [], "delivered": delivered,
-           "turn_id": f"turn-{wid}", "pushes": pushes or [], "verdict": verdict}
+           "turn_id": f"turn-{wid}", "pushes": pushes or []}
     if thought_id:
         row["thought_id"] = thought_id
     return row
@@ -691,37 +766,230 @@ def build_mind_log() -> List[dict]:
         _wake(9100, ago(hours=2, minutes=40), "messages", "left_alone", "Kai's reschedule — Ellis already answered."),
         _wake(9103, ago(hours=4), "messages", "acted", "Package on the porch with rain coming.",
               tools=["send_push_notification"], delivered=True,
-              pushes=[{"id": "p-771", "title": "Dog food is on the porch — rain in 20 min", "opened": True, "held": None}],
-              verdict={"verdict": "right_call", "note": None}, thought_id="t-push-package"),
-        _wake(9099, ago(hours=7), "morning", "left_alone", "Calendar is light; Biscuit's AM meds were given."),
-        _wake(9098, ago(hours=7, minutes=30), "reflect_lite", "acted", "Closed two stale intentions; rewrote my state page.",
+              pushes=[{"id": "p-771", "title": "Dog food is on the porch — rain in 20 min", "opened": True, "held": None, "url": "/chat?c=t-push-package"}],
+              thought_id="t-push-package"),
+        _wake(9099, ago(hours=7), "free", "left_alone", "Calendar is light; Biscuit's AM meds were given."),
+        _wake(9098, ago(hours=7, minutes=30), "nightly", "acted", "Closed two stale intentions; rewrote my state page.",
               tools=["edit_document", "remember"]),
-        _wake(9097, ago(hours=10), "research", "acted", "Dishwasher research done; saved the findings.",
+        _wake(9097, ago(hours=10), "free", "acted", "Dishwasher research done; saved the findings.",
               tools=["web_search", "fetch_page_content", "save_document"]),
         _wake(9096, ago(hours=13), "messages", "failed", "Pack source timed out (calendar).", tools=[]),
-        _wake(9102, ago(hours=20), "evening", "acted", "Biscuit's PM meds 40 min late while Ellis was driving: left a note.",
+        _wake(9102, ago(hours=20), "self", "acted", "Biscuit's PM meds 40 min late while Ellis was driving: left a note.",
               tools=["leave_note"], surfaces=["today"], thought_id="t-biscuit-note"),
         _wake(9095, ago(hours=21), "messages", "left_alone", "Family chatter."),
         _wake(9094, ago(hours=22), "messages", "left_alone", "Two reactions and a 'haha'."),
         _wake(9093, ago(hours=23), "messages", "left_alone", "Nothing addressed to Ellis."),
-        _wake(9092, ago(days=1, hours=6), "morning", "acted", "Pushed the leave-by time for the dentist because of a highway closure.",
+        _wake(9092, ago(days=1, hours=6), "self", "acted", "Pushed the leave-by time for the dentist because of a highway closure.",
               tools=["send_push_notification"], delivered=True,
-              pushes=[{"id": "p-760", "title": "Leave by 8:10 for the dentist — highway lane closure", "opened": False, "held": None}]),
+              pushes=[{"id": "p-760", "title": "Leave by 8:10 for the dentist — lane closure on Route 9", "opened": False, "held": None, "url": "/settings/usage"}]),
         _wake(9091, ago(days=1, hours=9), "manual", "left_alone", "Ellis asked me to look; nothing waiting."),
-        _wake(9090, ago(days=2, hours=2), "prep", "acted", "Left a Before note for the 1:1 with Kai.",
+        _wake(9090, ago(days=2, hours=2), "speak", "acted", "Left a Before note for the 1:1 with Kai.",
               tools=["leave_note", "search_documents"]),
         _wake(9089, ago(days=2, hours=12), "messages", "skipped", "quota exhausted"),
         _wake(9101, ago(days=4), "self", "acted", "Sunday goal check-in: logged week 4.",
-              tools=["update_goal"], verdict={"verdict": "wrong_call", "note": "Ask me before moving runs around"},
-              thought_id="t-goal-log"),
-        _wake(9088, ago(days=4, hours=1), "reflect", "acted", "Weekly reflection: learned Ellis prefers notes over pushes after 9pm.",
+              tools=["update_goal"], thought_id="t-goal-log"),
+        _wake(9088, ago(days=4, hours=1), "nightly", "acted", "Weekly reflection: learned Ellis prefers notes over pushes after 9pm.",
               tools=["remember", "edit_document", "leave_note"]),
-        _wake(9087, ago(days=5), "evening", "left_alone", "Quiet."),
-        _wake(9086, ago(days=6), "mention", "acted", "Answered Parker about the tickets.",
-              tools=["send_imessage"], delivered=True, verdict={"verdict": "right_call", "note": "nice"}),
+        _wake(9087, ago(days=5), "self", "left_alone", "Quiet."),
+        _wake(9086, ago(days=6), "mention", "acted", "Answered Parker about the ticket section.",
+              tools=["send_imessage"], delivered=True),
     ]
     w.sort(key=lambda r: r["at"], reverse=True)
     return w
+
+
+def _stamp(dt: datetime) -> str:
+    return iso(dt)[:16].replace("T", " ")
+
+
+def _find(key: str, title: str, price: str, *, url: str, source: str, state: str = "new", why: str = None,
+          market: str = None, market_usd: float = None, image: str = None, seen: datetime = None) -> Dict[str, Any]:
+    price_usd = float(price.strip("$").replace(",", ""))
+    return {"key": key, "title": title, "price": price, "price_usd": price_usd, "market": market,
+            "market_usd": market_usd, "url": url, "image": image, "source": source, "why": why, "state": state,
+            "first_seen": _stamp(seen or ago(hours=2)), "updated": _stamp(seen or ago(hours=2))}
+
+
+# Served by the mock itself (GET /__mock/img/chair.svg): nothing leaves the machine.
+CHAIR_IMAGE = "http://localhost:8100/__mock/img/chair.svg"
+
+_CHAIR_FINDS = [
+    _find("listing-101", "Green velvet armchair", "$95", url="https://example.com/listings/101", source="neighborhood listings",
+          state="dismissed", why="Lovely color, but too wide for the corner by the window.", seen=ago(hours=20)),
+    _find("listing-102", "Oak rocking chair, hand carved", "$80", url="https://example.com/listings/102", source="estate sales",
+          state="told", why="Solid oak and sturdy; new ones like it are about $250.", market="about $250 new",
+          market_usd=250, seen=ago(hours=8)),
+    _find("listing-103", "Mid-century reading chair with a footstool", "$120", url="https://example.com/listings/103",
+          source="neighborhood listings",
+          why="The best one so far: new cushions, the footstool is included, and it's ten minutes away. "
+              "I asked the seller if it's still there.",
+          market="~$300 used", market_usd=300, image=CHAIR_IMAGE, seen=ago(minutes=40)),
+]
+
+HUNTS: List[Dict[str, Any]] = [
+    {
+        "id": "p-chair",
+        "title": "A reading chair under $150",
+        "goal": "a comfortable second-hand reading chair near Springfield under $150, Ellis told, pickup if they want it",
+        "mine": False, "owner": "owner", "status": "active", "checks": 3,
+        "last_note": "[%s] Found the mid-century one at $120; asked the seller." % _stamp(ago(minutes=40)),
+        "last_check_ago": "40m ago", "next_check_in": "in 3h",
+        "spent_usd": 0.42, "budget_usd": 10.0, "result": None, "created_by": "edward",
+        "cadence_seconds": 4 * 3600, "next_check_at": iso(ahead(hours=3)), "last_check_at": iso(ago(minutes=40)),
+        "created_at": iso(ago(days=1)), "closed_at": None, "deadline": None, "watch": None,
+        "sources": ["neighborhood listings", "estate sales"],
+        "ceiling_usd": 150.0, "terms": "near Springfield, pickup",
+        "counterparties": [{"name": "The seller", "channel": "listing chat", "state": "contacted", "offer": "$110",
+                            "offer_usd": 110.0, "note": "asked if it's still available; offered $110 for pickup today",
+                            "since": _stamp(ago(minutes=35)), "updated": _stamp(ago(minutes=35))}],
+        "jobs": ["ev-chair-listings"], "job_runs": {},
+        "notes": [
+            "[%s] Plan: the listings every 4 hours, estate sales by a script every 2. A match: comfortable, "
+            "under 32 inches wide, $150 or less." % _stamp(ago(days=1)),
+            "[%s] First look: 14 listings, two fit. Logged the oak rocker ($80)." % _stamp(ago(hours=20)),
+            "[%s] Passed on the green velvet one: too wide for the corner." % _stamp(ago(hours=20)),
+            "[%s] Estate sales: nothing new." % _stamp(ago(hours=8)),
+            "[%s] Found the mid-century one at $120; asked the seller." % _stamp(ago(minutes=40)),
+        ],
+        "finds": _CHAIR_FINDS, "finds_new": 1, "top_find": _CHAIR_FINDS[-1],
+        # When Ellis last had an update on it (pursuit_logic.today_card).
+        "last_update": "yesterday", "last_told_at": iso(ago(days=1)),
+        # What the update said, what he does next, where Ellis asked.
+        "last_told": "Two fit so far: the $80 oak rocker and a $120 mid-century one with a footstool. Asking if "
+                     "it's still there.",
+        "next_step": "Hear back from the seller; pick it up Saturday if it's there",
+        "asked_in": {"label": "chat “A chair for the window”", "link": "/chat?c=c-reading-chair"},
+    },
+    {
+        "id": "p-mixer",
+        "title": "A stand mixer at a good price",
+        "goal": "a used stand mixer at 30% or more under what they usually sell for, Ellis told in time to get it",
+        "mine": False, "owner": "owner", "status": "active", "checks": 5,
+        "last_note": "[%s] One at $90, and they usually go for $160. Told Ellis." % _stamp(ago(hours=1)),
+        "last_check_ago": "1h ago", "next_check_in": "when something it watches arrives",
+        "spent_usd": 0.18, "budget_usd": 10.0, "result": None, "created_by": "edward",
+        "cadence_seconds": 0, "next_check_at": None, "last_check_at": iso(ago(hours=1)),
+        "created_at": iso(ago(days=2)), "closed_at": None, "deadline": None, "watch": None,
+        "sources": ["neighborhood listings", "sold prices"],
+        "ceiling_usd": None, "terms": "Springfield area, pickup",
+        "counterparties": [], "jobs": ["ev-mixer-listings"], "job_runs": {},
+        "notes": [
+            "[%s] What they go for: $145–$175 this month (median $160). A good one is $110 or less." % _stamp(ago(days=2)),
+            "[%s] One at $90, and they usually go for $160. Told Ellis." % _stamp(ago(hours=1)),
+        ],
+        "finds": [_find("listing-204", "Stand mixer, cream, with the dough hook", "$90", url="https://example.com/listings/204",
+                        source="neighborhood listings", market="~$160 used", market_usd=160,
+                        why="Works, one owner, comes with the dough hook. 44% under what these sell for.",
+                        seen=ago(hours=1))],
+        "finds_new": 1,
+    },
+]
+HUNTS[1]["top_find"] = HUNTS[1]["finds"][-1]
+
+
+def build_pursuits(asks: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Open pursuits, as ``pursuit_logic.today_card`` renders them.
+
+    One with news and one still looking, so Today shows both a pursuit that
+    has something to say and one that does not. Two hunts lead: a search with
+    finds (one with a picture, one passed on) and a seller, and a deal watch
+    with one new find. The shape ``pursuit_service.public`` returns.
+    """
+    return HUNTS + [
+        {
+            # Going: the next step, the last update's words, where Ellis
+            # asked. Its question has choices: a card on Today, here and in its chat.
+            "id": "p-fence", "title": "Three quotes for the back fence",
+            "goal": "Three written quotes for ~120 ft of 6 ft cedar privacy fence, compared, Ellis picks one",
+            "mine": False, "owner": "owner", "status": "active", "checks": 9,
+            "last_note": "[%s] Fence Three: still nothing. Left a voicemail." % _stamp(ago(hours=20)),
+            "last_check_ago": "20h ago", "next_check_in": "in 4h", "spent_usd": 6.1, "budget_usd": 20.0,
+            "result": None, "created_by": "edward", "cadence_seconds": 86400,
+            "next_check_at": iso(ahead(hours=4)), "last_check_at": iso(ago(hours=20)),
+            "created_at": iso(ago(days=9)), "closed_at": None, "deadline": None, "watch": None,
+            "sources": [], "ceiling_usd": None, "terms": "Before spring; tell me when you have three.",
+            "counterparties": [
+                {"name": "Fence One", "channel": "phone", "state": "replied", "offer": "$6,800 written",
+                 "note": None, "updated": iso(ago(days=6))},
+                {"name": "Fence Two", "channel": "email", "state": "replied", "offer": "$7,450 written",
+                 "note": "includes haul-away", "updated": iso(ago(days=4))},
+                {"name": "Fence Three", "channel": "phone", "state": "contacted", "offer": None,
+                 "note": "promised a quote by Friday; nothing since", "updated": iso(ago(hours=20))}],
+            "jobs": [], "job_runs": {}, "finds": [], "finds_new": 0, "top_find": None,
+            "notes": [
+                "[%s] Ellis asked in chat: three quotes for the back fence. Called four companies." % _stamp(ago(days=9)),
+                "[%s] Fence One: $6,800 written quote (email)." % _stamp(ago(days=6)),
+                "[%s] (told Ellis) Fence One quoted $6,800 written; Fence Two comes Thursday." % _stamp(ago(days=5)),
+                "[%s] Fence Two: $7,450 written, includes haul-away." % _stamp(ago(days=4)),
+                "[%s] Fence Three: still nothing. Left a voicemail." % _stamp(ago(hours=20)),
+            ],
+            "last_update": "Tue", "last_told_at": iso(ago(days=5)),
+            "last_told": "Fence One quoted $6,800 written; Fence Two comes Thursday.",
+            "next_step": "Call Fence Three once more Monday at 9",
+            "asked_in": {"label": "chat “Back fence”", "link": "/chat?c=c-back-fence"},
+            "waiting_on_owner": {**asks["q-fence"], "since": "today"},
+        },
+        {
+            # Paused until a day.
+            "id": "p-kayak", "title": "A second-hand kayak", "goal": "a used two-person kayak under $500, and Ellis told",
+            "status": "paused", "checks": 4,
+            "last_note": "[%s] (paused) until spring: Ellis said there's nowhere to keep it until then" % _stamp(ago(hours=6)),
+            "last_check_ago": "6h ago", "next_check_in": None,
+            "paused_until": "spring", "resume_at": iso(ahead(days=60)),
+            "asked_in": {"label": "your self-chat", "link": None},
+            "last_update": "last week", "last_told": "Nothing under $500 yet; the cheapest is $650.",
+            "spent_usd": 1.25, "budget_usd": 10.0, "result": None, "created_by": "owner", "cadence_seconds": 21600,
+            "next_check_at": iso(ahead(hours=3)), "created_at": iso(ago(days=8)),
+        },
+        {
+            "id": "p-walker", "title": "A dog walker for Tuesdays", "goal": "three you can call, with prices",
+            "status": "active", "checks": 1, "last_note": None, "last_check_ago": "2h ago", "next_check_in": "in 22h",
+            "spent_usd": 0.4, "budget_usd": 6.0, "result": None, "created_by": "edward", "cadence_seconds": 86400,
+            "next_check_at": iso(ahead(hours=22)), "created_at": iso(ago(days=1)),
+            # A question with no choices: a need on Today, titled by the task,
+            # with a box to type the answer in.
+            "waiting_on_owner": {**asks["q-walker"], "since": "yesterday"},
+            "asked_in": {"label": "chat “A dog walker”", "link": "/chat?c=c-dog-walker"},
+            "next_step": "Call the three who are good with two dogs once you say which hour",
+        },
+        {
+            # A goal of his own ("For myself: …", pursuit_logic.today_card's `mine`).
+            "id": "p-3",
+            "title": "Learn the hub's sounds",
+            "goal": "For myself: a chime for each pet that Ellis actually likes",
+            "mine": True,
+            "status": "active",
+            "checks": 2,
+            "last_note": "[%s] Tried a softer marimba for Biscuit; Ellis didn't mute it." % iso(ago(hours=9))[:16].replace("T", " "),
+            "last_check_ago": "9h ago",
+            "next_check_in": "in 15h",
+            "spent_usd": 0.3,
+            "budget_usd": 4.0,
+            "result": None,
+            "created_by": "edward",
+            "cadence_seconds": 86400,
+            "next_check_at": iso(ahead(hours=15)),
+            "created_at": iso(ago(days=3)),
+        },
+        # Finished, each with its result, newest first on the page.
+        {
+            "id": "p-concert", "title": "Two seats for the spring concert", "goal": "two seats together, Ellis told",
+            "mine": False, "owner": "owner", "status": "done", "checks": 8, "last_note": None,
+            "last_check_ago": "1d ago", "next_check_in": None, "spent_usd": 1.1, "budget_usd": 10.0,
+            "result": "Held at the box office under your name until Friday: row G, on the aisle.",
+            "created_by": "edward", "cadence_seconds": 172800,
+            "created_at": iso(ago(days=21)), "closed_at": iso(ago(days=1)), "closed_by": "edward",
+            "last_update": "yesterday", "asked_in": {"label": "chat “Spring concert”", "link": "/chat?c=c-cabin-weekend"},
+        },
+        {
+            "id": "p-dana", "title": "An answer for Dana", "goal": "Ellis answers Dana about the book club",
+            "mine": False, "owner": "owner", "status": "given_up", "checks": 2, "last_note": None,
+            "last_check_ago": "6d ago", "next_check_in": None, "spent_usd": 0.2, "budget_usd": 10.0,
+            "result": "Stopped as you asked: you told Dana yourself.", "created_by": "edward",
+            "cadence_seconds": 86400, "created_at": iso(ago(days=8)), "closed_at": iso(ago(days=6)),
+            "closed_by": "owner",
+        },
+    ]
 
 
 def build_intentions() -> List[dict]:
@@ -732,96 +1000,16 @@ def build_intentions() -> List[dict]:
         {"id": "mem-int-2", "content": "Watch Biscuit's PM dose adherence this week — two late evenings already.",
          "created_at": iso(ago(days=2)), "valid_until": iso(ahead(days=5)), "event_id": None,
          "next_fire_at": None, "next_fire_why": None},
-        {"id": "mem-int-3", "content": "Tell Ellis when Ember has a 7pm table for two on the 29th.",
+        {"id": "mem-int-3", "content": "Tell Ellis when Ember has a 7pm table for two on the 14th.",
          "created_at": iso(ago(days=1, hours=6)), "valid_until": iso(ahead(days=4)), "event_id": "ev-table-watch",
-         "next_fire_at": iso(ahead(hours=5)), "next_fire_why": "Check Ember availability for the 29th"},
+         "next_fire_at": iso(ahead(hours=5)), "next_fire_why": "Check Ember availability for the 14th"},
         {"id": "mem-int-4", "content": "Before the cabin weekend, check the Pine Lake forecast Thursday and warn about kayaks if windy.",
          "created_at": iso(ago(minutes=25)), "valid_until": iso(ahead(days=9)), "event_id": "ev-forecast",
          "next_fire_at": iso(ahead(days=6)), "next_fire_why": "Forecast check for the cabin weekend"},
     ]
 
 
-# ---------------------------------------------------------------------------
-# Goals and ideas
-# ---------------------------------------------------------------------------
 
-def _goal_content(why: str, plan: str, progress: List[str]) -> str:
-    body = f"## Why\n{why}\n\n## Plan\n{plan}\n\n## Progress\n" + "\n".join(f"- {p}" for p in progress) + "\n"
-    return body
-
-
-# The retired goals_service's "Goal set (…)" line (goals left Today on
-# 2026-10-11; the old panels still read these fields).
-_SET_LINE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}):\s*Goal set \(([^)]*)\)")
-
-
-def goal_counts(progress: List[str]) -> dict:
-    """What goals_service.goal_summary derived from the log (2026-09-26): the
-    "Goal set (…)" line is meta (set_on / set_by), never a check-in."""
-    logged = [p for p in progress if not _SET_LINE_RE.match(p)]
-    m = next((_SET_LINE_RE.match(p) for p in progress if _SET_LINE_RE.match(p)), None)
-    return {"last_progress": logged[-1] if logged else None, "progress_count": len(logged),
-            "set_on": m.group(1) if m else None, "set_by": m.group(2) if m else None, "progress": logged}
-
-
-def _goal(gid: str, title: str, status: str, why: str, plan: str, progress: List[str], check_in: Optional[str],
-          next_check: Optional[datetime], created: datetime, updated: datetime) -> dict:
-    return {
-        "id": gid, "title": title, "status": status, "why": why[:280], "plan": plan,
-        **goal_counts(progress),
-        "next_check_in": iso(next_check), "check_in": check_in,
-        "check_in_event_id": f"ev-goal-{gid}" if next_check else None,
-        "updated_at": iso(updated), "href": f"/today/goals/{gid}",
-        "content": _goal_content(why, plan, progress), "log": list(progress), "created_at": iso(created),
-    }
-
-
-def build_goals() -> Dict[str, dict]:
-    d = lambda n: (START - timedelta(days=n)).date().isoformat()  # noqa: E731
-    goals = [
-        _goal("g-half-marathon", "Run the Springfield half in under 2 hours", "active",
-              "I ran 2:14 last year and felt terrible after mile 9. I want to finish strong, not just finish.",
-              "Four runs a week for ten weeks: one long run, one quality session, two easy. "
-              "Target race pace 9:09/mi. Edward logs the week every Sunday from Strava.",
-              [f"{d(24)}: Goal set (by Ellis, on Today); check-in weekly.", f"{d(17)}: Week 2 — 14 mi, long run 6 mi @ 9:48",
-               f"{d(10)}: Week 3 — 17 mi, tempo felt good", f"{d(4)}: Week 4 — 19 mi, long run 8 mi @ 9:31"],
-              "weekly (Sundays 19:00)", next_local(6, 19), ago(days=24), ago(days=4)),
-        _goal("g-spanish", "Hold a 10-minute conversation in Spanish", "active",
-              "Rowan's family speaks Spanish at the holidays and I want to keep up.",
-              "15 minutes of Duolingo daily, one iTalki lesson a week, Edward quizzes me on Fridays.",
-              [f"{d(12)}: Goal set (in chat with Ellis); check-in Fridays.", f"{d(5)}: First iTalki lesson — survived 6 minutes"],
-              "Fridays 19:00", next_local(4, 19), ago(days=12), ago(days=5)),
-        _goal("g-garage", "Finish the garage shelves", "paused",
-              "Half the garage is boxes and the car hasn't been inside since June.",
-              "Buy brackets and boards, mount two shelves on the north wall, sort the boxes into keep / donate.",
-              [f"{d(20)}: Goal set (by Ellis, on Today); check-in weekly."],
-              None, None, ago(days=20), ago(days=1)),
-        _goal("g-cabin-book", "Book the fall cabin weekend", "done",
-              "We haven't had a weekend away since June.", "Pick a date, book somewhere dog-friendly.",
-              [f"{d(9)}: Goal set (by Edward); check-in weekly.", f"{d(2)}: Booked Pine Lake, 17th–19th"],
-              None, None, ago(days=9), ago(days=2)),
-    ]
-    return {g["id"]: g for g in goals}
-
-
-def build_ideas() -> List[dict]:
-    return [
-        {"id": "idea-sitter-sheet", "title": "Turn Biscuit's med list into a sitter sheet",
-         "why": "You rewrite the sitter instructions by hand before every trip; the cabin weekend is in 3 weeks.",
-         "prompt": "Make a one-page pet sitter sheet from the pet board and Biscuit's med protocol, printable.",
-         "href": "/chat?prompt=Make%20a%20one-page%20pet%20sitter%20sheet", "created_at": iso(ago(hours=3)),
-         "expires_at": iso(ahead(days=6))},
-        {"id": "idea-run-weather", "title": "Weather-aware long-run reminders",
-         "why": "Two of your last four long runs got moved for rain. I can pick the dry window each Saturday.",
-         "prompt": "Every Friday evening, check Saturday's hourly forecast and suggest the best 2-hour window for my long run.",
-         "href": "/chat?prompt=Every%20Friday%20evening%2C%20check%20Saturday", "created_at": iso(ago(hours=9)),
-         "expires_at": iso(ahead(days=6))},
-        {"id": "idea-grocery-diff", "title": "A grocery list that knows what's already in the fridge",
-         "why": "You bought cilantro three times this month.",
-         "prompt": "Help me set up a running pantry list you can diff my grocery list against.",
-         "href": "/chat?prompt=Help%20me%20set%20up%20a%20running%20pantry%20list", "created_at": iso(ago(days=1, hours=2)),
-         "expires_at": iso(ahead(days=5))},
-    ]
 
 
 # ---------------------------------------------------------------------------
@@ -848,20 +1036,20 @@ def build_memories() -> List[dict]:
         _mem("m-06", "Don't answer in the Family group for Ellis; tell them instead.", "instruction", 0.95, tier="knowledge", reinf=2, access=18),
         _mem("m-07", "Parker is driving Saturday; pick-up around 5:15.", "context", 0.6, temporal="temporary", origin="read", about="contact", created=ago(hours=1), conv="hb-parker"),
         _mem("m-08", "Ellis is training for the Springfield half; target sub-2:00 (9:09/mi).", "fact", 0.8, tier="belief", reinf=5, access=7, conv="c-half-marathon"),
-        _mem("m-09", "Rowan's birthday is on the 29th; she loved the mezze place they tried in spring.", "fact", 0.85, tier="knowledge", reinf=3, access=4, conv="c-rowan-bday"),
+        _mem("m-09", "Rowan's birthday is on the 14th; they loved the mezze place they tried in spring.", "fact", 0.85, tier="knowledge", reinf=3, access=4, conv="c-rowan-bday"),
         _mem("m-10", "Ellis dislikes driving after evening games.", "preference", 0.6, tier="observation", origin="heard"),
         _mem("m-11", "Jordan asked about dinner Saturday or Sunday; Ellis's calendar has Sunday evening free.", "context", 0.5, temporal="temporary", origin="read", about="contact", created=ago(minutes=50)),
         _mem("m-12", "Watch Biscuit's PM dose adherence this week — two late evenings already.", "intention", 0.7, origin="thought", about="self", temporal="evolving", created=ago(days=2)),
         _mem("m-13", "Replied to Parker about Saturday; he confirmed. Outcome: good.", "context", 0.4, origin="did", about="self", temporal="temporary", created=ago(hours=1)),
         _mem("m-14", "The upstairs runs ~4°F warmer; suggested half-closing the upstairs dampers in summer.", "context", 0.4, conv="c-thermostat"),
         _mem("m-15", "Ellis's dad texts from +1 555-0121 and prefers calls on Sundays.", "fact", 0.5, about="contact", origin="read"),
-        _mem("m-16", "The Bosch 500 (44 dBA, $849) is the best quiet dishwasher under $900.", "fact", 0.5, origin="thought", about="world", created=ago(hours=10), conv="edward-research"),
+        _mem("m-16", "The Hearthside Quiet (44 dBA, $849) is the best quiet dishwasher under $900.", "fact", 0.5, origin="thought", about="world", created=ago(hours=10), conv="edward-research"),
         _mem("m-17", "Ellis uses the iPhone PWA mostly, in dark mode.", "preference", 0.6, tier="belief", reinf=3),
         _mem("m-18", "Maple might have no meds at all — unconfirmed.", "fact", 0.4, about="contact"),
         _mem("m-19", "October grocery budget is $700; dining out $300; pets $250.", "fact", 0.6, conv="c-budget"),
         _mem("m-20", "Ellis likes Edward's thinking visible — do not hide tool use behind a debug flag.", "instruction", 0.9, tier="knowledge", reinf=5, access=20),
         _mem("m-21", "Kai is Ellis's manager; 1:1 on Thursdays at 4:30.", "fact", 0.7, tier="belief", about="contact", reinf=6),
-        _mem("m-22", "Ember is hard to book; Ellis wants a 7pm table on the 29th.", "context", 0.5, temporal="temporary", created=ago(days=1, hours=6)),
+        _mem("m-22", "Ember is hard to book; Ellis wants a 7pm table on the 14th.", "context", 0.5, temporal="temporary", created=ago(days=1, hours=6)),
     ]
 
 
@@ -884,7 +1072,7 @@ def _doc(did: str, title: str, content: str, tags: str, *, created: datetime, up
             "last_accessed": iso(ago(hours=5)) if access else None, "access_count": access, "user_id": None, "score": None}
 
 
-def build_documents(goals: Dict[str, dict]) -> List[dict]:
+def build_documents() -> List[dict]:
     docs = [
         _doc("d-state", "Edward: state",
              "I'm Edward. I keep Ellis's days light.\n\n## What I'm watching\n- Biscuit's PM doses (two late this week)\n"
@@ -901,15 +1089,11 @@ def build_documents(goals: Dict[str, dict]) -> List[dict]:
              "pets", created=ago(days=60), access=5),
         _doc("d-dossier-parker", "Dossier: Parker", "College friend. Drives to games. Replies fast; prefers texts.",
              "dossier,contact", created=ago(days=6), access=3),
-        _doc("d-research-dishwasher", "Research: quiet dishwashers", "Bosch 500 SHP65CM5N — 44 dBA — $849 (pick)\nMiele G 5008 — 45 dBA — $899\n",
+        _doc("d-research-dishwasher", "Research: quiet dishwashers", "Hearthside Quiet 24 — 44 dBA — $849 (pick)\nLarkin 500 — 45 dBA — $899\n",
              "research", created=ago(hours=10), conv="edward-research"),
         _doc("d-conv-budget", "Conversation: October budget check", "Groceries on pace to go ~$90 over; pets over because of the vet.",
              "summary", created=ago(days=5)),
     ]
-    for g in goals.values():
-        docs.append(_doc(g["id"], f"Goal: {g['title']}", g["content"], f"goal,{g['status']}",
-                         created=datetime.fromisoformat(g["created_at"].replace("Z", "+00:00")),
-                         updated=datetime.fromisoformat(g["updated_at"].replace("Z", "+00:00"))))
     return docs
 
 
@@ -926,15 +1110,11 @@ def build_events() -> List[dict]:
     return [
         _ev("ev-vet-call", "Remind Ellis to call the vet about Biscuit's bloodwork (three questions attached)", ahead(hours=3),
             created_by="user", conv="c-biscuit-vet", channel="push"),
-        _ev("ev-rowan-flight", "Rowan's flight lands (UA 1442) — pickup at door 3", ahead(hours=7), conv="th-flight-moved"),
-        _ev("ev-table-watch", "Check Ember availability for the 29th", ahead(hours=5), recurrence="0 9,17 * * *", conv="c-rowan-bday",
+        _ev("ev-rowan-flight", "Rowan's flight lands (flight 418) — pickup at door 3", ahead(hours=7), conv="th-flight-moved"),
+        _ev("ev-table-watch", "Check Ember availability for the 14th", ahead(hours=5), recurrence="0 9,17 * * *", conv="c-rowan-bday",
             fire_count=3, last_fired=ago(hours=19), last_result="No 7pm table yet."),
         _ev("ev-parker-check", "Confirm Parker's pick-up time for Saturday", ahead(days=1, hours=14), conv="t-reply-parker"),
         _ev("ev-forecast", "Forecast check for the cabin weekend", ahead(days=6), conv="c-cabin-weekend"),
-        _ev("ev-tick-morning", "Morning wake", ahead(hours=11), recurrence="0 7 * * *", conv="edward-mind", fire_count=41,
-            last_fired=ago(hours=7), last_result="left alone"),
-        _ev("ev-tick-evening", "Evening wake", ahead(hours=22), recurrence="0 18 * * *", conv="edward-mind", fire_count=40,
-            last_fired=ago(hours=2), last_result="acted: left a note"),
         _ev("ev-pulse", "Surfaces pulse", ahead(minutes=8), recurrence="*/15 * * * *", conv="edward-surfaces", fire_count=1920,
             last_fired=ago(minutes=7), last_result="left alone"),
         _ev("ev-plants", "Remind Ellis to water the plants (fern + fiddle leaf)", ago(hours=9), status="completed",
@@ -943,6 +1123,9 @@ def build_events() -> List[dict]:
             last_fired=ago(days=1, hours=6), last_result="Pushed: leave by 8:10"),
         _ev("ev-failed", "Text Jordan the cabin address", ago(days=2), status="failed", fire_count=1,
             last_fired=ago(days=2), last_result="Tool error: blocked — stood down in that chat"),
+        _ev("ev-tick-done", "Look at whether the parcel moved", ago(hours=5), status="completed", conv="edward-mind",
+            fire_count=1, last_fired=ago(hours=5), last_result="left alone"),
+        _ev("ev-paused", "Summarize this week's receipts", ago(hours=1), status="paused", created_by="user"),
         _ev("ev-cancelled", "Remind Ellis about the old gym membership", ago(days=5), status="cancelled", created_by="user"),
     ]
 
@@ -957,7 +1140,6 @@ def build_files() -> List[dict]:
         f("f-cabin-csv", "cabin-budget.csv", "text/csv", 412, "document", "Cabin weekend budget split", "trip", "sandbox", "c-cabin-weekend", ago(minutes=26)),
         f("f-biscuit-labs", "biscuit-labs.jpg", "image/jpeg", 184220, "image", "Biscuit bloodwork photo", "pets,biscuit", "upload", "c-biscuit-vet", ago(hours=2)),
         f("f-memo-1", "voice-memo.m4a", "audio/mp4", 48213, "audio", "Voice memo", "memo", "upload", "c-voice-morning", ago(hours=3)),
-        f("f-flights", "thanksgiving-flights.md", "text/markdown", 1880, "document", "Flight comparison", "travel", "worker", "w-flight-research", ago(hours=6)),
         f("f-shelves", "garage-plan.png", "image/png", 90211, "image", "Shelf layout sketch", "garage", "sandbox", "c-garage-shelves", ago(days=1)),
         f("f-sitter-pdf", "sitter-sheet.pdf", "application/pdf", 55120, "document", None, None, "sandbox", None, ago(days=12)),
     ]
@@ -985,7 +1167,7 @@ def build_databases() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Skills, servers, orchestrator, wishlist, dreaming, usage
+# Skills, servers, wishlist, usage
 # ---------------------------------------------------------------------------
 
 SKILLS = [
@@ -1002,12 +1184,10 @@ SKILLS = [
     ("push_notifications", "Push Notifications", "Send push notifications to user's devices (PWA)", True, "connected", None, None),
     ("apple_services", "Apple Services", "Calendar, Reminders, Notes, Mail, Contacts, Maps (macOS only)", True, "connecting", "Starting apple-mcp…", {"tools_count": 31}),
     ("voice", "Voice Conversations", "Voice memos and live conversation via ElevenLabs (Scribe v2 STT, streaming TTS)", True, "connected", None, None),
-    ("html_hosting", "HTML Hosting", "Create, update, and delete hosted HTML pages on your page host (HTML_HOSTING_URL)", True, "connected", None, None),
-    ("ios_widget", "iOS Widget", "Control iOS home screen widget via Scriptable app", True, "connected", None, None),
-    ("orchestrator", "Orchestrator", "Spawn parallel worker agents for complex multi-step tasks", True, "connected", None, None),
+    ("html_hosting", "HTML Hosting", "Create, update, and delete hosted HTML pages on pages.example.com", True, "connected", None, None),
+    ("ios_widget", "iOS Widget", "Edward's iPhone widget, through Scriptable", True, "connected", None, None),
     ("alexa_outbound", "Alexa Outbound (Home Assistant)", "TTS announcements and sounds on Echo devices via Home Assistant", False, "disabled", None, None),
     ("alexa_inbound", "Alexa Inbound (Custom Skill)", "Receive voice queries from Alexa custom skill", False, "disabled", None, None),
-    ("claude_session", "Claude Code Session", "Start a Claude Code remote session accessible from the Claude app", False, "disabled", None, None),
 ]
 
 
@@ -1031,32 +1211,12 @@ def build_custom_mcp() -> List[dict]:
     ]
 
 
-def build_orchestrator_tasks() -> List[dict]:
-    def t(tid, desc, status, *, conv=None, parent="c-cabin-weekend", ttype="worker", model="gpt-5.6-terra",
-          summary=None, error=None, started=None, completed=None):
-        return {"id": tid, "parent_conversation_id": parent, "worker_conversation_id": conv, "task_description": desc,
-                "task_type": ttype, "model": model, "cc_session_id": None, "status": status, "context_mode": "summary",
-                "result_summary": summary, "error": error, "timeout_seconds": 600, "started_at": iso(started),
-                "completed_at": iso(completed), "created_at": iso(started or ago(hours=1)),
-                "updated_at": iso(completed or started or ago(hours=1))}
-    return [
-        t("task-flights", "Compare nonstop flights SPI → DEN for Thanksgiving week", "completed", conv="w-flight-research",
-          parent="c-cabin-weekend", summary="United 7:05am out / 6:40pm back at $389 is the pick.",
-          started=ago(hours=6, minutes=8), completed=ago(hours=6)),
-        t("task-table-watch", "Watch Ember's booking page for a 7pm table on the 29th", "running", parent="c-rowan-bday",
-          started=ago(minutes=3)),
-        t("task-receipts", "Sort October receipts into the budget sheet", "failed", parent="c-budget",
-          error="Timed out after 600s waiting for the spreadsheet", started=ago(days=1, hours=3), completed=ago(days=1, hours=2, minutes=50)),
-        t("task-cc-widget", "Tidy the widget script's layout code", "completed", ttype="cc_session", model=None, parent="c-garage-shelves",
-          summary="Refactored the section renderer; widget unchanged visually.", started=ago(days=2), completed=ago(days=2, minutes=-12)),
-    ]
-
-
 def build_wishlist() -> List[dict]:
     def w(wid, title, why, status, priority, source, *, detail=None, conv=None, times=1, created=None):
         c = created or ago(days=3)
         return {"id": wid, "title": title, "why": why, "detail": detail, "status": status, "priority": priority,
-                "source": source, "conversation_id": conv, "times_wanted": times, "created_at": iso(c), "updated_at": iso(c)}
+                "source": source, "conversation_id": conv, "times_wanted": times, "created_at": iso(c), "updated_at": iso(c),
+                "pr_url": "https://github.com/ben4mn/meet-edward/pull/7" if wid == "wish-weather" else None}
     return [
         w("wish-strava", "Read Strava directly", "Logging Ellis's runs by screenshot is slow and error-prone.", "open", 1, "edward",
           detail="An official Strava integration with read-only scope.", conv="t-goal-log", times=4, created=ago(hours=6)),
@@ -1064,68 +1224,62 @@ def build_wishlist() -> List[dict]:
           "planned", 1, "edward", times=2, created=ago(days=4)),
         w("wish-hub-camera", "See the pet station camera", "I could tell whether a dose was actually given.", "open", 2, "edward", created=ago(days=6)),
         w("wish-sitter", "Generate the sitter sheet automatically", "Ellis rewrites it by hand every trip.", "building", 2, "owner", created=ago(days=10)),
-        w("wish-weather", "Hourly weather on the widget", "Useful for long-run planning.", "done", 3, "edward", created=ago(days=20)),
+        w("wish-weather", "Hourly weather on the widget", "Useful for long-run planning.", "done", 3, "edward",
+          detail="Deployed my change: Hourly weather (https://github.com/ben4mn/meet-edward/pull/7)", created=ago(days=20)),
         w("wish-voice-clone", "Speak in Ellis's voice on calls", "Would let me confirm appointments.", "declined", 3, "edward", created=ago(days=25)),
     ]
-
-
-def build_dreaming() -> Dict[str, Any]:
-    status = {"running": True, "enabled": True, "interval_seconds": 3600, "lookback_hours": 6,
-              "last_run": iso(ago(minutes=38)), "next_run": iso(ahead(minutes=22)), "cycle_count": 912,
-              "total_connections": 3814, "total_flags": 211, "max_cluster_size": 12, "max_pairs_per_cluster": 6,
-              "max_llm_calls_per_cycle": 30}
-    flags = [
-        {"id": "fl-1", "memory_id": "m-02", "flag_type": "contradiction",
-         "description": "Two different Carprofen strengths for Biscuit.", "related_memory_id": "m-02b",
-         "resolved": False, "resolved_at": None, "created_at": iso(ago(hours=5)),
-         "memory_content": "Biscuit takes Carprofen 100mg twice a day.",
-         "related_memory_content": "Biscuit takes Carprofen 300mg in the evening."},
-        {"id": "fl-2", "memory_id": "m-21", "flag_type": "contradiction",
-         "description": "Kai's 1:1 day differs.", "related_memory_id": "m-21b", "resolved": False, "resolved_at": None,
-         "created_at": iso(ago(days=1)), "memory_content": "Kai is Ellis's manager; 1:1 on Thursdays at 4:30.",
-         "related_memory_content": "Ellis's 1:1 with Kai moved to Wednesdays."},
-        {"id": "fl-3", "memory_id": "m-14", "flag_type": "stale", "description": "Thermostat advice is seasonal.",
-         "related_memory_id": None, "resolved": False, "resolved_at": None, "created_at": iso(ago(days=2))},
-        {"id": "fl-4", "memory_id": "m-10", "flag_type": "low_quality", "description": "Vague preference, one mention.",
-         "related_memory_id": None, "resolved": True, "resolved_at": iso(ago(days=3)), "created_at": iso(ago(days=6))},
-    ]
-    connections = [
-        {"id": f"cn-{i}", "memory_id_a": a, "memory_id_b": b, "connection_type": t, "strength": s, "created_at": iso(ago(hours=i * 3))}
-        for i, (a, b, t, s) in enumerate([("m-02", "m-03", "elaborates", 0.92), ("m-08", "m-05", "related", 0.41),
-                                          ("m-07", "m-10", "supports", 0.77), ("m-09", "m-22", "related", 0.83),
-                                          ("m-01", "m-17", "related", 0.35)], start=1)
-    ]
-    return {"status": status, "flags": flags, "connections": connections}
 
 
 def build_usage() -> dict:
     def s(i, o, r):
         return {"input_tokens": i, "output_tokens": o, "requests": r}
     by_model = {
-        "gpt-6-astra": {"lifetime": s(48_200_000, 1_950_000, 9120), "session": s(1_240_000, 61_000, 212), "by_model": {}},
-        "gpt-5.6-terra": {"lifetime": s(121_000_000, 3_100_000, 30114), "session": s(3_900_000, 98_000, 811), "by_model": {}},
-        "gpt-5.6-luna": {"lifetime": s(6_100_000, 402_000, 2210), "session": s(88_000, 7_100, 31), "by_model": {}},
+        "claude-sonnet-5-6": {"lifetime": s(48_200_000, 1_950_000, 9120), "session": s(1_240_000, 61_000, 212), "by_model": {}},
+        "claude-haiku-5-5": {"lifetime": s(121_000_000, 3_100_000, 30114), "session": s(3_900_000, 98_000, 811), "by_model": {}},
     }
-    return {"providers": {"openai": {"lifetime": s(175_300_000, 5_452_000, 41444), "session": s(5_228_000, 166_100, 1054),
+    return {"providers": {"anthropic": {"lifetime": s(175_300_000, 5_452_000, 41444), "session": s(5_228_000, 166_100, 1054),
                                      "by_model": by_model}},
             "session_start": iso(ago(hours=26))}
 
 
-def build_codex_usage() -> dict:
+def build_claude_spend() -> dict:
+    """``GET /api/health/spend`` → ``claude``: today against the daily cap, a
+    bar a day, and today and this month by label. Invented. No monthly grant
+    is set, as on a fresh install, so the credit fields are null."""
+    import random
+    from zoneinfo import ZoneInfo
+
+    rng = random.Random(11)
+    today = START.astimezone(ZoneInfo(TZ_NAME)).date()
+    spent_today = 1.84
+    days = []
+    for back in range(13, -1, -1):
+        cost = spent_today if back == 0 else round(rng.uniform(1.2, 4.1), 4)
+        days.append({"day": (today - timedelta(days=back)).isoformat(), "calls": int(cost * 95), "cost_usd": cost})
+    spent = round(sum(x["cost_usd"] for x in days), 4)
+
+    def split(total, shares):
+        return {k: {"calls": max(1, int(total * w * 60)), "cost_usd": round(total * w, 6)} for k, w in shares.items()}
+
+    today_by = split(spent_today, {"turn:chat": 0.34, "mind:self": 0.18, "ping:owner": 0.14, "pulse": 0.1, "mind:free": 0.09,
+                                   "ping:friend": 0.07, "turn:scheduled_event": 0.05,
+                                   "memory_service.extract_and_store_memories": 0.03})
+    period_by = split(spent, {"turn:chat": 0.33, "mind:free": 0.18, "mind:self": 0.12, "pulse": 0.1, "ping:owner": 0.09,
+                              "mind:pursuit": 0.07, "mind:nightly": 0.05, "ping:friend": 0.04, "mind:notice": 0.02})
     return {
-        "status": "ok", "plan_type": "pro",
-        "meter": {"windows": {"primary": {"used_percent": 58.4, "window_minutes": 10080,
-                                          "reset_after_seconds": 2 * 86400 + 5 * 3600,
-                                          "reset_at": iso(ahead(days=2, hours=5)), "elapsed_fraction": 0.69}},
-                  "age_seconds": 41, "limit_reached": False},
-        "background_allowed": True, "background_reason": "58% used, pace line 84%", "background_ceiling_percent": 90,
-        "cooldown_remaining": 0, "calls_last_hour": 64,
-        "surplus": {"state": "spending", "reason": None, "used": 58.4, "reserve": 9.8, "headroom": 16.8,
-                    "target_rate": 0.32, "r_int": 0.19, "hours_to_reset": 53.0, "projected_end": 83.1, "planned_end": 85.0,
-                    "last_job": "research", "last_job_at": iso(ago(minutes=18)), "last_job_outcome": "saved 1 document"},
-        "spend_top": [{"purpose": "chat", "pct": 21.4, "basis": "meter"}, {"purpose": "mind", "pct": 17.9, "basis": "meter"},
-                      {"purpose": "extraction", "pct": 8.2, "basis": "tokens"}, {"purpose": "surplus:research", "pct": 4.1, "basis": "tokens"},
-                      {"purpose": "pulse", "pct": 3.6, "basis": "meter"}],
+        "provider": "anthropic", "active": True, "day": today.isoformat(), "timezone": TZ_NAME,
+        "spent_today_usd": spent_today, "cap_usd": 5.0, "background_stop_usd": 3.0, "interactive_reserve_usd": 3.0,
+        "state": "ok", "grant_usd": None, "days_to_renewal": None, "renews_on": None, "calls_today": 174, "errors_today": 0,
+        "by_purpose": dict(sorted(today_by.items(), key=lambda kv: -kv[1]["cost_usd"])),
+        "by_model": split(spent_today, {"claude-sonnet-5-6": 0.86, "claude-haiku-5-5": 0.14}),
+        "credits": {"grant_usd": None, "extra_usd": 0.0, "period_start": days[0]["day"], "renews_on": None,
+                    "days_to_renewal": None, "spent_usd": spent, "own_spend_usd": spent, "remaining_usd": None,
+                    "burn_per_day_usd": round(spent / len(days), 4), "burn_window_days": 3, "days_left": None,
+                    "source": "tracked", "credit_out": False, "last_credit_out": None},
+        "by_day": days,
+        "period": {"start": days[0]["day"], "timezone": TZ_NAME,
+                   "by_purpose": dict(sorted(period_by.items(), key=lambda kv: -kv[1]["cost_usd"]))},
+        "credit_out_episodes": [],
     }
 
 
@@ -1164,8 +1318,7 @@ def build_proactive() -> Dict[str, Any]:
          "first_seen": iso(ago(days=2)), "last_seen": iso(ago(days=1))},
     ]
     config = {"dossier_enabled": True, "dossier_min_acted_pushes": 3, "dossier_min_inbound_threads": 5, "dossier_window_days": 30}
-    wakes = [{"kind": "morning", "cron": "0 7 * * *"}, {"kind": "evening", "cron": "0 18 * * *"},
-             {"kind": "reflect", "cron": "0 9 * * 0"}]
+    wakes = [{"kind": "nightly", "cron": "0 3 * * *"}, {"kind": "free", "cron": "0 13 * * *"}]
     return {"loops": loops, "entities": entities, "config": config, "wakes": wakes}
 
 
@@ -1199,22 +1352,26 @@ def build_journal(mind_log: List[dict]) -> dict:
 # Today inputs (fed to the backend's own pure composer)
 # ---------------------------------------------------------------------------
 
-def build_notes() -> List[dict]:
+def build_notes(asks: Dict[str, Dict[str, Any]]) -> List[dict]:
     return [
-        {"id": "n-passport", "kind": "mind", "title": "Your passport expires in five months",
-         "body": "The trip abroad in March needs six months of validity, so renew in the next few weeks. Routine service "
-                 "is 6–8 weeks right now; I can fill in the DS-82 if you want.", "needs_you": True, "href": None,
+        # Two questions left in a chat of Ellis's, and one he answered there.
+        {"id": "q-table", "kind": "mind", "title": "Dinner on the 14th", "body": asks["q-table"]["question"],
+         "needs_you": True, "href": "/chat?c=c-rowan-bday", "created_at": asks["q-table"]["asked_at"],
+         "expires_at": iso(ahead(hours=22)), "ask": asks["q-table"]},
+        {"id": "q-cake", "kind": "mind", "title": "The birthday cake", "body": asks["q-cake"]["question"],
+         "needs_you": True, "href": "/chat?c=c-rowan-bday", "created_at": asks["q-cake"]["asked_at"],
+         "expires_at": iso(ahead(hours=23)), "ask": asks["q-cake"]},
+        {"id": "q-night", "kind": "mind", "title": "Which night for the birthday dinner",
+         "body": asks["q-night"]["question"], "needs_you": True, "href": "/chat?c=c-rowan-bday",
+         "created_at": asks["q-night"]["asked_at"], "expires_at": asks["q-night"]["answer"]["at"],
+         "resolved": "answered", "ask": asks["q-night"]},
+        {"id": "n-license", "kind": "mind", "title": "Maple's license renewal is due Friday",
+         "body": "It takes five minutes online and I have everything except the new vaccination date. "
+                 "I can fill it in once you read it off the vet's card.", "needs_you": True, "href": None,
          "created_at": iso(ago(hours=7)), "expires_at": iso(ahead(hours=20))},
         {"id": "n-dishwasher", "kind": "mind", "title": "Found your quiet dishwasher",
-         "body": "Bosch 500, 44 dBA, $849, in stock at two stores near you. Details in Research: quiet dishwashers.",
+         "body": "Hearthside Quiet, 44 dBA, $849, in stock at two stores near you. Details in Research: quiet dishwashers.",
          "needs_you": False, "href": "/chat?c=edward-research", "created_at": iso(ago(hours=9)), "expires_at": iso(ahead(days=1))},
-        {"id": "n-flag-1", "kind": "mind", "title": "Which is right?",
-         "body": "Is Biscuit's Carprofen 100mg twice a day, or 300mg in the evening?", "needs_you": True,
-         "href": "/settings/dreaming?flag=fl-1", "created_at": iso(ago(minutes=41)), "expires_at": iso(ahead(hours=23))},
-        {"id": "n-flag-2", "kind": "mind", "title": "Which is right?",
-         "body": "Is your 1:1 with Kai on Thursdays, or did it move to Wednesdays?", "needs_you": True,
-         "href": "/settings/dreaming?flag=fl-2", "created_at": iso(ago(minutes=41, seconds=30)),
-         "expires_at": iso(ahead(hours=23))},
         {"id": "n-whisper", "kind": "whisper", "title": "Alex says the plumber might come Thursday",
          "body": "Not confirmed yet — I'll tell you if it firms up.", "needs_you": False, "href": None,
          "created_at": iso(ago(hours=3, minutes=18)), "expires_at": iso(ahead(hours=12))},
@@ -1232,42 +1389,39 @@ def build_approvals() -> List[dict]:
 
 
 def build_state() -> Dict[str, Any]:
-    goals = build_goals()
+    asks = build_questions()
     mind_log = build_mind_log()
     state: Dict[str, Any] = {
         "settings": {"name": "Edward", "personality": "Dry, warm, brief. Says what he did and why.",
-                     "provider": "openai", "model": "gpt-6-astra", "temperature": 0.7,
-                     "system_prompt": "You are Edward, Ellis's assistant.", "debug_streaming": False, "timezone": TZ_NAME},
-        "conversations": build_conversations(),
+                     "provider": "anthropic", "model": "claude-sonnet-5-6", "temperature": 0.7,
+                     "system_prompt": "You are Edward, Ellis's assistant.", "debug_streaming": False, "timezone": TZ_NAME, "home_city": "Springfield"},
+        "questions": asks,
+        "conversations": build_conversations(asks),
         "board": build_board(),
         "heartbeat_events": build_heartbeat_events(),
         "heartbeat_status": build_heartbeat_status(),
-        "triage_cycles": build_triage_cycles(),
-        "heartbeat_feedback": [
-            {"id": "hf-1", "event_id": "hb-8832", "verdict": "right_call", "triage_status": "acted", "contact_key": "Neighbor (Dana)",
-             "note": None, "created_at": iso(ago(hours=3, minutes=50))},
-        ],
         "mind_log": mind_log,
         "intentions": build_intentions(),
-        "goals": goals,
-        "ideas": build_ideas(),
+        # What he is working at over days. Shape as
+        # pursuit_logic.today_card renders it, which is what TodayInputs wants.
+        "pursuits": build_pursuits(asks),
         "memories": build_memories(),
-        "documents": build_documents(goals),
+        "documents": build_documents(),
         "events": build_events(),
         "files": build_files(),
         "databases": build_databases(),
         "skills": build_skills(),
         "custom_mcp": build_custom_mcp(),
-        "orchestrator": {"config": {"enabled": True, "max_concurrent_workers": 4, "max_concurrent_cc_sessions": 1,
-                                    "default_worker_model": "gpt-5.6-terra", "default_worker_timeout": 600},
-                         "tasks": build_orchestrator_tasks()},
+        "agent_sessions": build_agent_sessions(),
+        "calls": build_calls(),
+        "call_usage": build_call_usage(),
+        "made": build_made(),
         "wishlist": build_wishlist(),
-        "dreaming": build_dreaming(),
         "usage": build_usage(),
-        "codex_usage": build_codex_usage(),
+        "claude_spend": build_claude_spend(),
         "proactive": build_proactive(),
         "journal": build_journal(mind_log),
-        "notes": build_notes(),
+        "notes": build_notes(asks),
         "approvals": build_approvals(),
         "hub_lists": {
             "shopping": [
@@ -1285,7 +1439,7 @@ def build_state() -> Dict[str, Any]:
         "hub_who": {"person": "Rowan", "since": iso(ago(minutes=12)), "last_seen": iso(ago(minutes=2))},
         "display_settings": {"accent": "green", "time_of_day": "auto", "density": "normal", "avatar_size": "md",
                              "show_panels": {k: True for k in ("clock", "alerts", "calendar", "heartbeat", "now_thinking",
-                                                               "recents", "workers", "vitals", "memory_ticker")},
+                                                               "recents", "vitals", "memory_ticker")},
                              "show_thinking": True, "speak_aloud": True},
         "screen_show": None,
         "screen_override": {},
@@ -1298,6 +1452,131 @@ def build_state() -> Dict[str, Any]:
         "counters": {"approval": 31, "wake": 9200},
     }
     return state
+
+
+def build_agent_sessions() -> List[Dict[str, Any]]:
+    """Coding sessions as ``services/agents/sessions_view.shape`` gives them:
+    one working, one that needs Ellis, one finished."""
+    def row(**kw: Any) -> Dict[str, Any]:
+        base = {"name": "", "owner": "edward", "host": "mini", "where": "the Mac", "backend": "claude", "provider": None,
+                "state": "working", "waiting_for": None, "last_line": None, "task": "", "cwd": "", "branch": None,
+                "started_at": None, "finished_at": None, "cost_usd": None, "budget_usd": None, "stale": False,
+                "as_of": None, "as_of_age": None, "conversation_id": None, "asked_by": None, "loop": None,
+                "today_done_at": None, "reports": [], "can_stop": True, "can_message": True}
+        base.update(kw)
+        return base
+
+    return [
+        row(ref="mini:3f9a21c0", name="rain-hat", task="Give myself a rain hat for wet days, and take it off when the sun is out",
+            last_line="Running the tests: 14 passed so far", cost_usd=0.62, budget_usd=3.0,
+            started_at=iso(ago(minutes=26)), branch="agents/rain-hat", cwd="~/edward-worktrees/agents/rain-hat"),
+        row(ref="mini:8c41d7e2", name="recipe-box", state="blocked",
+            task="Build Ellis and Rowan a small recipe page from the ones they've sent each other",
+            waiting_for="Should it show cups or grams first?", last_line="Should it show cups or grams first?", cost_usd=0.18,
+            budget_usd=2.0, started_at=iso(ago(minutes=52)), branch="agents/recipe-box", cwd="~/edward-worktrees/agents/recipe-box"),
+        row(ref="mini:b51c0aa4", name="quieter-chime", state="done", task="Make the evening chime softer after nine",
+            last_line="Done: 2 files changed, tests pass", cost_usd=0.41, budget_usd=2.0, can_stop=False,
+            started_at=iso(ago(hours=6)), finished_at=iso(ago(hours=5, minutes=40)), branch="agents/quieter-chime",
+            cwd="~/edward-worktrees/agents/quieter-chime"),
+    ]
+
+
+def build_made() -> List[Dict[str, Any]]:
+    """``GET /api/made``, newest first: one page that names no colours, one
+    that asks for a dark scheme."""
+    return [
+        {"name": "dose-map", "title": "Biscuit's dose map", "modified_at": iso(ago(minutes=70)), "size": 4210,
+         "text": "Every dose of the week, and who gave it."},
+        {"name": "trail-map", "title": "Our favorite walks", "modified_at": iso(ago(days=58)), "size": 1200,
+         "text": "Every walk you took this summer, and the dogs' favorite.", "scheme": "dark"},
+    ]
+
+
+def build_calls() -> List[Dict[str, Any]]:
+    """Edward's phone calls as ``GET /api/calls/{id}`` gives them (the
+    list is the same rows without ``context``/``max_minutes``/``error``/
+    ``transcript``) — one answered with a transcript, one voicemail, one
+    still ringing. Newest first."""
+    def row(**kw: Any) -> Dict[str, Any]:
+        base = {"id": "", "created_at": None, "ended_at": None, "status": "done", "to_number": "", "goal": "",
+                "reason": "", "source": "chat", "call_result": None, "summary": "", "duration_s": None,
+                "cost_usd": None, "conversation_id": None, "context": "", "max_minutes": 5, "error": None,
+                "transcript": [], "goal_met": None, "lesson": None, "reviewed_at": None,
+                # The wake it came from and the journal entries.
+                "wake_reason": None, "thought_id": None, "followup_thought_id": None,
+                # Who rang whom, and what Contacts calls them.
+                "direction": None, "who": None}
+        base.update(kw)
+        return base
+
+    return [
+        row(id="31", created_at=iso(ago(minutes=1)), status="ringing", to_number="+12015550188",
+            goal="Book a table for four at Olive & Ash on Saturday at 7",
+            reason="You asked me to book it and their online booking is closed for parties over two.",
+            source="chat", conversation_id="c-cabin-weekend",
+            # A ringing call, as the server sends it: summary, reason-less fields null.
+            summary=None, lesson=None,
+            context="Ellis, Rowan, Parker and Jordan. Saturday 7 pm, a booth if they have one."),
+        row(id="32", created_at=iso(ago(hours=1, minutes=5)), ended_at=iso(ago(hours=1, minutes=3)),
+            direction="inbound", who="Dana", to_number="+12015550122", source="phone",
+            call_result=None, duration_s=96, cost_usd=0.13, goal_met=True, reviewed_at=iso(ago(hours=1)),
+            summary="Dana can't make Saturday and wants to know if Sunday brunch works. I said I'd ask you.",
+            transcript=[{"role": "edward", "text": "Hi Dana. It's Edward, Ellis's AI. I can take a message. What can I do for you?", "t_s": 0.0},
+                        {"role": "them", "text": "Can you tell Ellis Saturday's off? Sunday brunch instead?", "t_s": 5.2},
+                        {"role": "edward", "text": "Saturday's off, Sunday brunch instead. I'll ask and get back to you.", "t_s": 11.0}]),
+        row(id="30", created_at=iso(ago(hours=2, minutes=14)), ended_at=iso(ago(hours=2, minutes=13)),
+            to_number="+12015550147", goal="Remind Dr. Patel's office that Biscuit's refill is due Friday",
+            reason="Biscuit's prescription runs out Friday and the vet hadn't confirmed the refill. Waiting until Monday would mean a missed dose.",
+            source="wake:free", call_result="voicemail", duration_s=31, cost_usd=0.04,
+            goal_met=False, reviewed_at=iso(ago(hours=2, minutes=10)),
+            lesson="Dr. Patel's office doesn't pick up before 9. Next time I'll call after 9 or text the front desk.",
+            summary="Nobody picked up. I left a short voicemail asking them to confirm the refill by Thursday.",
+            transcript=[{"role": "edward", "text": "Hi, this is Edward calling for Ellis about Biscuit's refill.", "t_s": 18.2},
+                        {"role": "edward", "text": "Could you confirm it'll be ready by Friday? Thanks.", "t_s": 24.0}]),
+        row(id="29", created_at=iso(ago(days=1, hours=3)), ended_at=iso(ago(days=1, hours=2, minutes=59, seconds=18)),
+            to_number="+12015550123", who="Sam",
+            # As long as the live ones are: he writes it for the call, not for a title.
+            goal="Find out whether Saturday's hike at Pine Lake still works for Sam, what time they want to meet "
+                 "at the trailhead, and whether they're bringing the dog so Ellis knows to leave room in the car. If they "
+                 "can't make Saturday, ask which day next weekend suits them, and don't promise anything for Ellis.",
+            reason="Sam hadn't answered your text for two days and the hike is Saturday. A quick call was the surest way to know.",
+            source="ping", call_result="answered", duration_s=42, cost_usd=0.063,
+            goal_met=True, reviewed_at=iso(ago(days=1, hours=2)),
+            lesson="Sam answers a call sooner than a text.",
+            conversation_id="c-cabin-weekend",
+            summary="Sam's in. They'll meet you at the trailhead at 9 and bring the dog.",
+            context="Hike Saturday at Pine Lake. Ellis's text on Wednesday went unanswered.",
+            transcript=[
+                {"role": "edward", "text": "Hi Sam, it's Edward, Ellis's assistant.", "t_s": 0.0},
+                {"role": "them", "text": "Oh hey, Edward. What's up?", "t_s": 3.1},
+                {"role": "edward", "text": "Ellis wanted to check Saturday's hike still works for you.", "t_s": 5.4},
+                {"role": "them", "text": "Yeah, I'm in. Sorry I didn't text back.", "t_s": 11.0},
+                {"role": "them", "text": "Trailhead at nine? I'll bring the dog.", "t_s": 14.2},
+                {"role": "edward", "text": "Perfect, I'll pass it on. Thanks, Sam.", "t_s": 19.8},
+                # ElevenLabs' tail as production can carry it: rows with no words.
+                {"role": "agent", "message": None, "t_s": 21.0},
+                {"role": "user", "message": None, "text": None},
+                {"role": "agent", "message": None},
+            ]),
+    ]
+
+
+# GET /api/calls/usage — normal, low and error (POST /__mock/call_usage {"preset": …}).
+def build_call_usage(preset: str = "normal") -> Dict[str, Any]:
+    base = {"credits_used": 12000, "credits_limit": 30000, "credits_left": 18000,
+            "resets_at": iso(ahead(days=10)),
+            "calls_this_month": 12, "minutes_this_month": 34.4, "spent_usd_this_month": 4.1,
+            "avg_cost_per_min_usd": 0.119, "est_minutes_left": 143.2, "twilio_balance_usd": 18.4, "error": None}
+    if preset == "low":
+        base.update(credits_used=27900, credits_left=2100, est_minutes_left=8.4, twilio_balance_usd=3.2,
+                    calls_this_month=41, minutes_this_month=118.0, spent_usd_this_month=14.2)
+    elif preset == "error":
+        base.update(credits_used=None, credits_limit=None, credits_left=None, resets_at=None,
+                    est_minutes_left=None, twilio_balance_usd=None, error="usage lookup failed (503)")
+    return base
+
+
+CALL_USAGE_PRESETS = ("normal", "low", "error")
 
 
 def fresh_state() -> Dict[str, Any]:
@@ -1330,8 +1609,9 @@ def mind_now(state: Dict[str, Any], at: datetime) -> Dict[str, Any]:
     rows = sorted((w for w in state.get("mind_log", []) if w.get("source") != "surfaces"),
                   key=lambda w: w.get("at") or "", reverse=True)[:MIND_NOW_MAX_RECENT]
     recent = [_mind_now_row(w) for w in rows]
-    unread = sum(1 for c in state.get("conversations", {}).values()
-                 if c.get("notified_user") and c.get("source") in EDWARD_OWN_SOURCES)
+    unread_ids = [cid for cid, c in state.get("conversations", {}).items()
+                  if c.get("notified_user") and c.get("source") in EDWARD_OWN_SOURCES]
+    unread = len(unread_ids)
     return {
         "now": iso(at.replace(microsecond=0)),
         "waking": state.get("mind_waking"),
@@ -1339,7 +1619,10 @@ def mind_now(state: Dict[str, Any], at: datetime) -> Dict[str, Any]:
         "recent": recent,
         "next_wake_at": iso((at + timedelta(minutes=38)).replace(second=0, microsecond=0)),
         "approvals_waiting": sum(1 for a in state.get("approvals", []) if a.get("status") == "pending"),
+        # Today's own count (the server fills it from the composed feed).
+        "needs_waiting": None,
         "unread_thoughts": unread,
+        "unread_thought_ids": unread_ids[:40],
         "quota": {"used_percent": 41.3, "exhausted": False,
                   "resets_at": iso((at + timedelta(hours=5, minutes=12)).replace(second=0, microsecond=0))},
         "hands": {"connected": True, "down_for_s": None},
@@ -1354,7 +1637,7 @@ def mind_now_preset(name: str, at: datetime) -> Dict[str, Any]:
         return {"waking": None, "approvals_waiting": 0, "unread_thoughts": 0,
                 "quota": {"exhausted": False}, "hands": {"connected": True, "down_for_s": None}}
     if name == "waking":
-        return {"waking": {"reason": "morning", "started_at": started, "conversation_id": "edward-mind"}}
+        return {"waking": {"reason": "self", "started_at": started, "conversation_id": "edward-mind"}}
     if name == "mention":
         return {"waking": {"reason": "mention", "started_at": started, "conversation_id": "edward-mind"}}
     if name == "pulse":
@@ -1365,17 +1648,25 @@ def mind_now_preset(name: str, at: datetime) -> Dict[str, Any]:
         return {"waking": None, "approvals_waiting": 2, "unread_thoughts": 3}
     if name == "acted":
         row = {"at": iso(at.replace(microsecond=0)), "reason": "messages", "outcome": "acted",
-               "line": "Replied to Parker: the flight lands at 4:40.", "thought_id": "t-reply-parker"}
+               "line": "Replied to Parker: Saturday is still on.", "thought_id": "t-reply-parker"}
         return {"waking": None, "last": row, "prepend_recent": row}
     if name == "failed":
-        row = {"at": iso(at.replace(microsecond=0)), "reason": "evening", "outcome": "failed",
-               "line": "ValueError: Codex API error (HTTP 503): upstream connect error", "thought_id": None}
+        row = {"at": iso(at.replace(microsecond=0)), "reason": "self", "outcome": "failed",
+               "line": "API error (HTTP 503): overloaded", "thought_id": None}
         return {"waking": None, "last": row, "prepend_recent": row}
     if name == "hands_down":
         return {"hands": {"connected": False, "down_for_s": 240}}
     if name == "quota_exhausted":
         return {"quota": {"used_percent": 100.0, "exhausted": True,
                           "resets_at": iso((at + timedelta(days=1, hours=3)).replace(second=0, microsecond=0))}}
+    if name == "unread_68":
+        # No approval waits, yet many journal entries carry the unread dot: the
+        # badge reads Today's needs (needs_waiting), never these.
+        return {"waking": None, "approvals_waiting": 0, "unread_thoughts": 68}
+    if name == "unread_68_waking":
+        # The same, with a wake in progress (his thinking shown while it runs).
+        return {"waking": {"reason": "messages", "started_at": started, "conversation_id": "edward-mind"},
+                "approvals_waiting": 0, "unread_thoughts": 68}
     if name == "night":
         return {"waking": None, "approvals_waiting": 0, "unread_thoughts": 0,
                 "next_wake_at": iso((at + timedelta(hours=7)).replace(second=0, microsecond=0))}
@@ -1383,7 +1674,7 @@ def mind_now_preset(name: str, at: datetime) -> Dict[str, Any]:
 
 
 MIND_NOW_PRESETS = ("idle", "waking", "mention", "pulse", "free", "attention", "acted", "failed", "hands_down",
-                    "quota_exhausted", "night", "offline", "missing")
+                    "quota_exhausted", "night", "unread_68", "unread_68_waking", "offline", "missing")
 
 
 def merge_mind_now(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:

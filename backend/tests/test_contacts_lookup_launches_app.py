@@ -1,17 +1,4 @@
-"""R/G TDD for the contact-resolution bug.
-
-In prod, every heartbeat event lands with contact_name=NULL because
-``lookup_phone`` hits AppleScript error -600 ("Application isn't
-running"). Triage sees anonymous phone numbers instead of names → it
-under-prioritizes familiar contacts and dismisses actionable messages.
-
-Fix: prepend a ``launch`` command to the AppleScript so Contacts.app
-gets loaded silently before the ``search for`` runs.
-
-Since 2026-10-11 AppleScript is only the fallback: the AddressBook SQLite
-stores come first, and the script runs only when no store exists or none
-can be read (``tests/test_contacts_sqlite.py``). These pin the fallback.
-"""
+"""The AppleScript contact lookup launches Contacts before asking it."""
 
 from __future__ import annotations
 

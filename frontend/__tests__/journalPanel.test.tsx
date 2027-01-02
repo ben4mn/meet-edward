@@ -1,5 +1,5 @@
-// The Journal panel (2026-09-26): on the design tokens, through the auth
-// fetch (credentials included, a 401 goes to /login), and in words.
+// The Journal panel: on the design tokens, through the auth fetch (credentials
+// included, a 401 goes to /login), and in words.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";

@@ -2,13 +2,13 @@
 
 // Edward's screen on the host Mac (/screen; /display and /fullscreen are
 // aliases). Since 2026-09-28 a stage he writes on (Stage.tsx): the scene he
-// composes with compose_screen, the lines he says with say_on_screen, and
-// his thinking while a turn really runs — plus whatever he puts on top with
+// composes with compose_screen, the lines he says with say_on_screen, and his
+// thinking while a turn really runs — plus whatever he puts on top with
 // show_on_screen (a picture, a movie, a note). The owner's preferences (accent,
-// avatar size, thinking on screen, speak aloud) sit in the gear panel;
-// what shows and where is Edward's call. Night is the page's own (the hour
-// in the owner's zone or the gear panel's time of day) — no model call. The
-// owner at the host Mac gets the normal stage (round 2): they often watch it.
+// avatar size, thinking on screen, speak aloud) sit in the gear panel; what
+// shows and where is Edward's call. Night is the page's own (the hour in the
+// owner's zone or the gear panel's time of day) — no model call. The owner at
+// the host Mac gets the normal stage: they often watch it.
 
 import { usePresenceBeacon } from "@/lib/usePresenceBeacon";
 import { useUserTimezone } from "@/lib/useTimezone";
@@ -23,18 +23,17 @@ import { useWakeLock } from "../hooks/useWakeLock";
 import { LIVE_POLL_MS, LIVE_URL, dismissShow, fetchLive, fetchScreen } from "../lib/screenApi";
 import { isShowExpired, showKey, type ShowContent } from "../lib/screenModel";
 import { liveOnStage } from "../lib/thinkingModel";
-import { coveredCells, nightDrift, speechView, stageFromSnapshot, stageMode, type StageGrid, type StageRect } from "../lib/stageModel";
+import { coveredCells, speechView, stageDrift, stageFromSnapshot, stageMode, type StageGrid, type StageRect } from "../lib/stageModel";
 import { ACCENT_HEX, AVATAR_PX, type TimeOfDay } from "../lib/types";
-import { ComposeBar } from "./ComposeBar";
 import { DisplaySettingsPanel } from "./DisplaySettingsPanel";
-import { KeyboardHints } from "./KeyboardHints";
 import { ScreenOverlay } from "./ScreenOverlay";
+import { ScreenTalk, preloadScreenTalk, type StageVoiceState } from "./ScreenTalk";
 import { Stage } from "./Stage";
 
 const SCREEN_POLL_MS = 4_000;
 /** The stage's own clock: lines expire, night starts, the drift moves. */
 const TICK_MS = 5_000;
-/** The compose bar and the key hints show for this long after the mouse moves. */
+/** The gear and the cursor show for this long after the mouse moves. */
 const AWAKE_MS = 6_000;
 
 function hourIn(tz: string): number {
@@ -86,7 +85,7 @@ function useAwake(ms: number): boolean {
   return awake;
 }
 
-/** While the compose bar is up: what it and its reply card cover, in stage cells (the card grows as he answers). */
+/** While the type field is in use: what it (and its note) cover, in stage cells. */
 const COMPOSE_MEASURE_MS = 1_000;
 
 function useComposeCells(
@@ -106,8 +105,7 @@ function useComposeCells(
       const root = rootRef.current;
       const bar = barRef.current;
       if (!root || !bar) return;
-      const card = bar.querySelector('[data-testid="compose-reply-card"]');
-      const boxes = [bar, card].filter((el): el is Element => !!el).map((el) => el.getBoundingClientRect());
+      const boxes = [bar.getBoundingClientRect()];
       const r = root.getBoundingClientRect();
       const next = coveredCells(
         {
@@ -142,9 +140,17 @@ export function ScreenLayout() {
   const live = liveOnStage(livePoll, { offline: edward.presence.mood === "offline" });
   const nowMs = useNow(TICK_MS);
   const awake = useAwake(AWAKE_MS);
-  // The compose bar is up while the mouse moved, or while a reply card is on it or the owner types.
-  const [composeActive, setComposeActive] = useState(false);
-  const composeUp = awake || composeActive;
+  // the field is in use (focused, words in it, just sent): the stage keeps his lane clear of it.
+  const [typing, setTyping] = useState(false);
+  const composeUp = typing;
+  // A click on Edward starts a voice call; another ends it.
+  const [talking, setTalking] = useState(false);
+  const [voice, setVoice] = useState<StageVoiceState | null>(null);
+  const toggleTalk = useCallback(() => setTalking((t) => !t), []);
+  useEffect(() => {
+    const id = window.setTimeout(preloadScreenTalk, 1_500);
+    return () => window.clearTimeout(id);
+  }, []);
   const rootRef = useRef<HTMLDivElement>(null);
   const composeRef = useRef<HTMLDivElement>(null);
 
@@ -192,11 +198,19 @@ export function ScreenLayout() {
   }, []);
 
   // The stage: his scene (or the stock one while the first read is out).
-  const view = useMemo(() => stageFromSnapshot(screen), [screen]);
+  const snapView = useMemo(() => stageFromSnapshot(screen), [screen]);
+  // What he says in a call goes up in his lane like any line (his voice already plays it).
+  const voiceLine = voice?.line ?? null;
+  const view = useMemo(
+    () => (voiceLine ? { ...snapView, lines: [...snapView.lines.filter((l) => l.id !== voiceLine.id), voiceLine] } : snapView),
+    [snapView, voiceLine],
+  );
   const mode = stageMode({ ownerAtMini: view.ownerAtMini, hour, show, timeOfDay: settings.time_of_day });
   const current = speechView(view.lines, nowMs).current;
-  const { speaking, played } = useSpeakAloud(current, settings.speak_aloud !== false);
+  const { speaking: lineAloud, played } = useSpeakAloud(current, settings.speak_aloud !== false);
+  const speaking = lineAloud || voice?.phase === "speaking";
   const composeCells = useComposeCells(composeUp, rootRef, composeRef, view.stage);
+  const drift = stageDrift(nowMs, mode);
 
   return (
     <div
@@ -222,19 +236,19 @@ export function ScreenLayout() {
         avatarPx={avatarPx}
         tz={tz}
         nowMs={nowMs}
-        drift={mode === "night" ? nightDrift(nowMs) : undefined}
+        drift={drift}
         composeUp={composeUp}
         composeRect={composeCells}
+        onTalk={toggleTalk}
         dreaming={mode === "night" || hour >= 23 || hour < 6}
       />
 
-      <div className="st-compose" ref={composeRef}>
-        <ComposeBar onActiveChange={setComposeActive} />
+      <div className="st-talk" ref={composeRef} style={{ transform: `translate(${drift.x}px, ${drift.y}px)` }}>
+        <ScreenTalk talking={talking} onTalkChange={setTalking} onVoice={setVoice} onTyping={setTyping} />
       </div>
 
       <ScreenOverlay show={show} onDismiss={dismiss} />
       <DisplaySettingsPanel settings={settings} update={update} wakeLock={wakeLock} />
-      {awake && <KeyboardHints />}
     </div>
   );
 }

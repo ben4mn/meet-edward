@@ -6,7 +6,7 @@ credentials are refused), both compared by what is on disk rather than how
 the path is spelled, and ``view`` output is redacted before the model
 reads it.
 
-Every file is opened through ``rails.open_checked`` (review 2026-10-12): the
+Every file is opened through ``rails.open_checked``: the
 path is checked, its directory opened by descriptor and checked again, the
 file opened with ``O_NOFOLLOW`` and its own inode and canonical path checked
 before a byte is read or written. A case variant, a link, or a link swapped
@@ -37,11 +37,22 @@ MAX_CHARACTERS = 30000
 
 
 def _resolve(path: str) -> str:
-    """Absolute real path; ``~`` and relatives resolve against edward-home."""
-    return rails._real(path)
+    """Absolute real path; ``~``, ``~/edward-home`` and relatives resolve
+    against edward-home, as in his shell (``home.resolve_path``);
+    the rails then check the real path."""
+    from services.computer.home import resolve_path
+
+    real = rails._real(resolve_path(path))
+    if not rails.can_read(real):
+        raise ToolFailure(rails.read_refusal(real))
+    return real
 
 
 def _redact(text: str) -> str:
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return text
     red, _ = secret_scan.redact_secrets(text, secret_scan.known_secrets())
     return red
 

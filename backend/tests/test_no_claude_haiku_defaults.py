@@ -23,7 +23,6 @@ FORBIDDEN = "claude-haiku"
 FILES = [
     "services/reflection_service.py",
     "services/deep_retrieval_service.py",
-    "services/consolidation_service.py",
 ]
 
 

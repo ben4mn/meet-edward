@@ -36,8 +36,6 @@ export interface PendingApproval {
   status: string;
   tool_name: string;
   summary: string | null;
-  /** The stored call (a held Codex session's whole task lives here). */
-  args?: Record<string, unknown>;
   conversation_id: string | null;
   created_at: string | null;
 }

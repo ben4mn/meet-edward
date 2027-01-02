@@ -1,9 +1,8 @@
-// `/chat?prompt=` fills the composer without sending (CLAUDE.md's route
-// table). Pure. The helpers lived with Edward's ideas until unit G of the
-// proactivity rebuild (2026-10-11) took the ideas; the chat page reads the
-// prompt once into the composer (the owner presses send) and drops it from the
-// URL so a reload or back does not type it again. Pinned in
-// __tests__/chatPrompt.test.ts.
+// `/chat?prompt=` fills the composer without sending (CLAUDE.md's route table).
+// Pure. The helpers lived with Edward's ideas until unit G of the proactivity
+// rebuild took the ideas; the chat page reads the prompt once into the composer
+// (the owner presses send) and drops it from the URL so a reload or back does
+// not type it again. Pinned in __tests__/chatPrompt.test.ts.
 
 export const MAX_PROMPT_CHARS = 1000;
 

@@ -19,8 +19,8 @@ from services.mcp_session_holder import MCPSessionHolder, mcp_call_timeout_secon
 MCP_WHATSAPP_ENABLED = os.getenv("MCP_WHATSAPP_ENABLED", "false").lower() == "true"
 MCP_WHATSAPP_SERVER_DIR = os.getenv("MCP_WHATSAPP_SERVER_DIR", "")
 # The Go bridge the MCP server talks to (its own LaunchAgent). Paired means it
-# listens here and its session store holds a linked device (2026-10-11: the
-# MCP server listed its tools for months while the bridge sat unpaired).
+# listens here and its session store holds a linked device: the
+# MCP server lists its tools whether or not the bridge is paired.
 # ADAPT: WhatsApp goes through the whatsapp-mcp project's Go bridge, run outside Edward.
 #   How it works here: the bridge runs from its own LaunchAgent on 127.0.0.1:8080, logs to
 #   /tmp/whatsapp-bridge.log (where its pairing QR appears) and is paired once by scanning that QR.
@@ -71,8 +71,7 @@ def _build_langchain_tools_from_holder(
     """Wrap each tool exposed by the holder as a LangChain StructuredTool.
 
     args_schema is set to the raw inputSchema dict (not a Pydantic model)
-    so codex_chat_model._convert_tools picks up the real argument names —
-    see test_codex_tool_schema_from_dict. Each tool's coroutine routes
+    so the model sees the real argument names. Each tool's coroutine routes
     through the holder, so all calls reuse the single open session.
     """
     from langchain_core.tools import StructuredTool
@@ -100,7 +99,7 @@ def _build_langchain_tools_from_holder(
 
 
 # ============================================================================
-# BOUNDS (2026-09-24)
+# BOUNDS
 # ============================================================================
 #
 # Every MCP call is bounded: ``MCP_CALL_TIMEOUT_SECONDS`` (30 s) by default,
@@ -154,11 +153,11 @@ async def call_tool_bounded(tool: Any, args: dict, *, timeout: float) -> Any:
 # ============================================================================
 #
 # Every backend restart through launchd (``kickstart -k``) SIGKILLs uvicorn;
-# the stdio servers it spawned are re-parented to launchd and live on. On
-# 2026-09-21 eight whatsapp-mcp chains from Aug 22 to Sep 20 were running
-# beside the live one. Startup sweeps servers whose ancestry does not reach
-# this process. The Go WhatsApp bridge has its own LaunchAgent and is not a
-# server we spawn, so it is not in the marker list.
+# the stdio servers it spawned are re-parented to launchd and live on,
+# and pile up over weeks. Startup sweeps servers whose ancestry climbs through
+# MCP servers only to launchd (never this process, never another app's). The
+# Go WhatsApp bridge has its own LaunchAgent and is not a server we spawn,
+# so it is not in the marker list.
 
 MCP_SERVER_MARKERS: tuple[str, ...] = ("whatsapp-mcp-server", "apple-mcp")
 
@@ -308,16 +307,6 @@ async def shutdown_whatsapp_mcp():
         _whatsapp_mcp_client = None
     _whatsapp_mcp_tools = []
     _whatsapp_initialized = False
-
-
-def is_whatsapp_available() -> bool:
-    """Check if WhatsApp MCP is available."""
-    return _whatsapp_initialized and len(_whatsapp_mcp_tools) > 0
-
-
-def get_whatsapp_mcp_tools() -> List[Any]:
-    """Get the WhatsApp MCP tools for binding to the LLM."""
-    return _whatsapp_mcp_tools
 
 
 def get_whatsapp_status() -> dict:
@@ -562,65 +551,3 @@ def get_apple_status() -> dict:
         "status_message": f"{len(_apple_mcp_tools)} tools available",
         "metadata": {"tools_count": len(_apple_mcp_tools)}
     }
-
-
-# Compatibility aliases for old function names
-async def initialize_calendar_mcp() -> bool:
-    return await initialize_apple_mcp()
-
-async def initialize_notes_mcp() -> bool:
-    return await initialize_apple_mcp()
-
-async def initialize_reminders_mcp() -> bool:
-    return await initialize_apple_mcp()
-
-async def initialize_mail_mcp() -> bool:
-    return await initialize_apple_mcp()
-
-async def shutdown_calendar_mcp():
-    pass  # Handled by shutdown_apple_mcp
-
-async def shutdown_notes_mcp():
-    pass  # Handled by shutdown_apple_mcp
-
-async def shutdown_reminders_mcp():
-    pass  # Handled by shutdown_apple_mcp
-
-async def shutdown_mail_mcp():
-    pass  # Handled by shutdown_apple_mcp
-
-def get_calendar_status() -> dict:
-    return get_apple_status()
-
-def get_notes_status() -> dict:
-    return get_apple_status()
-
-def get_reminders_status() -> dict:
-    return get_apple_status()
-
-def get_mail_status() -> dict:
-    return get_apple_status()
-
-def is_calendar_available() -> bool:
-    return is_apple_available()
-
-def is_notes_available() -> bool:
-    return is_apple_available()
-
-def is_reminders_available() -> bool:
-    return is_apple_available()
-
-def is_mail_available() -> bool:
-    return is_apple_available()
-
-def get_calendar_mcp_tools() -> List[Any]:
-    return get_apple_mcp_tools()
-
-def get_notes_mcp_tools() -> List[Any]:
-    return get_apple_mcp_tools()
-
-def get_reminders_mcp_tools() -> List[Any]:
-    return get_apple_mcp_tools()
-
-def get_mail_mcp_tools() -> List[Any]:
-    return get_apple_mcp_tools()

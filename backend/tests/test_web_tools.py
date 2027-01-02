@@ -1,14 +1,4 @@
-"""web_search and web_fetch (AREA 2, 2026-10-11; tools-spec §3.3–3.4).
-
-Under Claude they are Anthropic's server tools in their basic versions —
-``web_search_20250305`` everywhere, ``web_fetch_20250910`` on Opus and
-Sonnet, a local web_fetch on Haiku 5.5 (the background route); never the
-dynamic-filtering ``_20260209`` pair, whose direct calls Sonnet 5.5 wraps
-in ``{"params": …}`` (2026-10-12) — and ``EDWARD_SERVER_WEB_TOOLS=off`` or the Codex
-provider runs both locally: Brave for search, httpx + trafilatura for
-fetch, with the three fixes (no Brave key needed to fetch, a 30K cap, no
-brotli/zstd to choke on), real failures and an SSRF guard that also
-covers redirects. No test reaches the network or a model."""
+"""Web_search and web_fetch."""
 
 import httpx
 import pytest
@@ -41,8 +31,12 @@ def _public_dns(monkeypatch):
 class TestServerSpec:
     def test_opus_and_sonnet_get_the_basic_server_search_and_fetch(self, monkeypatch):
         monkeypatch.delenv("EDWARD_SERVER_WEB_TOOLS", raising=False)
-        monkeypatch.setattr(web, "_timezone", lambda: "America/Chicago")
-        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", None):
+        from services import timezone_utils
+
+        monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
+        monkeypatch.setattr(timezone_utils, "_home_city", "")
+        for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5",
+                      "claude-fable-5-2", None):
             s = web.server_tool_spec("web_search", model)
             assert s["type"] == "web_search_20250305" and s["name"] == "web_search", model
             assert s["max_uses"] == 8
@@ -50,13 +44,24 @@ class TestServerSpec:
             f = web.server_tool_spec("web_fetch", model)
             assert f == {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 10, "max_content_tokens": 20000}
 
+    def test_a_search_is_asked_from_owners_city_not_the_zones(self, monkeypatch):
+        from services import timezone_utils
+
+        monkeypatch.setattr(timezone_utils, "_tz_name", "America/Chicago")
+        monkeypatch.setattr(timezone_utils, "_home_city", "Springfield, Illinois")
+        assert web.server_tool_spec("web_search")["user_location"] == {
+            "type": "approximate", "city": "Springfield", "region": "Illinois", "country": "US", "timezone": "America/Chicago"}
+        monkeypatch.setattr(timezone_utils, "_home_city", "Springfield")
+        assert "region" not in web.server_tool_spec("web_search")["user_location"]
+
     def test_no_model_is_sent_the_dynamic_web_tools(self, monkeypatch):
-        """Ping 5 (2026-10-12): Sonnet 5.5 called the _20260209 tools
+        """Ping 5: Sonnet 5.5 called the _20260209 tools
         directly with {"params": {"query": …}} and Anthropic answered
         invalid_tool_input — 0 of 9 well-formed on that request, 6 of 6
         with the basic versions."""
         monkeypatch.delenv("EDWARD_SERVER_WEB_TOOLS", raising=False)
-        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1", None):
+        for model in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5",
+                      "claude-haiku-5-5", "claude-fable-5-1", None):
             for name in ("web_search", "web_fetch"):
                 spec = web.server_tool_spec(name, model) or {}
                 assert not str(spec.get("type", "")).endswith("_20260209"), (model, spec)

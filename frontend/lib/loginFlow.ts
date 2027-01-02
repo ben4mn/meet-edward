@@ -6,7 +6,8 @@ import type { Gaze } from "./edwardMood";
 /** Signed in, the owner lands on Today — the PWA's start_url — not on chat. */
 export const FRONT_DOOR = "/today";
 
-/** The success nod plays in full (BEAT_MS.nod is 520)… */
+/** The success nod starts (BEAT_MS.nod is 900 since its slow
+ *  recovery plays on through the fade, so signing in is no slower)… */
 export const LOGIN_NOD_MS = 540;
 /** …then the door fades out (the slow motion token) and the app comes in. */
 export const LOGIN_FADE_MS = 360;

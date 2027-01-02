@@ -1,6 +1,6 @@
 // Controls for the panel itself, as opposed to controls for Edward.
 //
-// Everything on /hub/settings is about the piece of glass you are standing
+// Everything in the kitchen screen's Settings is about the piece of glass you are standing
 // in front of: put it to sleep, black the screen, reload a wedged kiosk,
 // or leave the hub for the full app. Edward's own settings (model,
 // temperature, screensaver pacing) live on /hub/health, and anything
@@ -26,7 +26,7 @@ export const DEVICE_ACTIONS: DeviceAction[] = [
   {
     id: "sleep",
     kind: "sleep",
-    label: "Sleep now",
+    label: "Show the photos",
     hint: "Straight to the photo screensaver",
     icon: "🌙",
     confirm: false,
@@ -42,7 +42,7 @@ export const DEVICE_ACTIONS: DeviceAction[] = [
   {
     id: "reload",
     kind: "reload",
-    label: "Reload hub",
+    label: "Reload the screen",
     hint: "Reloads this screen — the fix for a stuck kiosk",
     icon: "↻",
     confirm: false,
@@ -50,7 +50,7 @@ export const DEVICE_ACTIONS: DeviceAction[] = [
   {
     id: "leave",
     kind: "leave",
-    label: "Exit hub",
+    label: "Leave the hub",
     hint: "Closes the kiosk and drops to the desktop",
     icon: "↗",
     confirm: true,

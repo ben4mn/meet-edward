@@ -50,7 +50,7 @@ export interface Turn {
   endedAt: number | null;
   tools: TurnTools;
   lastToolEvent: TurnToolEvent | null;
-  /** The latest **Heading** of the Codex reasoning summary ("Checking the calendar"). */
+  /** The latest **Heading** of the reasoning summary ("Checking the calendar"). */
   reasoningHeading: string | null;
   /** The last ≤ 400 chars of reasoning, so a heading split across deltas still parses. */
   reasoningTail: string;
@@ -104,6 +104,7 @@ export const OUTWARD_TOOLS: ReadonlySet<string> = new Set([
   "send_push_notification",
   "leave_note",
   "tell_owner", // a note on Today or a push (2026-10-11)
+  "call", // a phone call (2026-12-20)
   "create_hosted_page",
   "update_hosted_page",
   "browser_type",
@@ -184,7 +185,7 @@ function lastMatch(re: RegExp, text: string): string | null {
 }
 
 /**
- * The latest complete **Heading** in a Codex reasoning summary. Summary parts
+ * The latest complete **Heading** in a reasoning summary. Summary parts
  * open with a bold heading on its own line; a heading still being streamed
  * ("**Draft") is ignored. Falls back to any bold run when parts were glued
  * together without a line break.

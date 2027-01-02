@@ -15,7 +15,7 @@ import { Hourglass } from "lucide-react";
 import { formatRelative } from "@/lib/time";
 import { Button, Card, EmptyState, Row, SectionLabel, Skeleton, TONE_CHIP, useToast } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import { approvalPreview, codexHold } from "@/components/today/todayModel";
+import { approvalPreview } from "@/components/today/todayModel";
 import { decideApproval, getPendingApprovals, type PendingApproval } from "./edwardTabApi";
 import { edwardTabStore } from "./useEdwardTabStatus";
 
@@ -33,16 +33,9 @@ function HeldSend({
   error: string | null;
   onDecide: (a: PendingApproval, d: Decision) => void;
 }) {
-  // A Codex session is not a message (review 2026-09-27): its whole task
-  // from the stored call, where it runs, and Start / Don't start.
-  const codex = codexHold(a.tool_name, a.args?.task, a.args?.cwd);
-  const preview = codex ?? approvalPreview(a.summary ?? "");
+  const preview = approvalPreview(a.summary ?? "");
   const who = preview.recipient;
-  const heading = codex
-    ? `Codex in ${codex.recipient}`
-    : who
-      ? `${preview.channel ?? "Message"} to ${who}`
-      : a.summary || "A message I want to send";
+  const heading = who ? `${preview.channel ?? "Message"} to ${who}` : a.summary || "A message I want to send";
   return (
     <div role="group" aria-label={`Held for your OK: ${heading}`} className="flex gap-3 border-b border-border py-3 last:border-b-0">
       <span className={cn("flex h-8 w-8 flex-none items-center justify-center rounded-sm [&_svg]:h-4 [&_svg]:w-4", TONE_CHIP.warn)}>
@@ -62,7 +55,7 @@ function HeldSend({
               {" · "}
               <Link
                 href={`/chat?c=${encodeURIComponent(a.conversation_id)}`}
-                className="font-medium text-text-secondary underline-offset-2 hover:underline"
+                className="relative font-medium text-text-secondary underline-offset-2 after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] hover:underline"
               >
                 Why I held it
               </Link>
@@ -76,10 +69,10 @@ function HeldSend({
         ) : null}
         <div className="mt-2 flex flex-wrap gap-2">
           <Button size="sm" variant="primary" loading={busy === "approve"} disabled={busy !== null} onClick={() => onDecide(a, "approve")}>
-            {codex ? "Start" : "Send"}
+            Send
           </Button>
           <Button size="sm" variant="secondary" loading={busy === "deny"} disabled={busy !== null} onClick={() => onDecide(a, "deny")}>
-            {codex ? "Don't start" : "Don't send"}
+            Don&apos;t send
           </Button>
         </div>
       </div>
@@ -87,7 +80,16 @@ function HeldSend({
   );
 }
 
-export function HeldSends({ hideWhenEmpty = false, label }: { hideWhenEmpty?: boolean; label?: string }) {
+export function HeldSends({
+  hideWhenEmpty = false,
+  label,
+  onCount,
+}: {
+  hideWhenEmpty?: boolean;
+  label?: string;
+  /** How many are held, once known and after each answer (WaitingOnYou). */
+  onCount?: (n: number) => void;
+}) {
   const { toast } = useToast();
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [busy, setBusy] = useState<Record<number, Decision>>({});
@@ -115,12 +117,7 @@ export function HeldSends({ hideWhenEmpty = false, label }: { hideWhenEmpty?: bo
         const decided = await decideApproval(a.id, d);
         setLoad((l) => (l.state === "ok" ? { state: "ok", rows: l.rows.filter((r) => r.id !== a.id) } : l));
         const who = approvalPreview(a.summary ?? "").recipient;
-        if (codexHold(a.tool_name, a.args?.task)) {
-          if (d === "deny") toast({ title: "Not started", tone: "neutral" });
-          else if (decided?.delivered === false)
-            toast({ title: "Codex didn't start", body: "The reason is in the thread.", tone: "bad" });
-          else toast({ title: "Started Codex", tone: "ok" });
-        } else if (d === "approve") {
+        if (d === "approve") {
           // "Sent" only on the server's word: the send tool's own reply
           // (a failed, held or duplicate send is delivered: false).
           if (decided?.delivered === false) {
@@ -146,6 +143,11 @@ export function HeldSends({ hideWhenEmpty = false, label }: { hideWhenEmpty?: bo
     },
     [toast],
   );
+
+  const heldCount = load.state === "ok" ? load.rows.length : null;
+  useEffect(() => {
+    if (heldCount !== null) onCount?.(heldCount);
+  }, [heldCount, onCount]);
 
   if (hideWhenEmpty && (load.state !== "ok" || load.rows.length === 0)) return null;
 

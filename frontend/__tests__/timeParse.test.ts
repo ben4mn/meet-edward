@@ -1,4 +1,4 @@
-// R/G red for the "in 58m" bug on the inbox and sidebar.
+// For the "in 58m" bug on the inbox and sidebar.
 //
 // lib/time.ts documents a contract: backends hand us UTC ISO strings
 // ending in Z. The conversations API does not honour it — it emits

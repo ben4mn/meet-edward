@@ -1,4 +1,4 @@
-"""Seams the web, browser and look tools share (2026-10-11).
+"""Seams the web, browser and look tools share.
 
 The toolset's failure type (``result.ToolFailure``) and the turn's policy
 (``policy.current_policy``) belong to the toolset core. These helpers use

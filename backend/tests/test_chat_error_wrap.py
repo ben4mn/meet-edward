@@ -117,7 +117,6 @@ async def test_chat_generate_emits_explanation_on_exception(monkeypatch):
         temperature=0.7,
         graph=None,
         attachments=None,
-        provider="openai",
     ):
         events_yielded.append(evt)
 

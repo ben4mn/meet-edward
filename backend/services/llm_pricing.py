@@ -1,8 +1,6 @@
-"""What a Claude call cost, in dollars — pure (2026-10-10).
+"""What a Claude call cost, in dollars — pure.
 
-Under ``EDWARD_LLM_PROVIDER=anthropic`` Edward pays per token from a
-prepaid balance instead of spending a weekly Codex window, so every call is
-priced from its ``usage`` and the daily cap (``services/llm_spend.py``)
+Edward pays per token from a prepaid balance, so every call is priced from its ``usage`` and the daily cap (``services/llm_spend.py``)
 adds the dollars up. Nothing here does I/O; ``price`` never raises.
 
 The usage fields, as the Messages API reports them:
@@ -64,7 +62,8 @@ class ModelPrice:
 
 def _card(inp: float, out: float, read: Optional[float] = None) -> Rates:
     """The standard multipliers: cache read 0.1x input, 5-minute write
-    1.25x, 1-hour write 2x (Opus 5.5 reads at 0.05x — pass ``read``)."""
+    1.25x, 1-hour write 2x (Opus and Sonnet 5.5 and 5.6 read at 0.05x —
+    pass ``read``)."""
     return Rates(inp, out, read if read is not None else inp * 0.1, inp * 1.25, inp * 2.0)
 
 
@@ -77,13 +76,18 @@ def _long(inp: float, out: float) -> Rates:
 
 
 PRICES: Dict[str, ModelPrice] = {
-    # The three Edward routes to.
-    "claude-opus-5-5": ModelPrice(_card(4.0, 20.0, read=0.20)),
-    "claude-sonnet-5-5": ModelPrice(_card(2.0, 10.0, read=0.20)),
+    # The three Edward routes to (docs, read 2026-12-21).
+    "claude-opus-5-6": ModelPrice(_card(4.0, 20.0, read=0.20)),
+    "claude-sonnet-5-6": ModelPrice(_card(2.0, 10.0, read=0.10)),
     "claude-haiku-5-5": ModelPrice(
         _card(0.10, 0.50), long=_card(0.50, 2.50), long_threshold=100_000,
     ),
-    # Server-side refusal fallbacks may serve an attempt on these.
+    # His coding sessions may run on it.
+    "claude-fable-5-2": ModelPrice(_card(8.0, 40.0, read=0.20)),
+    # Server-side refusal fallbacks may serve an attempt on these; the 5.5
+    # pair is also the way back for a route.
+    "claude-opus-5-5": ModelPrice(_card(4.0, 20.0, read=0.20)),
+    "claude-sonnet-5-5": ModelPrice(_card(2.0, 10.0, read=0.10)),  # 0.05x (docs; was 0.20 until 2026-11-23)
     "claude-opus-5": ModelPrice(_card(5.0, 25.0)),
     "claude-opus-4-8": ModelPrice(_card(5.0, 25.0)),
     "claude-sonnet-5": ModelPrice(_card(2.0, 10.0, read=0.20)),
@@ -337,6 +341,14 @@ def _price(model: Any, usage: Any, served_model: Any) -> Priced:
     searches = _count(_get(usage, "server_tool_use"), "web_search_requests")
     parts["web_search"] = searches * WEB_SEARCH_USD
     total = sum(parts.values())
+    if "/" in str(model or ""):  # vendor/model (``services/open_models``; nothing of services is imported here)
+        # Another host's model: what it billed is the price. The parts above
+        # are the dearest Claude's and say nothing about it.
+        charged = _get(usage, "cost")
+        if isinstance(charged, (int, float)) and not isinstance(charged, bool) and charged >= 0:
+            total, key, known = charged, str(model), True
+            parts = {p: 0.0 for p in PART_NAMES}
+            parts["output"] = charged
     return Priced(
         total=total, parts=parts, priced_as=key, known=known, tier=tier,
         input_tokens=totals.uncached, cache_read_tokens=totals.cache_read, cache_write_tokens=totals.cache_write,

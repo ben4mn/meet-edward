@@ -1,17 +1,4 @@
-"""Tests for services/widget_expression_service.py — the iPhone widget as
-Edward's expression space.
-
-Why (2026-09-02, Ellis): the widget only ever showed auto-generated "next 3
-events" content and nothing refreshed it proactively. Ellis wants Edward to
-own it — whatever Edward wants to say first, then the house at a glance.
-Timed doses appear only while someone is on a protocol (Biscuit is out of
-recovery as of 2026-09-02). The composed default is a floor: Edward
-may overwrite it with `update_widget` at any time, and his custom content
-is left alone for a while before the auto refresh resumes.
-
-Hub design rule 1 applies here too: window items (free-fed food) never
-render as overdue, and `needs_review` doses keep their badge.
-"""
+"""Tests for services/widget_expression_service.py — the iPhone widget as Edward's expression space."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -60,84 +47,52 @@ def _find(sections, type_, **match):
 
 
 class TestCompose:
-    def test_biscuit_timed_dose_overdue_shows_amber(self):
-        board = _board(biscuit_meds=[_med(status="overdue", minutes_late=25)],
-                       alerts=[{"pet": "Biscuit", "item": "Carprofen", "minutes_late": 25}])
-        out = compose_widget_sections(board=board, attention=None, now=NOW)
-        biscuit = _find(out["sections"], "list", role="doses")
-        assert biscuit is not None
-        row = biscuit["items"][0]
-        assert "Carprofen" in row["label"] and "25m late" in row["detail"]
-        assert row["icon"] == "⚠️"
-        assert out["theme"]["accentColor"] == "#f5a524"   # amber = something is actually late
 
-    def test_window_items_never_overdue_on_widget(self):
-        board = _board(feedings={"am": {"done": False, "overdue": False}, "pm": {"done": False, "overdue": False}})
-        out = compose_widget_sections(board=board, attention=None, now=NOW)
-        text = str(out)
-        assert "late" not in text.lower()
-        assert out["theme"]["accentColor"] != "#f5a524"
+    def test_a_late_dose_never_reaches_the_widgets_fallback_card(self):
+        out = compose_widget_sections(attention=None, now=NOW)
+        text = str(out).lower()
+        for word in ("dose", "late", "bowl", "Carprofen", "biscuit", "am ✓"):
+            assert word not in text
+        assert _find(out["sections"], "list", role="doses") is None
+        assert _find(out["sections"], "header", role="doses-header") is None
+        assert _find(out["sections"], "stats_row", role="bowls") is None
+        assert out["theme"]["accentColor"] != "#f5a524"   # Nothing on it can be late
+        assert "late" not in out["subtitle"].lower()
 
-    def test_missed_dose_is_shown_but_not_alarming(self):
-        board = _board(biscuit_meds=[_med(status="missed", minutes_late=300)])
-        out = compose_widget_sections(board=board, attention=None, now=NOW)
-        row = _find(out["sections"], "list", role="doses")["items"][0]
-        assert "missed" in row["detail"].lower()
-        assert out["theme"]["accentColor"] != "#f5a524"
+    def test_the_composer_takes_no_board(self):
+        import inspect
 
-    def test_needs_review_badge_survives(self):
-        board = _board(biscuit_meds=[_med(needs_review=True)])
-        out = compose_widget_sections(board=board, attention=None, now=NOW)
-        row = _find(out["sections"], "list", role="doses")["items"][0]
-        assert "?" in row["label"]
-
-    def test_given_dose_shows_who_and_when(self):
-        med = _med(status="given", by="Rowan")
-        med["at_local"] = "6:02p"
-        out = compose_widget_sections(board=_board(biscuit_meds=[med]), attention=None, now=NOW)
-        row = _find(out["sections"], "list", role="doses")["items"][0]
-        assert row["icon"] == "✅" and "Rowan" in row["detail"] and "6:02p" in row["detail"]
+        assert "board" not in inspect.signature(compose_widget_sections).parameters
 
     def test_compose_prefers_edwards_line_when_present(self):
-        out = compose_widget_sections(board=_board(biscuit_meds=[_med()]), attention=None, now=NOW, edwards_line="Storm rolling in at 9; walk Biscuit early.")
+        out = compose_widget_sections(attention=None, now=NOW, edwards_line="Storm rolling in at 9; walk Biscuit early.",
+                                      upcoming=[{"label": "Dentist", "detail": "Sep 3, 9:00 am", "icon": "calendar"}])
         text = _find(out["sections"], "text", role="edward")
         assert text is not None and "walk Biscuit early" in text["content"]
-        assert out["sections"].index(text) < out["sections"].index(_find(out["sections"], "list", role="doses"))
+        assert out["sections"].index(text) < out["sections"].index(_find(out["sections"], "list", role="upcoming"))
 
     def test_no_edwards_line_gives_a_quiet_default(self):
-        out = compose_widget_sections(board=_board(), attention=None, now=NOW)
+        out = compose_widget_sections(attention=None, now=NOW)
         assert _find(out["sections"], "text", role="edward") is None
         assert out["subtitle"]
 
-    def test_no_timed_doses_means_no_dose_section_at_all(self):
-        """Biscuit is out of recovery: with nothing on a protocol the widget
-        is Edward's line + bowls, not an empty medical panel."""
-        out = compose_widget_sections(board=_board(), attention=None, now=NOW)
-        assert _find(out["sections"], "list", role="doses") is None
-        assert _find(out["sections"], "header", role="doses-header") is None
-        assert _find(out["sections"], "stats_row", role="bowls") is not None
+    def test_with_nothing_else_it_shows_owners_upcoming_events(self):
+        """What the no-state default card shows is the floor here too."""
+        items = [{"label": "Dentist", "detail": "Sep 3, 9:00 am", "icon": "calendar"},
+                 {"label": "Call Mom", "detail": "Sep 3, 6:00 pm", "icon": "calendar"}]
+        out = compose_widget_sections(attention=None, now=NOW, upcoming=items)
+        assert _find(out["sections"], "header", title="Upcoming") is not None
+        assert _find(out["sections"], "list", role="upcoming")["items"] == items
 
-    def test_dose_rows_name_the_pet(self):
-        out = compose_widget_sections(board=_board(biscuit_meds=[_med()]), attention=None, now=NOW)
-        assert _find(out["sections"], "list", role="doses")["items"][0]["label"].startswith("Biscuit · ")
-
-    def test_feedings_row_summarises_bowls(self):
-        out = compose_widget_sections(board=_board(), attention=None, now=NOW)
-        stats = _find(out["sections"], "stats_row", role="bowls")
-        labels = {s["label"]: s["value"] for s in stats["stats"]}
-        assert labels["Biscuit"] == "AM ✓ · PM –"
-        assert labels["Maple"] == "AM ✓ · PM –"
-
-    def test_next_due_appears_when_nothing_is_late(self):
-        out = compose_widget_sections(board=_board(biscuit_meds=[_med(status="due", at_time="18:00")]), attention=None, now=NOW)
-        row = _find(out["sections"], "list", role="doses")["items"][0]
-        assert "18:00" in row["detail"] or "6:00" in row["detail"]
+    def test_no_upcoming_means_no_empty_header(self):
+        out = compose_widget_sections(attention=None, now=NOW, upcoming=[])
+        assert _find(out["sections"], "header", title="Upcoming") is None
 
     def test_sections_fit_the_large_widget(self):
-        board = _board(biscuit_meds=[_med(f"Med{i}") for i in range(8)])
-        out = compose_widget_sections(board=board, attention=None, now=NOW, edwards_line="x")
-        biscuit = _find(out["sections"], "list", role="doses")
-        assert len(biscuit["items"]) <= 3
+        items = [{"label": f"E{i}", "detail": "soon", "icon": "calendar"} for i in range(8)]
+        out = compose_widget_sections(attention=None, now=NOW, edwards_line="x", upcoming=items,
+                                      calendar_lines=["a", "b", "c"])
+        assert len(_find(out["sections"], "list", role="upcoming")["items"]) <= 3
         assert len(out["sections"]) <= 7
 
 
@@ -160,10 +115,6 @@ class TestShouldAutoRefresh:
 
 @pytest.mark.integration
 class TestStaleScript:
-    """Regression (2026-09-03): a raw Scriptable script Edward set on Aug 23
-    silently overrode every refresh, so the phone kept showing 'Biscuit
-    recovery' twelve days later. A script is custom content like any other:
-    honoured for CUSTOM_HOLD_HOURS, then replaced by the composed widget."""
 
     async def _seed(self, updated_at, script="// old"):
         from sqlalchemy import update
@@ -190,7 +141,8 @@ class TestStaleScript:
         assert out is not None
         async with database.async_session() as session:
             row = (await session.execute(select(WidgetStateModel))).scalar_one()
-        assert row.script is None and row.updated_by == "system" and "bowls" in (row.sections or "")
+        assert row.script is None and row.updated_by == "system"
+        assert "bowls" not in (row.sections or "") and "dose" not in (row.sections or "").lower()
 
     async def test_fresh_script_is_left_alone(self, clean_db, monkeypatch):
         from services import hub_service, widget_expression_service as wes
@@ -222,4 +174,26 @@ class TestStaleScript:
             token = w.json()["token"]
             r = await client.get(f"/api/widget?token={token}")
         body = r.json()
-        assert body.get("script") in (None, "") and any(s.get("role") == "bowls" for s in body["sections"])
+        assert body.get("script") in (None, "") and body["updated_by"] == "system"
+        assert not any(s.get("role") in ("bowls", "doses", "doses-header") for s in body["sections"])
+
+    async def test_a_late_dose_on_the_hub_never_reaches_the_stored_widget(self, clean_db, monkeypatch):
+        """The hub keeps its board and its alert; the widget's fallback card does not repeat it."""
+        import json
+        from sqlalchemy import select
+        from services import database, hub_service, widget_expression_service as wes
+        from services.database import WidgetStateModel
+
+        async def fake_board():
+            return _board(biscuit_meds=[_med(status="overdue", minutes_late=25)],
+                          alerts=[{"pet": "Biscuit", "item": "Carprofen", "minutes_late": 25}])
+
+        monkeypatch.setattr(hub_service, "get_board", fake_board)
+        out = await wes.refresh_widget_expression("manual", force=True)
+        assert out is not None
+        async with database.async_session() as session:
+            row = (await session.execute(select(WidgetStateModel))).scalar_one()
+        stored = (row.sections or "") + (row.subtitle or "") + (row.theme or "")
+        for word in ("Carprofen", "late", "bowls", "doses", "AM ✓"):
+            assert word not in stored
+        assert json.loads(row.theme)["accentColor"] != "#f5a524"

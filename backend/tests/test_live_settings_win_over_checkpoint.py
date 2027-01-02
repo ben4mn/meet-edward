@@ -1,14 +1,4 @@
-"""Live settings must win over what a thread checkpointed on an earlier turn.
-
-Incident (2026-09-05): settings.model had been gpt-6-astra for weeks, but
-both chat paths did ``model = existing.values.get("model", model)`` — the
-checkpoint's stale ``gpt-5.4`` beat the live value on every long-lived
-thread (724 of 1806, including every heartbeat contact thread and
-``edward-surfaces``). When Codex retired gpt-5.4 those threads all started
-failing with HTTP 400, so Ellis's @edward ping went unanswered and the
-expression pulse fell back to the composed widget. Same bug class hits the
-system prompt: prompt edits never reached an existing thread either.
-"""
+"""Live settings must win over what a thread checkpointed on an earlier turn."""
 
 from __future__ import annotations
 

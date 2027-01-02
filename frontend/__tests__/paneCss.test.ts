@@ -1,12 +1,10 @@
-// R/G red for Edward's CSS state machine (the Pane section of globals.css).
+// The Pane section of globals.css.
 //
-// The character's behaviour lives in CSS driven by data attributes that
-// PaneSvg and useEdwardLife set: data-mood, data-beat, data-gaze /
-// data-glance, data-blink, .is-live, .pane-static. These tests pin the
-// contract the design system states (§4 and §7):
-//   * only the live Edward breathes, and mood loops run only on him;
-//   * beats are ≤1s and animate nothing but transform / opacity / fill;
-//   * reduced motion stops every loop and leaves readable static poses;
+// His motion is his clay body's (__tests__/edwardBody.test.ts). What is left in CSS is his still: the fade to the
+// canvas, its beats as other pictures, the mirror. These pin the design system's rules for it (§4 and §7):
+//   * no keyframes and no loops: nothing in CSS moves him;
+//   * every transition is opacity only, at most 120 ms;
+//   * reduced motion keeps readable poses (the canvas never mounts there);
 //   * .pane-static is fully still;
 //   * no [class*=] selectors.
 
@@ -14,7 +12,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-import { BEAT_MS, BEATS, MOODS } from "../lib/edwardMood.ts";
+import { BEATS } from "../lib/edwardMood.ts";
 
 const globalsCss = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 
@@ -93,182 +91,77 @@ function outsideMedia(css: string): string {
 
 describe("pane section", () => {
   it("is delimited so other agents can leave it alone", () => {
-    paneSection();
+    assert.ok(paneSection().length > 0);
   });
 
   it("has no [class*=] selectors", () => {
-    assert.ok(!/\[class\*=/.test(paneSection()));
-  });
-
-  it("styles every non-idle mood", () => {
-    const css = paneSection();
-    for (const mood of MOODS) {
-      if (mood === "idle") continue;
-      assert.ok(css.includes(`[data-mood="${mood}"]`), `no rules for mood ${mood}`);
-    }
-  });
-
-  it("styles every beat", () => {
-    const css = paneSection();
-    for (const beat of BEATS) {
-      assert.ok(css.includes(`[data-beat="${beat}"]`), `no rules for beat ${beat}`);
-    }
-  });
-
-  it("styles blinks and all four gaze directions", () => {
-    const css = paneSection();
-    assert.ok(css.includes("[data-blink]"));
-    for (const g of ["left", "right", "up", "down"]) {
-      assert.ok(css.includes(`[data-gaze="${g}"]`), `no gaze ${g}`);
-    }
+    assert.doesNotMatch(paneSection(), /\[class\*=/);
   });
 });
 
-describe("loops", () => {
-  it("only the live Edward runs an infinite animation", () => {
+describe("no motion in CSS", () => {
+  it("declares no keyframes and runs no animation", () => {
+    const css = paneSection();
+    assert.equal(keyframes(css).size, 0);
+    assert.doesNotMatch(outsideMedia(css), /animation\s*:/);
+  });
+
+  it("every transition is an opacity fade of at most 120 ms", () => {
     for (const [sel, body] of rules(outsideMedia(paneSection()))) {
-      if (!/infinite/.test(body)) continue;
-      for (const s of sel.split(",")) {
-        assert.ok(s.includes(".is-live"), `"${s.trim()}" loops without .is-live`);
-      }
+      const t = body.match(/transition\s*:\s*([^;]+);/);
+      if (!t || t[1].trim() === "none") continue;
+      assert.match(t[1], /^opacity\s+(\d+)ms/, sel);
+      assert.ok(Number(t[1].match(/(\d+)ms/)![1]) <= 120, sel);
     }
   });
 
-  it("he breathes at 5.2s", () => {
-    const breath = rules(paneSection()).find(
-      ([sel, body]) => sel.includes(".is-live") && /robot-upper/.test(sel) && /animation:/.test(body),
-    );
-    assert.ok(breath, "no breathing rule on .is-live .robot-upper");
-    assert.ok(/5\.2s/.test(breath![1]));
+  it("only transform, opacity, overflow and the picture change by state", () => {
+    for (const [sel, body] of rules(outsideMedia(paneSection()))) {
+      if (!/\[data-|\.face-left|\.pane-static/.test(sel)) continue;
+      for (const decl of body.split(";").map((d) => d.trim()).filter(Boolean)) {
+        assert.match(decl, /^(opacity|transform|overflow|transition|background-image)\s*:/, `${sel} { ${decl} }`);
+      }
+    }
   });
 });
 
-describe("motion budget", () => {
-  const frames = keyframes(paneSection());
-
-  it("keyframes animate only transform, opacity and fill", () => {
-    assert.ok(frames.size > 0, "no keyframes found");
-    for (const [name, body] of frames) {
-      const props = [...body.matchAll(/([a-z-]+)\s*:/g)].map((m) => m[1]);
-      for (const p of props) {
-        assert.ok(
-          ["transform", "opacity", "fill"].includes(p),
-          `@keyframes ${name} animates ${p}`,
-        );
-      }
-    }
+describe("the poster hands over to the canvas", () => {
+  it("fades the poster out once the canvas has drawn, and the canvas in", () => {
+    const css = paneSection();
+    assert.match(css, /\.pane-avatar\[data-alive="ready"\] > \.pane-still \{ opacity: 0; \}/);
+    assert.match(css, /\.pane-avatar\[data-alive="ready"\] > \.pane-alive \{ opacity: 1; \}/);
+    assert.match(css, /\.pane-avatar > \.pane-alive \{[^}]*opacity: 0;/);
   });
 
-  it("every beat's animations finish within BEAT_MS", () => {
-    const css = outsideMedia(paneSection());
-    for (const beat of BEATS) {
-      const blocks = rules(css).filter(([sel]) => sel.includes(`[data-beat="${beat}"]`));
-      const anims = blocks.filter(([, b]) => /animation:/.test(b));
-      assert.ok(anims.length > 0, `beat ${beat} has no animation`);
-      for (const [sel, body] of anims) {
-        const decl = body.match(/animation:\s*([^;]+)/)![1];
-        const times = [...decl.matchAll(/([\d.]+)(ms|s)\b/g)].map((m) =>
-          m[2] === "s" ? Number(m[1]) * 1000 : Number(m[1]),
-        );
-        const total = times.slice(0, 2).reduce((a, b) => a + b, 0); // duration + delay
-        assert.ok(
-          total <= BEAT_MS[beat],
-          `${sel} runs ${total}ms, over ${beat}'s ${BEAT_MS[beat]}ms`,
-        );
-        assert.ok(!/infinite/.test(decl), `${sel} loops`);
-      }
-    }
+  it("the bust clips the canvas to head and shoulders", () => {
+    assert.match(paneSection(), /\.pane-avatar\[data-variant="bust"\] \{ overflow: hidden; \}/);
+  });
+});
+
+describe("his still's beats", () => {
+  it("every beat has a picture", () => {
+    const css = paneSection();
+    for (const b of BEATS) assert.match(css, new RegExp(`\\[data-beat="${b}"\\]`), b);
   });
 });
 
 describe("reduced motion", () => {
-  it("stops every pane animation", () => {
-    const rm = reducedMotionBlock(paneSection());
-    assert.ok(/\.pane-avatar\s+\*[^{]*\{[^}]*animation:\s*none\s*!important/.test(rm));
-  });
-
-  it("keeps readable static poses (thinking, acted, wave)", () => {
-    const rm = reducedMotionBlock(paneSection());
-    assert.ok(rm.includes(`[data-mood="think"]`), "no static thinking pose");
-    assert.ok(rm.includes(`[data-beat="acted"]`), "no static acted pose");
-    assert.ok(rm.includes(`[data-beat="wave"]`), "no static wave pose");
+  it("stops any animation and caps every transition at 120 ms", () => {
+    const block = reducedMotionBlock(paneSection());
+    assert.match(block, /animation: none !important/);
+    assert.match(block, /transition-duration: 120ms !important/);
   });
 });
 
 describe("still avatars", () => {
-  it(".pane-static turns off every animation and transition", () => {
-    const hit = rules(paneSection()).find(
-      ([sel, body]) =>
-        sel.includes(".pane-static") && /animation:\s*none/.test(body) && /transition:\s*none/.test(body),
-    );
-    assert.ok(hit, "no .pane-static rule");
+  it(".pane-static has no transitions at all", () => {
+    assert.match(paneSection(), /\.pane-avatar\.pane-static \*,\s*\.pane-avatar\.pane-static > \.pane-still \{ transition: none; \}/);
   });
 });
 
 describe("drawing contract", () => {
-  it("face-left mirrors only the outer svg (a bust nests one, which would flip back)", () => {
-    const css = paneSection();
-    assert.ok(/\.pane-avatar\.face-left\s*>\s*svg/.test(css), "no .face-left > svg rule");
-    assert.ok(!/\.pane-avatar\.face-left\s+svg/.test(css), "a descendant face-left rule double-flips the bust");
-  });
-
-  it("paints the icon's palette through tokens", () => {
-    const css = paneSection();
-    assert.ok(/--pane-shell:\s*#e9e4d8/i.test(css), "cream shell");
-    assert.ok(/--pane-shade:\s*#c9c3b4/i.test(css), "underside");
-    assert.ok(/--pane-visor:\s*#20262f/i.test(css), "visor");
-  });
-
-  it("light mode outlines him so the cream never vanishes on white", () => {
-    const css = paneSection();
-    const base = rules(css).find(([sel]) => sel.split(",").some((s) => s.trim() === ".pane-avatar"));
-    assert.ok(base && /--pane-outline:\s*rgba/.test(base[1]), "no light outline on .pane-avatar");
-    assert.ok(/\.dark\s+\.pane-avatar[^{]*\{[^}]*--pane-outline/.test(css), "dark mode must restate the outline");
-  });
-
-  it("the antenna tip is his trust light: amber waiting on Ellis or resting, grey offline", () => {
-    const css = paneSection();
-    for (const mood of ["attention", "resting", "offline"]) {
-      const hit = rules(css).find(
-        ([sel, body]) => sel.includes(`[data-mood="${mood}"]`) && /--pane-tip:/.test(body),
-      );
-      assert.ok(hit, `${mood} does not recolour the tip`);
-    }
-  });
-
-  it("the mouth follows --mouth when lip-synced and the listening ring follows --level", () => {
-    const css = paneSection();
-    assert.ok(/\[data-lipsync\][^{]*\{[^}]*var\(--mouth/.test(css), "no --mouth lip-sync rule");
-    assert.ok(/\[data-mood="listen"\][^{]*robot-antenna-ring[^{]*\{[^}]*var\(--level/.test(css), "no --level ring rule");
-  });
-
-  it("offline never breathes, even when live", () => {
-    const css = outsideMedia(paneSection());
-    const hit = rules(css).find(
-      ([sel, body]) =>
-        sel.includes('[data-mood="offline"]') && /robot-upper/.test(sel) && /animation:\s*none/.test(body),
-    );
-    assert.ok(hit, "an offline Edward still breathes");
-  });
-});
-
-describe("the wave", () => {
-  it("swaps the hanging hand for the raised arm and back, inside the beat", () => {
-    const css = outsideMedia(paneSection());
-    const base = rules(css).find(
-      ([sel, body]) => sel.split(",").some((s) => s.trim() === ".pane-avatar .robot-wave-arm") && /opacity:\s*0/.test(body),
-    );
-    assert.ok(base, "the raised arm must be hidden at rest");
-    for (const part of ["robot-wave-arm", "robot-arm-r"]) {
-      const hit = rules(css).find(
-        ([sel, body]) => sel.includes('[data-beat="wave"]') && sel.includes(`.${part}`) && /animation:/.test(body),
-      );
-      assert.ok(hit, `wave does not animate .${part}`);
-    }
-  });
-
-  it("reduced motion holds the raised arm up", () => {
-    const rm = reducedMotionBlock(paneSection());
-    assert.ok(/\[data-beat="wave"\]\s*\.robot-wave-arm\s*\{[^}]*opacity:\s*1/.test(rm));
+  it("face-left mirrors only his still: the live one turns round", () => {
+    assert.match(paneSection(), /\.pane-avatar\.face-left > \.pane-still \{ transform: scaleX\(-1\); \}/);
+    assert.doesNotMatch(paneSection(), /face-left[^{]*pane-alive/);
   });
 });

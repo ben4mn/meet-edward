@@ -1,7 +1,7 @@
-// What the live-voice mic says when it can't start (L14, 2026-09-27
-// follow-ups). getUserMedia's errors reached Ellis as "No microphone found."
-// and "Microphone permission denied…" — not Edward's voice. They are first
-// person and say what to do; anything unrecognised passes through unchanged.
+// What the live-voice mic says when it can't start. getUserMedia's errors
+// reached Ellis as "No microphone found." and "Microphone permission denied…" —
+// not Edward's voice. They are first person and say what to do; anything
+// unrecognised passes through unchanged.
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { act, cleanup, renderHook } from "@testing-library/react";
@@ -44,10 +44,10 @@ describe("micErrorMessage", () => {
   });
 });
 
-// micErrorMessage alone proved nothing about what Ellis reads: put the old
-// inline branch back in the hook's catch and every test above still passed
-// — and since those strings name the microphone too, the headline would
-// still read "I can't hear you" (2026-09-27 review). This drives the hook.
+// MicErrorMessage alone proved nothing about what Ellis reads: put the old
+// inline branch back in the hook's catch and every test above still passed — and
+// since those strings name the microphone too, the headline would still read "I
+// can't hear you". This drives the hook.
 describe("useMicStream says a failed start in Edward's words", () => {
   const before = Object.getOwnPropertyDescriptor(globalThis.navigator, "mediaDevices");
   afterEach(() => {

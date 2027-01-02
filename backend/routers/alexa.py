@@ -15,43 +15,34 @@ from typing import Optional
 router = APIRouter()
 
 
-# ADAPT: SECURITY GAP — inbound Alexa requests are not signature-verified; only the skill id is checked.
-#   How it works here: this public route trusts any POST whose body carries ALEXA_SKILL_ID, and an Alexa
-#   turn counts as the owner speaking; the skill id is not a secret, so anyone who learns it and the URL
-#   can run a turn as the owner. The original host relied on the URL staying private.
+# ADAPT: an Alexa turn counts as the owner speaking.
+#   How it works here: every request is verified the way Amazon requires (services/alexa_skill_verify.py),
+#   so only your own skill gets in, but Alexa does not say who is talking: anyone near the Echo speaks as
+#   the owner.
 #   To adapt: leave ALEXA_SKILL_ID unset unless you use the skill (the route answers 503), or ask Claude to
-#   add Amazon's request verification (the SignatureCertChainUrl certificate chain, the Signature-256
-#   header over the raw body, and a 150-second timestamp window) before process_alexa_request.
+#   pass turn_source="hub_voice" in services/alexa_service.py, which runs the turn as someone in the home.
 @router.post("/alexa")
 async def alexa_webhook(request: Request):
     """
     Handle incoming Alexa skill requests.
 
-    Validates the skill ID and processes LaunchRequest, IntentRequest,
-    and SessionEndedRequest types.
+    Verifies the request (certificate chain, signature, timestamp, skill id, replay), then
+    processes LaunchRequest, IntentRequest and SessionEndedRequest.
     """
-    from services.alexa_service import (
-        is_configured,
-        validate_skill_id,
-        process_alexa_request,
-    )
+    from routers.webhooks import read_capped
+    from services import alexa_service, alexa_skill_verify
 
-    if not is_configured():
-        return JSONResponse(
-            status_code=503,
-            content={"error": "Alexa skill not configured"},
-        )
-
-    body = await request.json()
-
-    if not validate_skill_id(body):
-        return JSONResponse(
-            status_code=403,
-            content={"error": "Invalid skill ID"},
-        )
-
-    response = await process_alexa_request(body)
-    return JSONResponse(content=response)
+    if not alexa_service.is_configured():
+        return JSONResponse(status_code=503, content={"error": "Alexa skill not configured"})
+    raw = await read_capped(request)
+    if raw is None:
+        return JSONResponse(status_code=413, content={"error": "Request body too large"})
+    try:
+        body = await alexa_skill_verify.verify(dict(request.headers), raw, skill_id=alexa_service.ALEXA_SKILL_ID)
+    except alexa_skill_verify.Rejected as exc:
+        print(f"[alexa] refused an unverified request: {exc}")
+        return JSONResponse(status_code=400, content={"error": "Request could not be verified"})
+    return JSONResponse(content=await alexa_service.process_alexa_request(body))
 
 
 @router.get("/alexa/status")

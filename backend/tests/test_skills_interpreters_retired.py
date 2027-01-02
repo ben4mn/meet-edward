@@ -1,4 +1,4 @@
-"""The four sandbox skills after the computer (AREA 2, 2026-10-11): the
+"""The four sandbox skills after the computer: the
 Python, JavaScript and SQL sandboxes are gone (Edward has a real shell),
 so their rows report "retired — use bash" without importing anything; the
 Shell/Bash row reports Edward's computer (``services.computer.status``)
@@ -62,7 +62,7 @@ def test_shell_without_the_computer_module(monkeypatch):
     assert st["status"] == "connected" and "bash" in st["status_message"]
 
 
-# ── The real computer (area 2 integration, 2026-10-11) ────────────────────
+# ── The real computer ────────────────────
 # The fakes above guessed the shape of ``computer.status()``; these pin the
 # real module's answer to what the Settings row reads.
 

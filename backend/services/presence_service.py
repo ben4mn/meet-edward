@@ -10,6 +10,7 @@ Edward runs on the first computer that reports itself.
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -35,13 +36,15 @@ from services.presence_logic import (
     parse_hid_idle_seconds,
 )
 
-# The host Mac's own probe. The id is stored in presence_beacons (and the
-# tests use it), so it keeps its historical name on any Mac.
-LOCAL_MAC_DEVICE_ID = "mac-mini-backend"
+# The host Mac's own probe.
+LOCAL_MAC_DEVICE_ID = "host-mac"
 LOCAL_PROBE_INTERVAL_SECONDS = 30
 _ATTENTION_CACHE_TTL = 5.0
 
 _registry: Dict[str, Beacon] = {}
+#: the owner's names for their devices, by device_id (presence_beacons.alias): they win
+#: over the name a device reports. Filled from the table as devices beacon.
+_aliases: Dict[str, Optional[str]] = {}
 _probe_task: Optional[asyncio.Task] = None
 _attention_cache: tuple[float, Optional[AttentionState]] = (0.0, None)
 
@@ -56,13 +59,18 @@ async def _persist_beacon(beacon: Beacon) -> None:
     async with async_session() as session:
         row = await session.get(PresenceBeaconModel, beacon.device_id)
         if row is None:
-            row = PresenceBeaconModel(device_id=beacon.device_id)
+            from services import device_service
+
+            row = PresenceBeaconModel(device_id=beacon.device_id, kind=beacon.kind)
+            await device_service.new_row_facts(session, row)
             session.add(row)
+        _aliases[beacon.device_id] = row.alias
         row.device_name = beacon.device_name
         row.kind = beacon.kind
         row.state = beacon.state
         row.idle_seconds = beacon.idle_seconds
         row.app = beacon.app
+        row.account = beacon.account
         row.capabilities = ",".join(sorted(beacon.capabilities)) or None
         row.last_seen_at = beacon.last_seen_at.replace(tzinfo=None)
         # The same beacon refreshes the device's push subscription: the
@@ -83,17 +91,65 @@ async def record_beacon(payload: Dict[str, Any], *, now: Optional[datetime] = No
     """Normalise, register in memory, then write through (best effort)."""
     global _attention_cache
     beacon = normalize_beacon(payload, now or _now())
-    _registry[beacon.device_id] = beacon
+    _registry[beacon.device_id] = _named(beacon)
     _attention_cache = (0.0, None)
     try:
         await _persist_beacon(beacon)
     except Exception as exc:  # noqa: BLE001 — memory copy is the live one
         print(f"[presence] persist failed for {beacon.device_id}: {exc}")
-    return beacon
+    _registry[beacon.device_id] = _named(beacon)
+    return _registry[beacon.device_id]
+
+
+def _named(beacon: Beacon) -> Beacon:
+    from dataclasses import replace
+
+    alias = _aliases.get(beacon.device_id)
+    return replace(beacon, device_name=alias) if alias else beacon
+
+
+async def set_alias(device_id: str, alias: Optional[str]) -> bool:
+    """The owner names a device ("Work MacBook Pro"); None goes back to its own name.
+    False when no such device has ever beaconed."""
+    alias = (alias or "").strip()[:120] or None
+    async with async_session() as session:
+        row = await session.get(PresenceBeaconModel, device_id)
+        if row is None:
+            return False
+        row.alias = alias
+        await session.commit()
+        reported = row.device_name
+    _aliases[device_id] = alias
+    if device_id in _registry:
+        from dataclasses import replace
+
+        _registry[device_id] = replace(_registry[device_id], device_name=alias or reported or device_id)
+    return True
 
 
 def list_beacons() -> list[Beacon]:
     return list(_registry.values())
+
+
+async def where_owner_is(now: Optional[datetime] = None, *, places: bool = True) -> Optional[str]:
+    """One line on the owner's surfaces: which is in use, who is signed in, and where
+    each is when it shares that (presence_logic.where_line); None when nothing
+    is known or anything fails — never costs a turn. Every turn of theirs carries
+    it, so all his runs see the same picture; the rest is ``devices``."""
+    try:
+        from services import device_service
+        from services.presence_logic import where_line
+
+        now, live = now or _now(), {b.device_id: b for b in list_beacons()}
+        try:
+            # The table too: after a restart a machine that is asleep is still known.
+            stored, spots = await asyncio.wait_for(device_service.owners_beacons(), timeout=3)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[presence] device record unread: {exc}")
+            stored, spots = {}, {}
+        return where_line(list({**stored, **live}.values()), now, spots if places else None)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def owner_at_mini(now: Optional[datetime] = None) -> bool:
@@ -184,6 +240,17 @@ def _read_hid_idle_output() -> str:
     ).stdout
 
 
+def _console_account() -> Optional[str]:
+    """The account signed in at this Mac's own screen; None at the login window."""
+    import pwd
+
+    try:
+        entry = pwd.getpwuid(os.stat("/dev/console").st_uid)
+    except (OSError, KeyError):
+        return None
+    return None if entry.pw_uid == 0 else entry.pw_name
+
+
 async def probe_local_mac_once(*, now: Optional[datetime] = None) -> Optional[Beacon]:
     try:
         out = await asyncio.to_thread(_read_hid_idle_output)
@@ -199,6 +266,7 @@ async def probe_local_mac_once(*, now: Optional[datetime] = None) -> Optional[Be
         "kind": "mac",
         "state": "active" if idle < ACTIVE_IDLE_MAX_SECONDS else "idle",
         "idle_seconds": idle,
+        "account": _console_account(),
     }
     return await record_beacon(payload, now=now)
 

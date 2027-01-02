@@ -1,12 +1,4 @@
-"""What a turn did, captured for the thought journal (2026-09-25).
-
-A journal entry is built from records, not from the model's say-so: the
-tool executors note every call in the journal's action set on the turn
-(``TurnRecord.actions``: name, bounded args, result head, ok, held), and
-the loops note the reasoning summaries the Codex adapter returns
-(``TurnRecord.reasoning``). Capture is bookkeeping: it never raises into a
-turn.
-"""
+"""What a turn did, captured for the thought journal."""
 
 from __future__ import annotations
 
@@ -19,7 +11,7 @@ from tests.fixtures.tool_loop import FakeGraph, FakeTool, ai, base_kwargs, call,
 
 
 def _rec(source="mind"):
-    return tl.TurnRecord.start(conversation_id="edward-mind", source=source, model="m", provider="openai")
+    return tl.TurnRecord.start(conversation_id="edward-mind", source=source, model="m")
 
 
 def _reasoning(*texts, rid="r1"):

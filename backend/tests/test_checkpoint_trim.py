@@ -1,10 +1,4 @@
-"""``_trim_checkpoint_history`` must actually reach the checkpoint.
-
-2026-09-14: zero "trimmed N stale messages" lines in the whole backend log
-since the trim was added on 2026-09-12 — every call failed with LangGraph's
-"Ambiguous update, specify as_node", so every thread kept its full history
-on disk (edward-surfaces: 2,042 messages, 1.38 GB of blob versions).
-"""
+"""``_trim_checkpoint_history`` must actually reach the checkpoint."""
 
 from __future__ import annotations
 

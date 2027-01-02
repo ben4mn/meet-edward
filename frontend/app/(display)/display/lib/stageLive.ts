@@ -9,8 +9,7 @@
 import { formatClock } from "@/lib/time";
 
 import { isAllDayEvent, nextUpEvent } from "./calendarDay";
-import type { HeartbeatEvent } from "./displayApi";
-import type { CalendarEvent } from "./types";
+import type { CalendarEvent, ListeningEvent, WorkingResponse } from "./types";
 
 // new Date(iso), not parseIso: apple-mcp's times can be naive local ones.
 function clock(iso: string, tz: string): string {
@@ -61,8 +60,15 @@ export function calendarStageView(events: readonly CalendarEvent[], now: Date, t
   };
 }
 
-/** What Listening did with a message, in plain words (never triage's). */
-export function listeningWord(status: string | null | undefined): { word: string; tone: "warn" | "mute" } {
+/**
+ * What Listening did with a message, in the owner's words (never triage's). Only
+ * one that still waits on him is amber: `waits` is the backend's
+ * (services/stage_facts.py::listening), Today's own rule.
+ */
+export function listeningWord(status: string | null | undefined, waits: boolean): { word: string; tone: "warn" | "mute" } {
+  if (!waits && (status === "escalated" || status === "mention" || status === "calendar_urgent")) {
+    return { word: "seen", tone: "mute" };
+  }
   switch (status) {
     case "escalated":
       return { word: "needs you", tone: "warn" };
@@ -91,9 +97,9 @@ export interface ListeningRow {
   tone: "warn" | "mute";
 }
 
-export function listeningRows(events: readonly HeartbeatEvent[], tz: string): ListeningRow[] {
+export function listeningRows(events: readonly ListeningEvent[], tz: string): ListeningRow[] {
   return events.map((e) => {
-    const { word, tone } = listeningWord(e.triage_status);
+    const { word, tone } = listeningWord(e.triage_status, e.waits);
     return {
       id: e.id,
       who: e.contact_name || e.sender || e.source,
@@ -103,4 +109,93 @@ export function listeningRows(events: readonly HeartbeatEvent[], tz: string): Li
       tone,
     };
   });
+}
+
+/** A listener's name in the owner's words (never the raw source id). */
+const SOURCE_LABELS: Record<string, string> = {
+  imessage: "Messages",
+  sms: "Messages",
+  gmail: "Gmail",
+  mail: "Mail",
+  email: "Mail",
+  whatsapp: "WhatsApp",
+  calendar: "Calendar",
+  twilio: "Texts to Edward",
+};
+
+function sourceLabel(source: string): string {
+  const key = (source || "").toLowerCase();
+  if (SOURCE_LABELS[key]) return SOURCE_LABELS[key];
+  const words = key.replace(/[_-]+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : "Other";
+}
+
+export interface ListeningSource {
+  key: string;
+  /** "Messages", "Gmail". */
+  label: string;
+  count: number;
+  /** How many of them need the owner (a warn word). */
+  needs: number;
+  latest: ListeningRow;
+  /** Its recent messages, newest first. */
+  rows: ListeningRow[];
+}
+
+/**
+ * Listening by source ("tap a source to see its recent events"): one
+ * entry a listener, the one with the newest message first; each with its
+ * rows newest first.
+ */
+export function listeningSources(events: readonly ListeningEvent[], tz: string): ListeningSource[] {
+  const at = (e: ListeningEvent) => {
+    const t = new Date(e.created_at).getTime();
+    return Number.isFinite(t) ? t : 0;
+  };
+  const sorted = [...events].sort((a, b) => at(b) - at(a));
+  const groups = new Map<string, ListeningEvent[]>();
+  for (const e of sorted) {
+    const key = (e.source || "other").toLowerCase();
+    const label = sourceLabel(key);
+    const list = groups.get(label) ?? [];
+    list.push(e);
+    groups.set(label, list);
+  }
+  return Array.from(groups.entries()).map(([label, list]) => {
+    const rows = listeningRows(list, tz);
+    return {
+      key: (list[0].source || "other").toLowerCase(),
+      label,
+      count: rows.length,
+      needs: rows.filter((r) => r.tone === "warn").length,
+      latest: rows[0],
+      rows,
+    };
+  });
+}
+
+export interface WorkingView {
+  rows: { key: string; title: string; detail: string; waits: boolean }[];
+  /** The one quiet line when there is nothing to list. */
+  empty: string | null;
+  /** How many there are in all, when a small card may not show them all. */
+  count: number | null;
+}
+
+/** "Working on": the live call, then coding sessions, then tasks, as the backend orders them. */
+export function workingView(data: WorkingResponse | null | undefined, tz: string): WorkingView {
+  if (!data || !Array.isArray(data.items)) return { rows: [], empty: "Looking…", count: null };
+  const rows = data.items.map((it, i) => {
+    const at = it.kind === "call" && it.since ? clock(it.since, tz) : "";
+    return {
+      key: `${it.kind}:${i}:${it.title}`,
+      title: it.title,
+      // A task is its title: when he next looks is on its own page.
+      detail: at ? `since ${at}` : it.kind === "pursuit" ? "" : it.detail,
+      waits: it.waits,
+    };
+  });
+  const total = rows.length + (data.more ?? 0);
+  const empty = rows.length ? null : data.errors?.length ? "I couldn't check just now." : "Nothing right now.";
+  return { rows, empty, count: total > 3 ? total : null };
 }

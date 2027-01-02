@@ -1,4 +1,4 @@
-"""Links in a ping are read before the turn (pings-media-spec §3.6 P1b):
+"""Links in a ping are read before the turn:
 iMessage's own preview (LPLinkMetadata in chat.db, Appendix A9) first, then
 the page through netguard — never a sign-in/confirm link, never a link from
 a number Ellis doesn't know. No real network: guarded_get is faked."""

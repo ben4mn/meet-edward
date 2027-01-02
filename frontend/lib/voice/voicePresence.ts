@@ -46,8 +46,8 @@ export function voiceMood(s: VoiceViewState): Mood {
 
 export function voiceBeat(prev: VoiceViewState, next: VoiceViewState): Beat | null {
   if (next.phase === "error" && prev.phase !== "error") return "wince";
-  // Only the server saying a handed-off job is done is an act; a reconnect
-  // (or the session ending) clearing the line is not (2026-09-26 review).
+  // Only the server saying a handed-off job is done is an act; a reconnect (or
+  // the session ending) clearing the line is not.
   if (next.handoffsDone > prev.handoffsDone) return "acted";
   if (next.toolActivity.length > prev.toolActivity.length && next.toolActivity.length > 0) {
     const fresh = next.toolActivity.slice(prev.toolActivity.length);
@@ -78,10 +78,10 @@ export function voiceStatus(s: VoiceViewState): string {
     case "speaking":
       return "Speaking";
     case "error":
-      // L14 (2026-09-27): "Something went wrong" was neither his voice nor
-      // what happened. A mic that would not start (useMicStream's
-      // micErrorMessage) is "I can't hear you"; the Notice below carries
-      // the specific line and the Try again button sits under it.
+      // "Something went wrong" was neither his voice nor what happened. A mic
+      // that would not start (useMicStream's micErrorMessage) is "I can't hear
+      // you"; the Notice below carries the specific line and the Try again
+      // button sits under it.
       if (s.lostConnection) return "I lost the connection";
       if (/\bmic(rophone)?\b/i.test(s.errorMessage ?? "")) return "I can't hear you";
       return "I lost the voice line — tap to try again";

@@ -1,8 +1,7 @@
-// The voice memo's mic errors in Edward's words (2026-09-27 integration).
-// Live voice learned to say "I'm not allowed to use the microphone…" (L14),
-// but the chat's memo button still said "Microphone permission denied." and
-// passed "Requested device not found" through raw. Both now read the one
-// micErrorMessage.
+// The voice memo's mic errors in Edward's words. Live voice learned to say "I'm
+// not allowed to use the microphone…", but the chat's memo button still said
+// "Microphone permission denied." and passed "Requested device not found"
+// through raw. Both now read the one micErrorMessage.
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { act, cleanup, renderHook } from "@testing-library/react";

@@ -1,27 +1,13 @@
 """
-Tools for Edward's LLM capabilities.
-
-Memory tools allow Edward to:
-- Update existing memories with new information
-- Delete/forget memories when asked
-- Search memories to find specific information
-
-Messaging tools allow Edward to:
-- Send SMS via Twilio (Edward's phone number)
-- Send iMessage via MCP (as the user)
-- Smart routing between channels
-
-Code execution tools allow Edward to:
-- Write and execute Python code in a sandbox
-- See execution results and iterate
-
-Search tools allow Edward to:
-- Search the web using Brave Search
-- Fetch and extract content from web pages
+The tool bodies behind Edward's toolset: memory, messages and contacts,
+plans, scheduled events, pushes and notes, documents, the widget and the
+screens. The toolset (``services/toolset``) is what a turn is given; its
+tools call these. The old registry that bound them directly
+(``EDWARD_TOOLSET=legacy``) was removed on 2026-12-28.
 """
 
-from pathlib import Path
 import asyncio
+import contextvars
 
 from typing import Any, Callable, Optional, List, Dict
 from langchain_core.tools import tool
@@ -30,12 +16,9 @@ from services.owner import (
     owner_doc,
     owner_handles as _env_owner_handles,
     owner_name,
-    owner_name_is_set,
     owner_names,
-    owner_text,
 )
-from services.speak_gate import quiet_hours_doc
-from utils.message_signature import ensure_message_signature
+from services.toolset.names import MAC_SCREEN_NAMES
 
 
 def _owner_screen_doc(fn):
@@ -47,10 +30,12 @@ def _owner_screen_doc(fn):
     return fn
 
 
-def _owner_title() -> str:
-    """``owner_name()`` for the start of a sentence ("The owner" when unset)."""
-    name = owner_name()
-    return name[:1].upper() + name[1:]
+def _turn_now_naive():
+    """The one clock as naive UTC: a scenario's "the future" is the
+    scenario's, not the host's."""
+    from services import timezone_utils
+
+    return timezone_utils.utcnow_naive()
 
 
 # The extraction profile a turn's own ``remember`` runs under. The pulse is
@@ -104,17 +89,15 @@ async def remember(
         importance: 0-1.
         valid_until: ISO-8601 when the memory stops applying (an
             intention's horizon); a time without a zone is {OWNER}'s local
-            time, as in remember_update. Omit for open-ended — except in a wake,
-            where an intention with no horizon lapses after 72 hours unless
-            a `wake_me` or `schedule_event` links it (that holds it past the
-            fire), and for a preference or instruction written as a thought:
-            a thought is temporary, and those lapse after 30 days.
+            time, as in remember_update. Omit for open-ended: an intention
+            then stays open until you `close_intention` it. A
+            preference or instruction written as a thought is temporary,
+            and those lapse after 30 days.
         confidence: 0-1; defaults by origin (did 0.9, read 0.7, thought 0.6).
 
     Returns:
         "ok (memory_id: ...)" — the id to update or retire later.
     """
-    from datetime import datetime
 
     from services.memory_service import (
         VALID_ABOUTS,
@@ -142,7 +125,7 @@ async def remember(
         # the same string lapsed five hours earlier than through
         # remember_update).
         horizon = _parse_user_time(valid_until)
-        if horizon is None or horizon <= datetime.utcnow():
+        if horizon is None or horizon <= _turn_now_naive():
             return ("Tool error: valid_until must be an ISO-8601 time in the future "
                     f"(2026-10-01T09:00:00; no zone = {owner_name()}'s local time).")
 
@@ -152,7 +135,7 @@ async def remember(
     from services.memory_service import coerce_extracted_fields, current_turn_source
     from services.provenance_service import turn_source_ref
 
-    # The same hygiene extraction applies (2026-09-26): what Edward did is a
+    # The same hygiene extraction applies: what Edward did is a
     # record, never an intention; a wake's intention with no horizon lapses
     # after MIND_INTENTION_DEFAULT_HOURS; a thought about the owner is capped.
     fields, _misses = coerce_extracted_fields(
@@ -163,7 +146,7 @@ async def remember(
     )
 
     # A temporary instruction or preference with no horizon lapses
-    # (docs/architecture/memory.md; preferences, 2026-09-27) — set here so
+    # (docs/architecture/memory.md; preferences) — set here so
     # the reply below can say when.
     lapses_at = default_valid_until(fields["memory_type"], fields["temporal_nature"], fields["valid_until"],
                                     content=text)
@@ -187,21 +170,21 @@ async def remember(
         return f"Tool error: could not store the memory ({type(exc).__name__}: {exc})"
     if not stored:
         return "Tool error: the memory was not stored."
-    # The lapse said is the kept row's (2026-09-27): conflict detection may
+    # The lapse said is the kept row's: conflict detection may
     # keep an existing row and its lifetime — an echo, a reinforcement, a
     # MERGE — and "it lapses <date>" of a row that never lapses misleads.
     kept = stored[0]
     kept_until = getattr(kept, "valid_until", None)
     kept_type = getattr(kept, "memory_type", None) or fields["memory_type"]
     if horizon is None and kept_type == "intention" and kept_until is not None:
-        # The wake's default horizon, said out loud (review 2026-09-26).
+        # The wake's default horizon, said out loud.
         lapses = kept_until.strftime("%Y-%m-%d %H:%M UTC")
         return (f"ok (memory_id: {kept.id}) — this intention lapses {lapses} unless you give it a "
-                "valid_until or link it to a wake_me.")
+                "valid_until or link it to a scheduled wake.")
     if horizon is None and kept_type in ("instruction", "preference") and kept_until is not None:
         lapses = kept_until.strftime("%Y-%m-%d %H:%M UTC")
         return (f"ok (memory_id: {kept.id}) — a temporary {kept_type}; it lapses {lapses} "
-                "unless you give it a valid_until (remember_update).")
+                "unless you give it a valid_until.")
     return f"ok (memory_id: {kept.id})"
 
 
@@ -227,16 +210,20 @@ def _owners_row_refusal(existing, change: str) -> Optional[str]:
     """Why this turn may not ``change`` ("change" or "forget") ``existing``,
     in Edward's words — or None when it may.
 
-    What the owner said changes only in their own turn (integration review
-    of the memory audit, 2026-09-27): from a wake, the pulse, a fired event,
-    a heartbeat reply, a worker or a Twilio text these tools rewrote,
-    retired and hard-deleted rules the owner had just pinned — 17 mind
-    turns called ``remember_forget`` in a month. Refused there: a ``heard``/
+    What the owner said changes only in their own turn: from a wake, the
+    pulse, a fired event, a heartbeat reply, a worker or a Twilio text these
+    tools would rewrite, retire or hard-delete rules the owner pinned. Refused there: a ``heard``/
     ``owner`` row, and a ``owner_confirmed`` pin whatever its labels.
     Intentions stay Edward's to tidy (``close_intention`` closes one from a
     wake either way), and so do his own rows and what he read. With no
     turn on record the chat profile counts as the owner's
-    (``memory_service.is_owners_own_turn``), as it does for extraction."""
+    (``memory_service.is_owners_own_turn``), as it does for extraction.
+    With ``EDWARD_GUARDRAILS=off`` never: any turn may change
+    or forget any row, his judgement."""
+    from services.guardrails import guardrails_on
+
+    if not guardrails_on():
+        return None
     from services.memory_service import (
         _is_owners_row,
         current_turn_source,
@@ -307,9 +294,8 @@ async def remember_update(memory_id: str, new_content: Optional[str] = None,
         return "Failed to update memory."
     if horizon is None:
         return "ok"
-    from datetime import datetime
 
-    state = "retired as of" if horizon <= datetime.utcnow() else "valid until"
+    state = "retired as of" if horizon <= _turn_now_naive() else "valid until"
     return f"ok ({state} {horizon:%Y-%m-%d %H:%M} UTC)"
 
 
@@ -327,7 +313,7 @@ async def close_intention(memory_id: str, outcome: str) -> str:
     Args:
         memory_id: The intention's id (from "Open intentions" in your pack,
             or remember_search).
-        outcome: What came of it, in a line ("Briefed Theo on Friday",
+        outcome: What came of it, in a line ("Sent Parker the notes on Friday",
             "Dropped — {OWNER} handled it themselves").
 
     Returns:
@@ -363,38 +349,6 @@ async def close_intention(memory_id: str, outcome: str) -> str:
     except Exception:  # noqa: BLE001 — the close already happened
         pass
     return reply
-
-
-@tool
-@owner_doc
-async def remember_forget(memory_id: str) -> str:
-    """
-    Delete/forget a specific memory.
-
-    Use this when the user explicitly asks to forget something, or when
-    information is no longer accurate or relevant. What {OWNER} told you
-    themselves is forgotten only when they ask, in their own chat with you.
-
-    Args:
-        memory_id: The ID of the memory to delete (from the memory context)
-
-    Returns:
-        Confirmation message
-    """
-    from services.memory_service import delete_memory, get_memory_by_id
-
-    # Get memory content for confirmation
-    existing = await get_memory_by_id(memory_id)
-    if not existing:
-        return f"Memory with ID {memory_id} not found. Nothing to delete."
-    refused = _owners_row_refusal(existing, "forget")
-    if refused:
-        return refused
-
-    deleted = await delete_memory(memory_id)
-    if deleted:
-        return "ok"
-    return "Failed to delete memory."
 
 
 # N2: per-conversation cache for remember_search results. The LLM often
@@ -522,107 +476,14 @@ async def update_memory_confidence(
     return "ok"
 
 
-@tool
-async def graph_memory_search(query: str, limit: int = 5) -> str:
-    """
-    Search Edward's knowledge-graph memory (Graphiti + Kuzu).
-
-    Use this for questions that benefit from multi-hop reasoning or temporal
-    awareness — "who does X know through Y", "what was true about Z last
-    month" — where flat hybrid search under ``remember_search`` falls short.
-
-    pgvector via ``remember_search`` is still primary for dense similarity;
-    this tool augments with graph traversal + temporal edges (valid_at /
-    invalid_at). Returns a compact list of facts with validity windows.
-
-    Returns ``"(graph memory disabled)"`` if the Graphiti layer isn't
-    enabled or hasn't been backfilled yet — fall back to ``remember_search``.
-
-    Args:
-        query: Natural-language question.
-        limit: Max fact edges to return (default 5).
-    """
-    from services.graph_memory_service import is_enabled, search
-
-    if not is_enabled():
-        return "(graph memory disabled — set GRAPHITI_ENABLED=true and restart)"
-
-    results = await search(query, limit=limit)
-    if not results:
-        return f"No graph-memory hits for '{query}'."
-
-    lines = [f"{len(results)} graph-memory fact{'s' if len(results) != 1 else ''}:"]
-    for r in results:
-        fact = r.get("fact") or "(no fact text)"
-        valid = r.get("valid_at")
-        invalid = r.get("invalid_at")
-        window = ""
-        if valid or invalid:
-            window = f" [valid: {valid or 'always'} → {invalid or 'now'}]"
-        lines.append(f"- {fact}{window}")
-    return "\n".join(lines)
-
-
-# List of all memory tools for binding to LLM
-MEMORY_TOOLS = [
-    remember,
-    remember_update,
-    close_intention,
-    remember_forget,
-    remember_search,
-    update_memory_confidence,
-    graph_memory_search,
-]
-
-
 # ============================================================================
 # MESSAGING TOOLS
 # ============================================================================
 
-@tool
-async def send_sms(phone_number: str, message: str) -> str:
-    """
-    Send an SMS message via Twilio (from Edward's phone number).
-
-    Use this when you need to text someone as Edward. The recipient will see
-    the message coming from Edward's dedicated phone number.
-
-    Args:
-        phone_number: The recipient's phone number (can be formatted like +1234567890 or 123-456-7890)
-        message: The message content to send
-
-    Returns:
-        Confirmation message with status
-    """
-    from services.twilio_service import send_sms as twilio_send, is_configured
-    from services.conversation_service import mark_user_notified
-
-    if not is_configured():
-        return "SMS not available. Twilio is not configured."
-
-    message = ensure_message_signature(message)
-
-    # The send guards bind every send tool, this one too (2026-09-25): a
-    # wake never texts the owner, a stand-down binds, the same text goes once.
-    guard = await _send_guard(phone_number, message)
-    if guard is not None:
-        return guard
-
-    try:
-        result = await _send_and_note(phone_number, message, twilio_send(phone_number, message))
-        # Mark this conversation as having notified the user
-        conversation_id = get_current_conversation_id()
-        if conversation_id:
-            await mark_user_notified(conversation_id)
-        return f"SMS sent successfully to {result['to']} (Status: {result['status']})"
-    except Exception as e:
-        return f"Failed to send SMS: {str(e)}"
-
-
-# ---- send guards (2026-09-24) ---------------------------------------------------------
+# ---- send guards ---------------------------------------------------------
 #
 # Two things must hold before the mind may message people on its own (the
-# mind_enabled gaps, 2026-09-24):
+# mind_enabled gaps):
 #   * A stand-down binds the send tools themselves. The old heartbeat path
 #     stripped the messaging tools from a stood-down chat's turn; the mind
 #     path binds send_imessage for every wake, so the tools check. It binds
@@ -639,7 +500,6 @@ from collections import deque as _deque
 from datetime import datetime as _dt, timezone as _tz
 
 SEND_DEDUPE_WINDOW_SECONDS = 600
-STANDDOWN_EXEMPT_SOURCES = frozenset({"chat", "voice", "widget", "alexa"})
 _SEND_HISTORY: "_deque[tuple[str, str, _dt]]" = _deque(maxlen=200)
 
 
@@ -700,17 +560,6 @@ def duplicate_send_at(history, recipient_key: str, text_key: str, now: _dt,
     return None
 
 
-def looks_delivered(result: Any) -> bool:
-    """Did a send tool's reply report a delivery? Pure."""
-    return str(result or "").startswith(("iMessage sent", "SMS sent", "WhatsApp sent", "Sent via iMessage",
-                                         "Sent via Gmail"))
-
-
-def reset_send_history() -> None:
-    """Tests: forget the dedupe ledger."""
-    _SEND_HISTORY.clear()
-
-
 def _current_turn():
     try:
         from services import turn_ledger
@@ -756,37 +605,17 @@ def _clock(at: _dt) -> str:
         return at.strftime("%H:%M UTC")
 
 
-# ---- a wake never texts the owner (2026-09-25) --------------------------------------
+# ---- a wake never texts the owner --------------------------------------
 #
-# The judgement check's late_dose scenario: an evening wake saw Biscuit's pill
-# 50 minutes late with the owner away and called send_message(recipient=<the
-# owner's name>). Telling them was right; the channel was wrong. A wake
-# reaches the owner by send_push_notification (a thread, the push ledger,
-# quiet hours, the interrupt ladder, their "Right call?") or leave_note
-# (Today); a text from the messaging tools skips all of that, and
-# send_imessage goes out from the owner's own number. So in a turn nobody
-# asked for, a send addressed to the owner — by name, whole, or by one of
-# their own handles — is refused: by the executor before the taint gate (or
-# the owner would be asked to approve a text to themselves) and by
-# _send_guard. The owner asking in chat or voice ("text me the address") is
-# untouched, and so is a reply to the owner's own ping in their self-chat
-# (owner_direct): that is answering them where they asked — in that chat only.
+# A wake reaches the owner by a push (a thread, the push
+# ledger, quiet hours) or a note on Today; a text skips all of that, and
+# iMessage goes out from the owner's own number. So in a turn nobody asked
+# for, a send addressed to the owner — by name, whole, or by one of their own
+# handles — is refused (``toolset/messaging.py``). The owner asking in chat or
+# voice ("text me the address") is untouched, and so is a reply to the
+# owner's own ping in their self-chat (owner_direct): that is answering them
+# where they asked — in that chat only.
 
-# "If you meant someone else named …" only makes sense with a name to mean.
-TEXT_TO_OWNER_REFUSAL = owner_text(
-    "Tool error: {OWNER} is reached by send_push_notification (if it can't wait) or "
-    "leave_note — not by text."
-    + (" If you meant someone else named {OWNER}, use their full name or number."
-       if owner_name_is_set() else ""))
-# Appended when the owner's own message is waiting in their self-chat and the
-# send went somewhere else: the one place a text to them is the answer.
-TEXT_TO_OWNER_WAITING_HINT = (" Their own message is waiting for your answer: reply with "
-                            "send_imessage(chat_id=\"{chat}\").")
-# The turns nobody asked for. Known gap, left as is (2026-09-25): a wake can
-# still schedule_event("text <the owner> …"), which fires as a scheduled_event
-# turn that this does not bind. And the household hub's voice (``hub_voice``,
-# 2026-10-11): someone in the owner's home, not necessarily the owner.
-NO_TEXT_TO_OWNER_SOURCES = frozenset({"mind", "pulse", "hub_voice"})
 # How the model names the person it works for in a target without using a
 # name: "me"/"myself", and — since the prompts say "the owner" when
 # EDWARD_OWNER_NAME is unset — "owner"/"the owner".
@@ -798,19 +627,8 @@ def owner_target_names() -> frozenset:
     from ``EDWARD_OWNER_NAME`` / ``_FULL_NAME`` / ``_ALIASES``
     (``owner.owner_names``) plus ``OWNER_SELF_WORDS``. Whole names only: a
     longer name that starts with the owner's ("Samantha" for "Sam") or a
-    namesake with another surname is someone else. With no name configured
-    only the self words (and the owner's handles) match. Read per call."""
+    namesake with another surname is someone else. Read per call."""
     return owner_names() | OWNER_SELF_WORDS
-
-
-# The argument each send is delivered to, first set wins: send_imessage
-# sends to chat_id when one is given and ignores contact (2026-09-25).
-SEND_TARGET_ARGS: Dict[str, tuple] = {
-    "send_message": ("recipient",),
-    "send_imessage": ("chat_id", "contact"),
-    "send_sms": ("phone_number",),
-    "send_whatsapp": ("phone_number",),
-}
 # How far back a ping from the owner may still be waiting for its answer.
 OWNER_PING_LOOKBACK_HOURS = 24
 # A phone number inside a target ("tel:+1…", "Sam (+1…)"): digits and phone
@@ -819,18 +637,6 @@ OWNER_PING_LOOKBACK_HOURS = 24
 _HANDLE_SCHEMES = ("tel:", "sms:", "whatsapp:", "imessage:", "mailto:")
 _PHONE_RUN = _re.compile(r"(?<![A-Za-z0-9])\+?\d[\d\s().\-]*\d(?![A-Za-z0-9])")
 MIN_PHONE_DIGITS = 10
-
-
-def send_targets(tool_name: Any, args: Any) -> List[str]:
-    """Where a send tool call is delivered, as given: the first of its
-    target arguments that is set (send_imessage: chat_id, else contact —
-    the contact is ignored once a chat_id is given). Pure."""
-    if not isinstance(args, dict):
-        return []
-    for key in SEND_TARGET_ARGS.get(str(tool_name), ()):
-        if args.get(key):
-            return [str(args[key])]
-    return []
 
 
 def _bare_handle(target: Optional[str]) -> str:
@@ -912,7 +718,7 @@ async def _owner_all_handles() -> List[str]:
     """Every handle that is the owner: their iMessage handles
     (``_owner_handles``) and their email addresses
     (``mail_service.owner_addresses``: GMAIL_ACCOUNT, the connected Gmail,
-    the addresses they send from in Mail.app). Never raises (2026-10-11)."""
+    the addresses they send from in Mail.app). Never raises."""
     handles = [str(h) for h in await _owner_handles()]
     try:
         from services import mail_service
@@ -928,7 +734,7 @@ async def _chats_where_owner_is_waiting() -> List[str]:
     """The chats where a ping from the owner themselves (``owner_direct``:
     their self-chat) is still waiting for its answer — escalated, not yet
     considered by a wake, from the last ``OWNER_PING_LOOKBACK_HOURS`` by the
-    database's clock (created_at is its now(), in UTC; 2026-09-25). A text
+    database's clock (created_at is its now(), in UTC). A text
     to them there is the reply; anywhere else it is not. Fails closed:
     unreadable means none."""
     from datetime import timedelta
@@ -960,99 +766,8 @@ async def _chats_where_owner_is_waiting() -> List[str]:
     return chats
 
 
-async def _text_to_owner_refusal(targets) -> Optional[str]:
-    """The refusal when a turn nobody asked for addresses the owner by text,
-    else None. Names (and env handles) are checked first; the database only
-    when they miss. A text into the self-chat where the owner's own ping is
-    waiting goes through."""
-    targets = [t for t in targets if str(t or "").strip()]
-    if not targets:
-        return None
-    turn = _current_turn()
-    if turn is None or (getattr(turn, "source", "") or "") not in NO_TEXT_TO_OWNER_SOURCES:
-        return None
-    to_owner = [t for t in targets if names_owner(t)]
-    if len(to_owner) < len(targets):
-        handles = await _owner_all_handles()
-        to_owner = [t for t in targets if names_owner(t, handles)]
-    if not to_owner:
-        return None
-    waiting = await _chats_where_owner_is_waiting()
-    if all(any(same_handle(t, chat) for chat in waiting) for t in to_owner):
-        return None
-    if waiting:
-        return TEXT_TO_OWNER_REFUSAL + TEXT_TO_OWNER_WAITING_HINT.format(chat=waiting[0])
-    return TEXT_TO_OWNER_REFUSAL
-
-
-async def text_to_owner_refusal(tool_name: Any, args: Any) -> Optional[str]:
-    """For the tool executor, ahead of the taint gate: the refusal for a
-    send tool call that texts the owner from a turn nobody asked for, else None."""
-    return await _text_to_owner_refusal(send_targets(tool_name, args))
-
-
-# The household hub's voice on the legacy loop (security fix, 2026-10-11).
-# Under ``EDWARD_TOOLSET=legacy`` no tool reads the turn's policy: these
-# sends have no recipient rule, and ``execute_shell`` is bash as the owner
-# with no sandbox and no redaction (it can osascript Messages itself).
-# Whoever is at the hub panel is not necessarily the owner, so a
-# ``hub_voice`` turn there goes without every send and what a friend's
-# legacy ping goes without (``pings.scope.LEGACY_THIRD_PARTY_EXCLUDED``). It
-# reaches the owner through ``leave_note`` / ``send_push_notification``,
-# which go through ``reach_service`` (origin ``hub``). Under v2 the tools
-# check the policy.
+# The household hub's voice: whoever is at the panel is not necessarily the owner.
 HUB_VOICE_SOURCE = "hub_voice"
-# ``{what}`` is filled per call with str.format, so the owner's name goes in
-# at import through owner_text (which only replaces the ``{OWNER}`` token).
-HUB_LEGACY_REFUSAL = owner_text(
-    "Tool error: from the household hub I can't {what} on this toolset — it would act as {OWNER}, "
-    "and whoever is at the hub may not be {OWNER}. If it matters, tell {OWNER} (leave_note, or "
-    "send_push_notification if it can't wait).")
-
-
-def hub_legacy_refusal(tool_name: Any, args: Any) -> Optional[str]:
-    """For the tool executor: the refusal for a call a ``hub_voice`` turn may
-    not make on the legacy loop, else None (any other turn, or v2)."""
-    turn = _current_turn()
-    if turn is None or (getattr(turn, "source", "") or "") != HUB_VOICE_SOURCE:
-        return None
-    from services.toolset import is_v2
-
-    if is_v2():
-        return None
-    from services.pings import scope
-
-    name = str(tool_name or "")
-    if scope.is_send(name, args):
-        return HUB_LEGACY_REFUSAL.replace("{what}", "message anyone")
-    if name in scope.LEGACY_THIRD_PARTY_EXCLUDED:
-        return HUB_LEGACY_REFUSAL.replace("{what}", f"use {name}")
-    return None
-
-
-async def _send_guard(target: Optional[str], message: str) -> Optional[str]:
-    """None to go ahead with a send, or the reply that replaces it."""
-    turn = _current_turn()
-    if turn is None:
-        return None
-    refused = await _text_to_owner_refusal([target])
-    if refused is not None:
-        return refused
-    if (getattr(turn, "source", "") or "") not in STANDDOWN_EXEMPT_SOURCES:
-        row = await _active_standdown_for(target)
-        if row is not None:
-            who = row.requested_by or "Someone in that chat"
-            when = f" at {_clock(row.requested_at)}" if row.requested_at else ""
-            return (
-                f"Tool error: stand-down active for {target} — {who} asked you to stay out of this chat{when}. "
-                "You cannot message it until someone there @edward-mentions you again or the stand-down "
-                f"expires. If something there needs attention, push {owner_name()} (send_push_notification); "
-                "it is theirs to handle."
-            )
-    at = duplicate_send_at(_SEND_HISTORY, send_key(target), normalize_send_text(message), _dt.now(_tz.utc))
-    if at is not None:
-        return f"Already sent to {target} at {_clock(at)} — not sending again."
-    return None
 
 
 def _note_sent(target: Optional[str], message: str) -> None:
@@ -1063,7 +778,7 @@ def _note_sent(target: Optional[str], message: str) -> None:
 async def _send_and_note(target: Optional[str], message: str, send: Any,
                          delivered: Callable[[Any], bool] = lambda _result: True) -> Any:
     """Await ``send`` (the transport) and note a delivered send as one unit
-    that a cancellation does not split (2026-09-27 review). The chat router
+    that a cancellation does not split. The chat router
     cancels the step in flight when the owner leaves; osascript runs on in its
     worker thread, so the text went out while ``_note_sent`` was skipped
     and a re-ask sent it again; a Twilio request cut mid-flight may or may
@@ -1089,134 +804,6 @@ async def _send_and_note(target: Optional[str], message: str, send: Any,
 
 
 @tool
-async def send_imessage(contact: str, message: str, chat_id: Optional[str] = None) -> str:
-    """
-    Send an iMessage as the user (not as Edward).
-
-    Use this when the user wants to send a message as themselves via iMessage.
-    Only use when the user explicitly requests to send as themselves or for
-    personal contacts.
-
-    Args:
-        contact: Contact name or phone number (used for DMs; ignored when chat_id is provided)
-        message: The message content to send
-        chat_id: Optional chat identifier for replying to group chats.
-                 When provided, sends to the group chat instead of to an individual.
-                 Use this when replying to messages from group chats (provided in heartbeat context).
-
-    Returns:
-        Confirmation message with status
-    """
-    from services.imessage_service import (
-        send_imessage as applescript_send,
-        send_imessage_to_chat,
-        is_available,
-        looks_like_imessage_handle,
-    )
-    from services.conversation_service import mark_user_notified
-
-    if not is_available():
-        return "iMessage not available. Only works on macOS with Messages.app configured."
-
-    message = ensure_message_signature(message)
-
-    # The owner's name never reaches Contacts from a wake: they are told by
-    # push or note (2026-09-25). Only the target delivery uses counts — chat_id when
-    # given, else contact. _send_guard checks the resolved handle below.
-    refused = await _text_to_owner_refusal([chat_id or contact])
-    if refused is not None:
-        return refused
-
-    # Names are not deliverable handles — Messages would create a chat
-    # addressed to the literal text. Resolve via macOS Contacts, or bail
-    # with instructions the model can act on.
-    resolved_note = ""
-    if not chat_id and not looks_like_imessage_handle(contact):
-        try:
-            from services import contacts_service
-            lookup = await asyncio.to_thread(contacts_service.lookup_contact, contact)
-        except Exception as exc:
-            lookup = {"success": False, "error": str(exc)}
-        matches = (lookup or {}).get("matches") or []
-        usable = [m for m in matches if m.get("phones") or m.get("emails")]
-        if len(usable) == 1:
-            handle = (usable[0].get("phones") or usable[0].get("emails"))[0]
-            resolved_note = f" (resolved '{contact}' via Contacts)"
-            contact = handle
-        elif len(usable) > 1:
-            names = ", ".join(m.get("name", "?") for m in usable[:5])
-            return (
-                f"'{contact}' matches multiple contacts ({names}). Send with an "
-                "exact phone number/email, or reply using the chat_id from the "
-                "message context."
-            )
-        else:
-            return (
-                f"Could not resolve '{contact}' to a phone number or email in "
-                "Contacts. Use the chat_id from the message context, or provide "
-                "an exact phone number/email."
-            )
-
-    # A stand-down binds the tool; the same text twice is sent once.
-    guard = await _send_guard(chat_id or contact, message)
-    if guard is not None:
-        return guard
-
-    # Heartbeat turns get a second set of eyes: an advisory, fail-open LLM
-    # review that bounces filler / commitments on the owner's behalf back for revision
-    # (inactive outside heartbeat respond turns).
-    from services import send_review_service
-    review = await send_review_service.review_outgoing_message(message, chat_id or contact)
-    if not review["approved"]:
-        return (
-            f"Send-review rejected this draft: {review['reason']} — revise it, "
-            "or skip sending if a reply adds nothing."
-        )
-
-    try:
-        # osascript is a blocking subprocess (up to 30s) — run it in a worker
-        # thread so it can't freeze the event loop (FastAPI + heartbeat +
-        # scheduler all share it). The send's ledger bookkeeping needs the
-        # app loop to schedule onto from that thread.
-        from services import imessage_service as _imsg
-        _imsg.note_main_loop(asyncio.get_running_loop())
-        transport = (asyncio.to_thread(send_imessage_to_chat, chat_id, message) if chat_id
-                     else asyncio.to_thread(applescript_send, contact, message))
-        result = await _send_and_note(chat_id or contact, message, transport,
-                                      delivered=lambda r: bool(r.get("success")))
-        if result["success"]:
-            # Mark this conversation as having notified the user
-            conversation_id = get_current_conversation_id()
-            if conversation_id:
-                await mark_user_notified(conversation_id)
-            # Register a listening window so the next inbound message from
-            # this thread is auto-handled by Edward instead of dismissed by
-            # Layer 1. Heartbeat's own dispatch does this inline; sends
-            # initiated by scheduled_events / orchestrator / manual tool
-            # use need it surfaced here.
-            try:
-                from services.heartbeat.triage_service import (
-                    register_listening_window_for_chat,
-                )
-
-                window_target = chat_id or contact
-                await register_listening_window_for_chat(
-                    window_target, conversation_id=conversation_id
-                )
-            except Exception:
-                # Listening-window failure must not block the send result.
-                pass
-            if chat_id:
-                return f"iMessage sent to group chat {chat_id}"
-            return f"iMessage sent to {contact}{resolved_note}"
-        else:
-            print(f"[iMessage] send FAILED to {chat_id or contact}: {result.get('error', 'Unknown error')}")
-            return f"Failed to send iMessage: {result.get('error', 'Unknown error')}"
-    except Exception as e:
-        return f"Failed to send iMessage: {str(e)}"
-
-
-@tool
 @owner_doc
 async def stand_down(chat_id: str, requested_by: Optional[str] = None) -> str:
     """
@@ -1234,7 +821,7 @@ async def stand_down(chat_id: str, requested_by: Optional[str] = None) -> str:
         chat_id: The chat identifier (phone number for 1:1, chat GUID for groups)
         requested_by: Who asked you to stand down (contact name), if known
     """
-    from services.heartbeat.triage_service import record_standdown
+    from services.heartbeat.standdown import record_standdown
 
     try:
         await record_standdown(chat_id, requested_by=requested_by)
@@ -1337,6 +924,9 @@ async def get_recent_messages(contact: Optional[str] = None, hours: int = 24) ->
         by_chat.setdefault(msg.get("chat_identifier"), []).append(msg)
     ordered = sorted(by_chat.items(), key=lambda kv: max(m["timestamp"] for m in kv[1]), reverse=True)
 
+    from services.imessage_read_state import arrival_notes
+
+    arrived = arrival_notes(messages)
     lines = [f"Recent messages ({len(messages)} in the last {hours or 24}h):"]
     for chat_key, chat_messages in ordered:
         label = chat_messages[0].get("chat_name") or cache.get(chat_key) or chat_key or "unknown chat"
@@ -1344,7 +934,7 @@ async def get_recent_messages(contact: Optional[str] = None, hours: int = 24) ->
         for msg in chat_messages:
             who = "You" if msg["is_from_me"] else (cache.get(msg["sender"]) or msg["sender"])
             clock = utc_to_local(msg["timestamp"]).strftime("%b %-d %-I:%M %p")
-            lines.append(f"  {clock} — {who}: {msg['text']}")
+            lines.append(f"  {clock} — {who}: {msg['text']}{arrived.get(msg.get('rowid'), '')}")
     return "\n".join(lines)
 
 
@@ -1446,8 +1036,6 @@ async def read_imessage_thread(
     return body + footer
 
 
-
-
 @tool
 async def list_chat_participants(chat_identifier: str) -> str:
     """List the full participant roster of an iMessage chat.
@@ -1519,256 +1107,6 @@ async def list_chat_participants(chat_identifier: str) -> str:
     return "\n".join(lines)
 
 
-@tool
-async def send_whatsapp(phone_number: str, message: str) -> str:
-    """
-    Send a WhatsApp message via Twilio (from Edward's phone number).
-
-    Use this when you need to message someone on WhatsApp as Edward.
-    The recipient will see the message coming from Edward's WhatsApp number.
-
-    Args:
-        phone_number: The recipient's phone number (can be formatted like +1234567890 or 123-456-7890)
-        message: The message content to send
-
-    Returns:
-        Confirmation message with status
-    """
-    from services.twilio_service import send_whatsapp as twilio_send_wa, is_configured
-    from services.conversation_service import mark_user_notified
-
-    if not is_configured():
-        return "WhatsApp not available. Twilio is not configured."
-
-    message = ensure_message_signature(message)
-
-    # The send guards bind every send tool, this one too (2026-09-25).
-    guard = await _send_guard(phone_number, message)
-    if guard is not None:
-        return guard
-
-    try:
-        result = await _send_and_note(phone_number, message, twilio_send_wa(phone_number, message))
-        # Mark this conversation as having notified the user
-        conversation_id = get_current_conversation_id()
-        if conversation_id:
-            await mark_user_notified(conversation_id)
-        return f"WhatsApp sent successfully to {result['to']} (Status: {result['status']})"
-    except Exception as e:
-        return f"Failed to send WhatsApp: {str(e)}"
-
-
-@tool
-async def send_message(
-    recipient: str,
-    message: str,
-    channel: Optional[str] = None
-) -> str:
-    """
-    Send a message via the best available channel.
-
-    This is the preferred way to send messages. It will automatically choose
-    the right channel based on context:
-    - Default: Twilio SMS (sends as Edward), or WhatsApp if the contact last used WhatsApp
-    - iMessage: When user explicitly requests or for personal contacts
-    - WhatsApp: When user requests or contact last used WhatsApp
-
-    Args:
-        recipient: Phone number or contact name
-        message: The message content to send
-        channel: Optional - force a specific channel: 'twilio', 'whatsapp', 'imessage', or None (auto)
-
-    Returns:
-        Confirmation message with status
-    """
-    # Enforce signature before any routing
-    message = ensure_message_signature(message)
-
-    # A stand-down binds the tool; the same text twice is sent once.
-    guard = await _send_guard(recipient, message)
-    if guard is not None:
-        return guard
-    return await _send_and_note(recipient, message, _send_message_routed(recipient, message, channel),
-                                delivered=looks_delivered)
-
-
-async def _imessage_off_loop(send: Callable[..., Any], *args: Any) -> Any:
-    """The iMessage transport blocks (osascript up to 30 s, then the chat.db
-    read-back up to 5 s): run it in a worker thread, with the app loop noted
-    so its ledger write can be scheduled back onto it."""
-    from services import imessage_service as _imsg
-
-    _imsg.note_main_loop(asyncio.get_running_loop())
-    return await asyncio.to_thread(send, *args)
-
-
-async def _send_message_routed(recipient: str, message: str, channel: Optional[str]) -> str:
-    """``send_message``'s channel routing (the message is already signed)."""
-    from services.twilio_service import (
-        send_sms as twilio_send,
-        send_whatsapp as twilio_send_wa,
-        is_configured as twilio_configured,
-    )
-    from services.imessage_service import send_imessage as applescript_send, is_available as imessage_available
-    from services.skills_service import is_skill_enabled
-    from services.conversation_service import mark_user_notified
-
-    # Helper to mark conversation as notified on successful send
-    async def mark_notified():
-        conversation_id = get_current_conversation_id()
-        if conversation_id:
-            await mark_user_notified(conversation_id)
-
-    # Check skill enabled states
-    twilio_sms_enabled = await is_skill_enabled("twilio_sms")
-    twilio_wa_enabled = await is_skill_enabled("twilio_whatsapp")
-    imessage_enabled = await is_skill_enabled("imessage_applescript")
-
-    # If channel explicitly specified, use it
-    if channel == "imessage":
-        if not imessage_enabled:
-            return "iMessage is disabled. Enable it in Settings to use this feature."
-        if not imessage_available():
-            return "iMessage not available. Only works on macOS with Messages.app configured."
-        try:
-            result = await _imessage_off_loop(applescript_send, recipient, message)
-            if result["success"]:
-                await mark_notified()
-                return f"iMessage sent to {recipient}"
-            return f"Failed to send iMessage: {result.get('error', 'Unknown error')}"
-        except Exception as e:
-            return f"Failed to send iMessage: {str(e)}"
-
-    if channel == "whatsapp":
-        if not twilio_wa_enabled:
-            return "WhatsApp is disabled. Enable it in Settings to use this feature."
-        if not twilio_configured():
-            return "WhatsApp not available. Twilio is not configured."
-        try:
-            result = await twilio_send_wa(recipient, message)
-            await mark_notified()
-            return f"WhatsApp sent to {result['to']} (Status: {result['status']})"
-        except Exception as e:
-            return f"Failed to send WhatsApp: {str(e)}"
-
-    if channel == "twilio":
-        if not twilio_sms_enabled:
-            return "Twilio SMS is disabled. Enable it in Settings to use this feature."
-        if not twilio_configured():
-            return "SMS not available. Twilio is not configured."
-        try:
-            result = await twilio_send(recipient, message)
-            await mark_notified()
-            return f"SMS sent successfully to {result['to']} (Status: {result['status']})"
-        except Exception as e:
-            return f"Failed to send SMS: {str(e)}"
-
-    # Auto-routing: Check if this contact has a last_channel preference
-    auto_channel = await _get_contact_last_channel(recipient)
-
-    if auto_channel == "whatsapp" and twilio_wa_enabled and twilio_configured():
-        try:
-            result = await twilio_send_wa(recipient, message)
-            await mark_notified()
-            return f"WhatsApp sent from Edward to {result['to']} (Status: {result['status']})"
-        except Exception as e:
-            # Fall through to SMS
-            pass
-
-    # Default to SMS via Twilio
-    if twilio_sms_enabled and twilio_configured():
-        try:
-            result = await twilio_send(recipient, message)
-            await mark_notified()
-            return f"SMS sent from Edward to {result['to']} (Status: {result['status']})"
-        except Exception as e:
-            if imessage_enabled and imessage_available():
-                try:
-                    result = await _imessage_off_loop(applescript_send, recipient, message)
-                    if result["success"]:
-                        await mark_notified()
-                        return f"Sent via iMessage (Twilio failed): iMessage sent to {recipient}"
-                except Exception:
-                    pass
-            return f"Failed to send message: {str(e)}"
-
-    # If Twilio not available/enabled, try iMessage
-    if imessage_enabled and imessage_available():
-        try:
-            result = await _imessage_off_loop(applescript_send, recipient, message)
-            if result["success"]:
-                await mark_notified()
-                return f"iMessage sent to {recipient}"
-            return f"Failed to send iMessage: {result.get('error', 'Unknown error')}"
-        except Exception as e:
-            return f"Failed to send iMessage: {str(e)}"
-
-    return "No messaging channels available. Enable Twilio SMS, WhatsApp, or iMessage in Settings."
-
-
-async def _get_contact_last_channel(recipient: str) -> Optional[str]:
-    """Look up the last_channel for a contact by phone number."""
-    from services.twilio_service import normalize_phone_number
-    from services.database import async_session, ExternalContactModel
-    from sqlalchemy import select
-
-    try:
-        normalized = normalize_phone_number(recipient)
-        async with async_session() as session:
-            result = await session.execute(
-                select(ExternalContactModel.last_channel).where(
-                    ExternalContactModel.phone_number == normalized
-                )
-            )
-            row = result.scalar_one_or_none()
-            return row  # "sms", "whatsapp", or None
-    except Exception:
-        return None
-
-
-# List of all messaging tools for binding to LLM
-@tool
-async def get_imessage_attachment(attachment_rowid: int) -> str:
-    """
-    Look at a photo or file someone sent over iMessage.
-
-    Thread views and heartbeat events show attachments as
-    "[image: IMG_1234.HEIC attachment:<rowid>]" — pass that rowid. Images are described
-    for you (what they show, any readable text) and a JPEG copy is saved to
-    file storage. PDFs and other files are named and located but not read.
-
-    Args:
-        attachment_rowid: the number after "attachment:" next to the attachment
-    """
-    from services import attachment_vision
-    from services.heartbeat.listener_imessage import describe_attachment_kind, find_attachment
-
-    att = find_attachment(attachment_rowid)
-    if not att:
-        return f"Attachment #{attachment_rowid} not found in Messages."
-    kind = describe_attachment_kind(att.get("mime_type"))
-    if kind != "image":
-        return f"{kind} attachment '{att['name']}' ({att.get('mime_type') or 'unknown type'}) at {att['path'] or 'no path'}. I can only describe images."
-    if not att.get("path") or not Path(att["path"]).is_file():
-        return f"Image '{att['name']}' is not on this Mac yet (not downloaded from iCloud)."
-    try:
-        description = await attachment_vision.describe_image(att["path"], priority="interactive")
-    except Exception as exc:  # noqa: BLE001
-        return f"Could not read image '{att['name']}': {exc}"
-    saved = None
-    try:
-        saved = await attachment_vision.store_attachment_copy(att["path"], description=description)
-    except Exception as exc:  # noqa: BLE001
-        print(f"[attachments] store copy failed: {exc}")
-    out = f"Image '{att['name']}': {description}"
-    if saved:
-        out += f"\nSaved copy: file_id {saved['id']} ({saved['url']})"
-    return out
-
-
-MESSAGING_TOOLS = [send_sms, send_whatsapp, send_imessage, get_recent_messages, send_message, get_imessage_attachment]
-
-
 # ============================================================================
 # CONTACTS TOOLS
 # ============================================================================
@@ -1796,8 +1134,8 @@ def lookup_contact(query: str) -> str:
     Look up a contact in {OWNER}'s address book by name.
 
     Use this before sending messages to resolve nicknames, partial names,
-    or informal names to phone numbers. Example: lookup_contact("rowan wren")
-    finds "Rowan (Wren) Hale" with her phone number.
+    or informal names to phone numbers. Example: lookup_contact("jo park")
+    finds "Joanna (Jo) Park" with the phone number.
 
     Args:
         query: Name or partial name to search for (case-insensitive)
@@ -1853,16 +1191,11 @@ def lookup_phone(phone_number: str) -> str:
         return f"Failed to search contacts: {str(e)}"
 
 
-# List of all contacts tools
-CONTACTS_TOOLS = [lookup_contact, lookup_phone]
-
-
 # ============================================================================
 # THE TURN'S CONVERSATION (read by tools that need it)
 # ============================================================================
 
 # Context variable for current conversation_id — safe for concurrent workers
-import contextvars
 _current_conversation_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     '_current_conversation_id', default=None
 )
@@ -1876,77 +1209,6 @@ def set_current_conversation_id(conversation_id: str) -> None:
 def get_current_conversation_id() -> Optional[str]:
     """Get the current conversation ID for code execution context."""
     return _current_conversation_id.get()
-
-
-# ============================================================================
-# SEARCH TOOLS
-# ============================================================================
-
-@tool
-async def web_search(query: str, count: int = 5) -> str:
-    """
-    Search the web using Brave Search.
-
-    Use this to find current information, news, or answers to questions
-    that require up-to-date knowledge.
-
-    Args:
-        query: Search query string
-        count: Number of results to return (1-20, default 5)
-
-    Returns:
-        Formatted search results with titles, URLs, and descriptions
-    """
-    from services.brave_search_service import search, is_configured
-
-    if not is_configured():
-        return "Web search not available. Brave Search API key is not configured."
-
-    try:
-        results = await search(query, count)
-
-        if not results:
-            return f"No results found for '{query}'."
-
-        output = [f"Search results for '{query}':\n"]
-        for i, result in enumerate(results, 1):
-            output.append(f"{i}. **{result['title']}**")
-            output.append(f"   URL: {result['url']}")
-            output.append(f"   {result['description']}\n")
-
-        return "\n".join(output)
-    except Exception as e:
-        return f"Search failed: {str(e)}"
-
-
-@tool
-async def fetch_page_content(url: str) -> str:
-    """
-    Fetch and extract the main content from a web page.
-
-    Use this after web_search to get the full text of a promising result.
-    Returns clean article text, stripped of navigation, ads, etc.
-
-    Args:
-        url: The URL to fetch content from
-
-    Returns:
-        Extracted text content from the page
-    """
-    from services.brave_search_service import fetch_page_content as fetch, is_configured
-
-    if not is_configured():
-        return "Page fetching not available. Brave Search API key is not configured."
-
-    try:
-        content = await fetch(url)
-        return content
-    except Exception as e:
-        return f"Failed to fetch page content: {str(e)}"
-
-
-# List of all search tools
-SEARCH_TOOLS = [web_search, fetch_page_content]
 
 
 # ============================================================================
@@ -1965,35 +1227,6 @@ def get_active_plan(conversation_id: str) -> Optional[List[dict]]:
     return _active_plans.get(conversation_id)
 
 
-def get_plan_status(conversation_id: str) -> Optional[Dict[str, Any]]:
-    """Get completion stats for the active plan.
-
-    Returns None if no plan is active, otherwise a dict with:
-        total, completed, pending, in_progress, error,
-        incomplete_titles (list of step titles not yet completed)
-    """
-    plan = _active_plans.get(conversation_id)
-    if not plan:
-        return None
-
-    by_status: Dict[str, int] = {"completed": 0, "pending": 0, "in_progress": 0, "error": 0}
-    incomplete_titles: List[str] = []
-    for step in plan:
-        status = step.get("status", "pending")
-        by_status[status] = by_status.get(status, 0) + 1
-        if status != "completed":
-            incomplete_titles.append(step["title"])
-
-    return {
-        "total": len(plan),
-        "completed": by_status["completed"],
-        "pending": by_status["pending"],
-        "in_progress": by_status["in_progress"],
-        "error": by_status["error"],
-        "incomplete_titles": incomplete_titles,
-    }
-
-
 def get_pending_plan_events(conversation_id: str) -> List[dict]:
     """Get and clear pending plan events for a conversation."""
     events = _pending_plan_events.pop(conversation_id, [])
@@ -2007,402 +1240,7 @@ def _emit_plan_event(conversation_id: str, event: dict) -> None:
     _pending_plan_events[conversation_id].append(event)
 
 
-@tool
-async def create_plan(steps: List[str]) -> str:
-    """
-    Create a task plan with ordered steps for a complex request.
-
-    Use this when you receive a request that involves multiple distinct steps.
-    The plan will be visible to the user and you should update each step as you
-    work through it.
-
-    Args:
-        steps: List of step descriptions in order of execution
-
-    Returns:
-        Confirmation with step IDs
-    """
-    conversation_id = get_current_conversation_id()
-    if not conversation_id:
-        return "Error: No conversation context available."
-
-    plan_steps = []
-    for i, title in enumerate(steps, 1):
-        step = {
-            "id": f"step-{i}",
-            "title": title,
-            "status": "in_progress" if i == 1 else "pending",
-            "result": None,
-        }
-        plan_steps.append(step)
-
-    _active_plans[conversation_id] = plan_steps
-
-    _emit_plan_event(conversation_id, {
-        "event_type": "plan_created",
-        "plan_steps": plan_steps,
-    })
-
-    step_list = "\n".join(f"  {s['id']}: {s['title']}" for s in plan_steps)
-    return f"Plan created with {len(plan_steps)} steps:\n{step_list}\n\nFirst step is now in progress."
-
-
-@tool
-async def update_plan_step(step_id: str, status: str, result: Optional[str] = None) -> str:
-    """
-    Update the status of a plan step.
-
-    Call this as you complete each step to show progress to the user.
-
-    Args:
-        step_id: The step ID (e.g. "step-1")
-        status: New status - "completed", "error", or "in_progress"
-        result: Optional brief summary of what was done/found
-
-    Returns:
-        Confirmation message
-    """
-    conversation_id = get_current_conversation_id()
-    if not conversation_id:
-        return "Error: No conversation context available."
-
-    plan = _active_plans.get(conversation_id)
-    if not plan:
-        return "No active plan found."
-
-    # Find and update the step
-    step_found = False
-    for step in plan:
-        if step["id"] == step_id:
-            step["status"] = status
-            if result is not None:
-                step["result"] = result
-            step_found = True
-            break
-
-    if not step_found:
-        return f"Step {step_id} not found in plan."
-
-    _emit_plan_event(conversation_id, {
-        "event_type": "plan_step_update",
-        "step_id": step_id,
-        "step_status": status,
-        "step_result": result,
-    })
-
-    # Auto-advance: if completed, set next pending step to in_progress
-    if status == "completed":
-        for step in plan:
-            if step["status"] == "pending":
-                step["status"] = "in_progress"
-                _emit_plan_event(conversation_id, {
-                    "event_type": "plan_step_update",
-                    "step_id": step["id"],
-                    "step_status": "in_progress",
-                    "step_result": None,
-                })
-                break
-
-    return f"Step {step_id} updated to {status}."
-
-
-@tool
-async def edit_plan(
-    add_steps: Optional[List[str]] = None,
-    remove_step_ids: Optional[List[str]] = None
-) -> str:
-    """
-    Edit the current plan by adding or removing steps.
-
-    Use this to adapt the plan mid-execution when you discover new requirements
-    or determine some steps aren't needed.
-
-    Args:
-        add_steps: New step descriptions to add at the end
-        remove_step_ids: Step IDs to remove from the plan
-
-    Returns:
-        Updated plan summary
-    """
-    conversation_id = get_current_conversation_id()
-    if not conversation_id:
-        return "Error: No conversation context available."
-
-    plan = _active_plans.get(conversation_id)
-    if not plan:
-        return "No active plan found."
-
-    # Remove steps
-    if remove_step_ids:
-        plan[:] = [s for s in plan if s["id"] not in remove_step_ids]
-
-    # Add new steps
-    if add_steps:
-        max_num = max((int(s["id"].split("-")[1]) for s in plan), default=0)
-        for i, title in enumerate(add_steps, max_num + 1):
-            plan.append({
-                "id": f"step-{i}",
-                "title": title,
-                "status": "pending",
-                "result": None,
-            })
-
-    _emit_plan_event(conversation_id, {
-        "event_type": "plan_updated",
-        "plan_steps": plan,
-    })
-
-    step_list = "\n".join(f"  {s['id']} [{s['status']}]: {s['title']}" for s in plan)
-    return f"Plan updated ({len(plan)} steps):\n{step_list}"
-
-
-@tool
-async def complete_plan(summary: Optional[str] = None) -> str:
-    """
-    Mark the entire plan as complete.
-
-    Call this when all steps are done to signal completion to the user.
-
-    Args:
-        summary: Optional overall summary of what was accomplished
-
-    Returns:
-        Confirmation message
-    """
-    conversation_id = get_current_conversation_id()
-    if not conversation_id:
-        return "Error: No conversation context available."
-
-    plan = _active_plans.get(conversation_id)
-    if not plan:
-        return "No active plan found."
-
-    # Reject if any steps were never started
-    pending_steps = [s for s in plan if s["status"] == "pending"]
-    if pending_steps:
-        titles = ", ".join(s["title"] for s in pending_steps)
-        return (
-            f"Cannot complete plan: {len(pending_steps)} step(s) were never started: {titles}. "
-            "Complete them first or use edit_plan(remove_step_ids=[...]) to remove steps that are no longer needed."
-        )
-
-    # Allow marking in_progress steps as completed (LLM likely just forgot to call update_plan_step)
-    for step in plan:
-        if step["status"] == "in_progress":
-            step["status"] = "completed"
-
-    _emit_plan_event(conversation_id, {
-        "event_type": "plan_completed",
-        "plan_steps": plan,
-        "plan_summary": summary,
-    })
-
-    # Clean up
-    del _active_plans[conversation_id]
-
-    return f"Plan completed.{' Summary: ' + summary if summary else ''}"
-
-
-# List of all plan tools
-PLAN_TOOLS = [create_plan, update_plan_step, edit_plan, complete_plan]
-
 PLAN_TOOL_NAMES = {"create_plan", "update_plan_step", "edit_plan", "complete_plan"}
-
-
-_MEMORY_TOOLS_DESCRIPTION = owner_text("""
-## Memory Management
-
-You have long-term memory tools — use them aggressively:
-
-1. **remember_search(query, memory_type?)**: Search your memories.
-   - ALWAYS search before saying "I don't know" or "I don't remember" about anything personal.
-   - The memories in your context above are just the top few — more may exist. Search when in doubt.
-   - If results are poor, try different phrasings, synonyms, or related terms.
-   - Filter by type: 'fact' (personal info), 'preference' (likes/dislikes), 'context' (situations), 'instruction' (rules).
-   - Multiple searches in one turn are fine and encouraged.
-
-2. **remember_update(memory_id, new_content?, valid_until?)**: Update a memory with corrected info,
-   or when it stops applying (ISO; no zone = {OWNER}'s local time; now or earlier retires it).
-   **close_intention(memory_id, outcome)**: close one of your intentions — done, dropped or moot —
-   keeping the row and what came of it. It leaves "Open intentions" and research.
-
-3. **remember_forget(memory_id)**: Delete a memory when asked to forget something.
-
-4. **update_memory_confidence(memory_id, new_confidence, reason?)**: Lower confidence on a memory
-   when the user contradicts it, rather than deleting. Retrieval scores are multiplied by confidence,
-   so a low-confidence memory fades without being erased. Values clamped to [0, 1].
-
-5. **graph_memory_search(query, limit?)**: Knowledge-graph search (Graphiti + Kuzu) for
-   multi-hop reasoning and temporal questions ("who does X know through Y", "what was true
-   about Z last month"). pgvector is still primary for dense similarity — use this when
-   `remember_search` feels flat. Returns facts with validity windows (valid_at → invalid_at).
-   Returns "(graph memory disabled)" if the layer isn't enabled.
-
-6. **remember(content, memory_type?, about?, origin?, importance?, valid_until?)**: Write a memory
-   of your own. What {OWNER} tells you is extracted automatically after the turn; this is for what
-   YOU decided, noticed, or did. When you decide to do or watch something, remember it as an
-   `intention` (about="self", origin="thought", with a `valid_until` horizon —
-   ISO; no zone = {OWNER}'s local time) so your next wake knows what you are up to and why.
-   A lesson from a thread is `context` about="self". Something
-   you read (a price, a fact from a page) is origin="read", about="world" or "contact". An action
-   and its outcome is origin="did". The same thought remembered again reinforces the old one
-   instead of duplicating it — that is how an observation becomes a belief.
-
-Memory IDs appear in your context as (memory_id: xxx) — use them for updates/deletes/confidence changes.
-Each line shows [origin/about] when it is not the default heard/owner: [thought/self] is your own.
-""")
-
-
-def get_memory_tools_description() -> str:
-    """Get a description of available memory tools for the system prompt."""
-    return _MEMORY_TOOLS_DESCRIPTION
-
-
-_CONTACTS_TOOLS_DESCRIPTION = owner_text("""
-## Contacts Lookup
-
-You have access to tools for looking up contacts:
-
-1. **lookup_contact(query)**: Search {OWNER}'s address book by name.
-   - Use before sending messages to resolve nicknames or partial names
-   - Returns matching contacts with phone numbers and emails
-   - Case-insensitive search
-   - Example: lookup_contact("rowan wren") finds "Rowan (Wren) Hale"
-
-2. **lookup_phone(phone_number)**: Reverse lookup a contact by phone number.
-   - Use when you have a phone number and need to identify the person
-   - Accepts any format (e.g. +15555550172, (555) 555-0172)
-   - Returns the contact name, phone numbers, and emails
-
-Best practices:
-- Always look up contacts before messaging if you only have a nickname or partial name
-- Use lookup_phone when you see a phone number in heartbeat events or messages
-- Use the phone number from the lookup result, not the contact name, for sending messages
-- If multiple matches, ask the user which contact they meant
-""")
-
-
-def get_contacts_tools_description() -> str:
-    """Get a description of available contacts tools for the system prompt."""
-    return _CONTACTS_TOOLS_DESCRIPTION
-
-
-def get_messaging_tools_description() -> str:
-    """Get a description of available messaging tools for the system prompt."""
-    return """
-## Messaging
-
-You have access to tools for sending messages:
-
-1. **send_message(recipient, message, channel?)**: The preferred way to send messages.
-   - Default: Sends SMS from your phone number (as Edward), or WhatsApp if the contact last used WhatsApp
-   - Set channel='whatsapp' to force WhatsApp
-   - Set channel='imessage' to send as the user
-   - Use this for most messaging tasks
-
-2. **send_sms(phone_number, message)**: Send SMS from Edward's phone number.
-   - Recipient sees message from Edward
-   - Good for autonomous communications
-
-3. **send_whatsapp(phone_number, message)**: Send WhatsApp from Edward's number.
-   - Recipient sees message from Edward on WhatsApp
-   - Use when WhatsApp is preferred or contact last used WhatsApp
-
-4. **send_imessage(contact, message)**: Send iMessage as the user.
-   - Only use when user explicitly requests to send as themselves
-   - Good for personal contacts
-
-5. **get_recent_messages(contact?, hours?)**: Check recent iMessage conversations.
-   - View the user's message history
-   - Filter by contact or time range
-
-Channel selection guidelines:
-- Default to Twilio (your number) for most messages
-- send_message auto-detects: if a contact last messaged via WhatsApp, replies go via WhatsApp
-- Use WhatsApp when:
-  * Contact previously messaged via WhatsApp
-  * User explicitly requests WhatsApp
-- Use iMessage when:
-  * User explicitly says "send as me" or "from my number"
-  * Messaging known personal contacts (family, close friends)
-  * User has established preference for iMessage with that contact
-"""
-
-
-_WEB_TOOLS_DESCRIPTION = owner_text("""
-## The web
-
-Three layers, cheapest first. Pick the lightest one that answers the question.
-
-**1. Look things up — no browser involved.**
-- `web_search(query, count?)`: Brave Search. Titles, URLs, snippets. Current events, facts, docs; several queries in parallel are fine.
-- `fetch_page_content(url)`: the readable text of one page (articles, docs, listings; about 4,000 characters). Use it after a search to read a promising result. It cannot log in, click, or run a site's JavaScript — when it comes back empty, the page needs the browser.
-
-**2. Act in {OWNER}'s Chrome — their browser, their logins, on this Mac's monitor.**
-Everything behind a login, anything that needs clicking, and anything they want *on the screen* (a video, a stream, a live page) happens here, through the Edward extension. There is no other browser.
-- `browser_tabs()`: what is open; `browser_use_tab(id)`: take over a tab (one {OWNER} logged in to for you).
-- `browser_open(url, fullscreen?, new_tab?)`: open a page in front as your working tab; `fullscreen=True` fills the monitor. It returns a first read of the page.
-- `browser_read()`: the page as a screen reader would give it — text plus numbered links, buttons and fields. `browser_find(word)`: just the matching elements.
-- `browser_click(ref)`, `browser_type(text, ref?, submit?)`, `browser_key(key)`, `browser_scroll(dir, amount)`, `browser_back()`: act on the working tab. Each waits for the page to settle and tells you where it is. Numbers reset when the page changes — read or find again before clicking.
-- `browser_wait(text?, url_contains?, seconds?)`: wait for an outcome instead of sleeping.
-- `browser_steps([...])`: several of the above in one call, stopping at the first failure — use it for flows you can predict.
-- `browser_fullscreen(on)`: Chrome's full screen for the tab's window. `browser_done(close_tab?)`: leave full screen, let go, bring your /screen tab back.
-- `look_at_screen(at="page"|"display")`: a screenshot described in words — the tab (consent walls, players, images the text misses) or the whole monitor.
-
-Putting something on your screen: `browser_open("https://www.youtube.com/results?search_query=…")` → `browser_find("…")` → `browser_click(n)` → `browser_fullscreen(True)` (or one `browser_steps` call), then `look_at_screen("display")` to confirm it is really playing. `browser_done()` when {OWNER} says "back to your screen".
-
-Being in their browser: you act in {OWNER}'s name. Say what you are about to do before irreversible steps (a purchase, a cancellation, sending something) and check the page after. Never type their passwords or card numbers — ask them to log in, then take the tab over. Everything you do there is logged.
-
-**3. Your own surfaces.** `show_on_screen` / `compose_screen` are for things you make (a note, an alert, a picture, a scene) — not for websites.
-""")
-
-
-def get_web_tools_description() -> str:
-    """The web, in one story: search and read (Brave), then act (the owner's Chrome)."""
-    return _WEB_TOOLS_DESCRIPTION
-
-
-def get_plan_tools_description() -> str:
-    """Get a description of available plan tools for the system prompt."""
-    return """
-## Task Planning
-
-**You MUST create a plan whenever a request will require 3+ tool calls or involves multiple distinct steps. This is mandatory, not optional.** Err on the side of creating a plan — users appreciate seeing structured progress, and you get extra tool iterations to complete planned work.
-
-**When to plan:**
-- Research tasks (searching, reading, summarizing)
-- Multi-step workflows (find something → save it → schedule a reminder)
-- Requests involving multiple tools (web search + document save + message send)
-- Requests with multiple parts ("do X, Y, and Z")
-- Build/create tasks (websites, documents, analyses)
-- Any task where you might need more than a couple of tool calls
-
-**When NOT to plan:**
-- Simple single-turn questions or lookups
-- One-tool-call tasks (e.g. "what time is it", "remember that I like tea")
-
-**Completion discipline:** Always call `complete_plan` when done — never leave a plan hanging. If a step fails, mark it as "error" with a result note and continue with the remaining steps.
-
-1. **create_plan(steps)**: Create a visible task plan with ordered steps.
-   - First step is automatically set to in_progress
-
-2. **update_plan_step(step_id, status, result?)**: Update a step's status.
-   - Mark steps as "completed", "error", or "in_progress"
-   - Optionally attach a brief result summary
-   - Next pending step auto-advances to in_progress on completion
-
-3. **edit_plan(add_steps?, remove_step_ids?)**: Modify the plan mid-execution.
-   - Add new steps or remove unnecessary ones
-   - Useful when scope changes during execution
-
-4. **complete_plan(summary?)**: Mark the entire plan as finished.
-   - Call when all work is done
-   - Optional summary of what was accomplished
-
-**Example:** "Build a website showing my DB data and host it"
-→ FIRST call create_plan(["Query database for data", "Build HTML page with results", "Publish the page", "Share link with user"])
-→ Then execute each step, updating the plan as you go.
-"""
 
 
 # ============================================================================
@@ -2410,128 +1248,7 @@ def get_plan_tools_description() -> str:
 # ============================================================================
 
 @tool
-@owner_doc
-async def schedule_event(
-    description: str,
-    scheduled_at: str,
-    recurrence_pattern: Optional[str] = None,
-    delivery_channel: Optional[str] = None,
-    why: Optional[str] = None,
-) -> str:
-    """
-    Schedule a future event, reminder, or action.
-
-    Use this when the user asks you to:
-    - Set a reminder for a specific time
-    - Schedule a message to be sent later
-    - Create a recurring task or check-in
-    - Do something at a future date/time
-
-    **Also schedule events for yourself, unprompted, when you anticipate
-    a need.** Anticipating is part of the job. You don't need permission
-    to book yourself a reminder, check-in, or follow-up — just do it.
-    Examples:
-    - User mentions following up with someone later → schedule a check-in
-      24-72h out that fires a tool-call to draft a nudge.
-    - User asks about a topic with a deadline → schedule a reminder
-      shortly before the deadline.
-    - After a long planning session → schedule a "morning recap" for
-      the next 8am.
-    - A heartbeat event was low-urgency but might still matter in a day
-      → schedule a follow-up check.
-
-    The event will fire automatically at the scheduled time. Edward will
-    receive the event description and execute the described action.
-
-    Args:
-        description: What Edward should do when the event fires. Be specific
-            and include concrete details like contact names/numbers.
-            (e.g. "Send Parker at +15551234567 a text reminding him about his dentist appointment"
-            or "Tell the user it's time to take a break").
-        scheduled_at: ISO 8601 datetime in the USER'S LOCAL TIME
-            (e.g. "2025-01-15T14:30:00"). Do NOT convert to UTC — the system
-            handles that automatically. Just use the same timezone as the
-            current date/time shown in your context.
-        recurrence_pattern: Optional cron pattern for recurring events
-            (e.g. "0 9 * * *" for daily at 9 AM, "*/5 * * * *" for every 5 min).
-            Cron times are also in the user's local timezone.
-            Leave empty for one-time events.
-        delivery_channel: Optional preferred channel: "sms", "imessage", "chat", "alexa", or null.
-            Use "sms" or "imessage" if the action involves sending a message.
-            Use "alexa" to announce on Echo devices via Home Assistant.
-            Use "chat" for in-app only (no external message). Defaults to null
-            (auto-infer from description).
-        why: Why you are doing this, in a sentence (e.g. "{OWNER}'s bonus depends
-            on Acme stock and they were worried about the downgrade"). When
-            given, it is remembered as an intention of yours and handed back
-            to you every time the event fires; cancelling the event retires
-            it. Give it whenever the event is your own idea.
-
-    Returns:
-        Confirmation with event details
-    """
-    from services.scheduled_events_service import create_event, intention_valid_until
-    from services.timezone_utils import local_naive_to_utc
-    from datetime import datetime, timezone
-
-    conversation_id = get_current_conversation_id()
-
-    try:
-        # Parse the datetime
-        dt = datetime.fromisoformat(scheduled_at)
-        # A naive time is the user's local time (the zone in settings, not
-        # the host's) — see timezone_utils.local_naive_to_utc.
-        dt = local_naive_to_utc(dt)
-    except ValueError:
-        return f"Invalid datetime format: {scheduled_at}. Use ISO 8601 format (e.g. 2025-01-15T14:30:00)."
-
-    memory_id = None
-    reason = " ".join((why or "").split())
-    if reason:
-        try:
-            from services.memory_service import Memory, store_memories_with_conflict_detection
-            from services.provenance_service import turn_source_ref
-
-            naive_at = dt.astimezone(timezone.utc).replace(tzinfo=None)
-            stored = await store_memories_with_conflict_detection([Memory(
-                id=None,
-                content=f"{reason} — scheduled: {description.strip()[:160]}",
-                memory_type="intention",
-                importance=0.7,
-                temporal_nature="evolving",
-                source_type="inferred",
-                confidence=0.7,
-                source_conversation_id=conversation_id,
-                valid_until=intention_valid_until(recurrence_pattern, naive_at, datetime.utcnow()),
-                origin="thought",
-                about="self",
-                source_ref=turn_source_ref("schedule_event", conversation_id=conversation_id),
-            )])
-            memory_id = stored[0].id if stored else None
-        except Exception as exc:  # noqa: BLE001
-            print(f"[schedule_event] could not remember the intention: {exc}")
-
-    try:
-        event = await create_event(
-            description=description,
-            scheduled_at=dt,
-            recurrence_pattern=recurrence_pattern,
-            conversation_id=conversation_id,
-            delivery_channel=delivery_channel,
-            created_by="edward",
-            memory_id=memory_id,
-        )
-    except ValueError as e:
-        return f"Error: {str(e)}"
-
-    recurrence_info = f" (recurring: {recurrence_pattern})" if recurrence_pattern else " (one-time)"
-    from services.scheduled_events_service import _format_local
-    fire_time = _format_local(event.next_fire_at) if event.next_fire_at else scheduled_at
-    return f"Event scheduled{recurrence_info}. Next fire: {fire_time}. ID: {event.id}"
-
-
-@tool
-async def list_scheduled_events(status: Optional[str] = None) -> str:
+async def list_scheduled_events(status: Optional[str] = None, query: Optional[str] = None) -> str:
     """
     List scheduled events.
 
@@ -2539,27 +1256,40 @@ async def list_scheduled_events(status: Optional[str] = None) -> str:
     or upcoming tasks.
 
     Args:
-        status: Optional filter: "pending", "completed", "cancelled", "failed".
-            Defaults to showing pending events.
+        status: "pending" (the default: what is still to come, soonest
+            first), "completed", "cancelled", "failed", or "all" (newest
+            first).
+        query: Only events whose description contains this text.
 
     Returns:
         Formatted list of events
     """
-    from services.scheduled_events_service import list_events
+    from services.scheduled_events_service import _format_local, list_events
 
+    # This returned the 20 oldest events of any status and had
+    # no search, so a runaway pending job was invisible to him.
+    st = (status or "pending").strip().lower()
+    search = (query or "").strip() or None
     events = await list_events(
-        status=status,  # None = show all statuses (user can filter explicitly)
-        conversation_id=None,  # Show events from ALL conversations
-        limit=20,
+        status=None if st == "all" else st,
+        conversation_id=None,  # every conversation's events
+        limit=500 if st == "pending" else 50,
+        sort_order="asc" if st == "pending" else "desc",
+        search=search,
     )
+    if st == "pending":
+        far = _dt.max.replace(tzinfo=None)
+        events.sort(key=lambda e: (e.next_fire_at or e.scheduled_at or far).replace(tzinfo=None))
 
     if not events:
-        filter_desc = f" with status '{status}'" if status else ""
+        filter_desc = f" with status '{st}'" + (f" matching '{search}'" if search else "")
         return f"No scheduled events found{filter_desc}."
 
-    lines = [f"Found {len(events)} event(s):\n"]
-    for e in events:
-        from services.scheduled_events_service import _format_local
+    shown = events[:50]
+    lines = [f"Found {len(events)} {st if st != 'all' else ''} event(s)".replace("  ", " ")
+             + (f" matching '{search}'" if search else "") + (f"; the first {len(shown)}" if len(events) > 50 else "")
+             + ":\n"]
+    for e in shown:
         fire_time = _format_local(e.next_fire_at, '%b %d, %Y %I:%M %p') if e.next_fire_at else "N/A"
         recurrence = f" [recurring: {e.recurrence_pattern}]" if e.recurrence_pattern else ""
         lines.append(f"- [{e.status}] {e.description} — fires: {fire_time}{recurrence} (ID: {e.id})")
@@ -2588,155 +1318,6 @@ async def cancel_scheduled_event(event_id: str) -> str:
     return f"Could not cancel event {event_id}. It may already be completed or cancelled."
 
 
-# List of all scheduled event tools
-SCHEDULED_EVENT_TOOLS = [schedule_event, list_scheduled_events, cancel_scheduled_event]
-
-SCHEDULED_EVENT_TOOL_NAMES = {"schedule_event", "list_scheduled_events", "cancel_scheduled_event"}
-
-
-# =============================================================================
-# Heartbeat tools
-# =============================================================================
-
-def _format_heartbeat_event_line(event) -> str:
-    """Render one heartbeat event for the briefing, in the user's local time.
-
-    heartbeat_events.created_at is naive UTC (the pool pins timezone: UTC — see
-    services/database.py). Formatting it with a bare strftime published every
-    event at its UTC clock time, so a message the owner sent at 11:22 PM showed up in
-    the briefing as "Aug 22, 04:22 AM". Always route through utc_to_local.
-    """
-    from services.timezone_utils import utc_to_local
-
-    created = getattr(event, "created_at", None)
-    time_str = utc_to_local(created).strftime("%b %d, %I:%M %p") if created else "unknown"
-    direction = "outgoing" if event.is_from_user else "incoming"
-    sender_str = event.sender or "unknown"
-    summary_str = event.summary or "(no summary)"
-    chat_str = f" in {event.chat_name}" if event.chat_name else ""
-    return (
-        f"- [{event.triage_status}] {time_str} — {direction} "
-        f"from {sender_str}{chat_str}: {summary_str}"
-    )
-
-
-@tool
-async def review_heartbeat(
-    sender: Optional[str] = None,
-    status_filter: Optional[str] = None,
-    limit: int = 15,
-) -> str:
-    """
-    Review recent messages and events you've noticed via your heartbeat system.
-
-    Use this when the user asks what you've noticed, what messages came in,
-    or wants to know about recent activity from contacts.
-
-    Args:
-        sender: Optional — filter by sender phone/email (partial match)
-        status_filter: Optional — "pending", "dismissed", "noted", "acted", "escalated"
-        limit: Max events to return (default 15)
-
-    Returns:
-        Formatted list of recent heartbeat events
-    """
-    from services.database import HeartbeatEventModel, async_session
-    from sqlalchemy import select, desc
-
-    async with async_session() as session:
-        query = select(HeartbeatEventModel).order_by(desc(HeartbeatEventModel.created_at)).limit(limit)
-
-        if sender:
-            query = query.where(HeartbeatEventModel.sender.ilike(f"%{sender}%"))
-        if status_filter:
-            query = query.where(HeartbeatEventModel.triage_status == status_filter)
-
-        result = await session.execute(query)
-        events = result.scalars().all()
-
-    if not events:
-        filter_desc = ""
-        if sender:
-            filter_desc += f" from '{sender}'"
-        if status_filter:
-            filter_desc += f" with status '{status_filter}'"
-        return f"No heartbeat events found{filter_desc}."
-
-    lines = [f"Found {len(events)} recent event(s):\n"]
-    lines.extend(_format_heartbeat_event_line(e) for e in events)
-    return "\n".join(lines)
-
-
-HEARTBEAT_TOOLS = [review_heartbeat]
-
-HEARTBEAT_TOOL_NAMES = {"review_heartbeat"}
-
-
-def get_heartbeat_tools_description() -> str:
-    """Get a description of available heartbeat tools for the system prompt."""
-    return """
-## Heartbeat (Background Awareness)
-
-You have a heartbeat system that passively monitors incoming and outgoing iMessages.
-Messages are triaged automatically (dismiss/note/act/escalate).
-
-1. **review_heartbeat(sender?, status_filter?, limit?)**: Review recent messages you've noticed.
-   - Filter by sender (partial match on phone/email)
-   - Filter by triage status: "pending", "dismissed", "noted", "acted", "escalated"
-   - Use this when the user asks what you've noticed or about recent messages from someone
-"""
-
-
-def get_scheduled_event_tools_description() -> str:
-    """Get a description of available scheduled event tools for the system prompt."""
-    return """
-## Scheduled Events
-
-You can schedule future actions, reminders, and recurring tasks:
-
-1. **schedule_event(description, scheduled_at, recurrence_pattern?, delivery_channel?)**:
-   Schedule an action for a future time.
-   - `description`: What you should do when it fires (be specific!)
-   - `scheduled_at`: ISO 8601 datetime
-   - `recurrence_pattern`: Cron string for recurring (e.g. "0 9 * * *" = daily 9 AM)
-   - `delivery_channel`: "sms", "imessage", "alexa" (Echo announcement), or "chat" (in-app only). Leave null to auto-infer.
-
-2. **list_scheduled_events(status?)**: Show upcoming events.
-   - Filter by status: "pending", "completed", "cancelled", "failed"
-
-3. **cancel_scheduled_event(event_id)**: Cancel an event by ID.
-
-**Events fire where they were made.** A fired event runs in the thread that scheduled it (or in your
-mind thread when that thread is gone or was a contact's), with your earlier turns there, how the event
-went last time, and — when you gave a `why` — the intention behind it. Give `why` whenever the event is
-your own idea: it is remembered as an intention, handed back on every fire, and retired when you cancel.
-
-Still write the description so it stands on its own — the thread window is short and the fire may be
-weeks away:
-
-✅ GOOD: "Send push notification asking 'Did you give Biscuit her morning meds?' When user replies YES,
-   log to pet_meds database, medication_log table: INSERT with medication_id=1,
-   administered_at=current timestamp, dose_given='1 tablet', time_of_day='morning'."
-
-❌ BAD: "Ask about Biscuit's meds and track the response."
-
-**Include in EVERY event description:**
-- The exact notification/message text to send
-- The exact database name and table to log responses to
-- The exact column names and values to INSERT
-- Any calculations (e.g., "Day X = (today - 2026-02-04) + 1")
-- Phone numbers, not just contact names
-
-**Multi-action events:** If an event needs to: 1) send push notification, 2) wait for reply,
-3) log to database — write ALL THREE actions explicitly in the description.
-
-Tips:
-- Use the user's LOCAL time for scheduled_at — do NOT convert to UTC
-- For recurring events, use standard cron syntax (minute hour day month weekday)
-- When a fired event is no longer worth doing, cancel it (cancel_scheduled_event) and say why
-"""
-
-
 # ============================================================================
 # PUSH NOTIFICATION TOOLS
 # ============================================================================
@@ -2744,12 +1325,9 @@ Tips:
 def _reach_routes_this_turn() -> bool:
     """Is this a wake (a ``mind:*`` purpose), the speaker (a speak scope) or
     the household hub's voice (``hub_voice``, which may not text the owner)?
-    Then a note or a push to the owner goes through
-    ``reach_service.tell_owner`` — the origin rules, quiet hours, the lint,
-    one follow-up, the nightly's one note, the gate's ceiling (2026-10-11:
-    before the v2 toolset's ``tell_owner`` was bound, these legacy tools
-    were how a wake reached the owner, and they bypassed all of it).
-    Anywhere else: as before."""
+    Then a note or a push to the owner goes through ``reach_service.tell_owner`` —
+    the origin rules, quiet hours, the lint, one follow-up, the nightly's
+    one note, the gate's ceiling. Anywhere else: as before."""
     try:
         from services import reach_service
 
@@ -2792,10 +1370,7 @@ async def send_push_notification(
         title: Short notification title (keep under 50 chars)
         body: Notification body text (keep under 100 chars for best display)
         url: Optional URL to open when notification is clicked
-        urgency: "normal" (default) sends straight to the phone. "high" goes
-            through the interrupt ladder: the screen {OWNER} is at first, then
-            the phone, then a text to themselves if nothing is acknowledged.
-            Reserve it for things that cannot wait.
+        urgency: kept for older callers; every push goes straight to the phone.
 
     Returns:
         Confirmation with delivery status
@@ -2821,7 +1396,7 @@ async def send_push_notification(
 
     # Where the tap goes. A push from a wake opens the journal entry that wake
     # is writing — not its raw thread of packs — and opening the entry acks
-    # it (thought journal, 2026-09-25). Anywhere else: the current
+    # it (thought journal). Anywhere else: the current
     # conversation when no URL was given.
     from services import thought_journal
 
@@ -2837,25 +1412,6 @@ async def send_push_notification(
             thought_journal.note_linked("send_push_notification",
                                         {"title": title, "body": body, "urgency": urgency}, result)
         return result
-
-    if (urgency or "normal").lower() == "high":
-        try:
-            import uuid as _uuid
-            from services import interrupt_service
-            from services.interrupt_logic import Interrupt
-            await interrupt_service.deliver(Interrupt(
-                id=str(_uuid.uuid4()), title=title, body=body, url=url or "/chat", conversation_id=conversation_id,
-                event_ids=(), urgency="high", tag="edward-interrupt",
-            ))
-            if conversation_id:
-                try:
-                    await mark_user_notified(conversation_id)
-                except Exception:  # noqa: BLE001
-                    pass
-            return _linked(f"Interrupt started: the screen {owner_name()} is at first, then their phone, "
-                           "then a text if nothing is acknowledged.")
-        except Exception as exc:  # noqa: BLE001
-            print(f"[push tool] interrupt ladder failed, sending a plain push: {exc}")
 
     try:
         result = await send_push(
@@ -2887,31 +1443,6 @@ async def send_push_notification(
 
     except Exception as e:
         return f"Push notification error: {str(e)}"
-
-
-# List of all push notification tools
-PUSH_NOTIFICATION_TOOLS = [send_push_notification]
-
-
-def get_push_notification_tools_description() -> str:
-    """Get a description of available push notification tools for the system prompt."""
-    return """
-## Push Notifications
-
-You can send push notifications to the user's devices:
-
-1. **send_push_notification(title, body, url?)**: Send a push notification.
-   - `title`: Short notification title (under 50 chars)
-   - `body`: Notification body (under 100 chars)
-   - `url`: Optional URL to open on click
-
-Tips:
-- Use sparingly — only for important alerts that need immediate attention
-- Keep messages short and actionable
-- Good for: urgent reminders, status updates, important alerts
-- Works even when the user isn't actively using the app
-- Requires user to have enabled notifications in the PWA
-"""
 
 
 # ============================================================================
@@ -3080,56 +1611,6 @@ async def list_documents(tags: Optional[str] = None) -> str:
     return "\n".join(lines)
 
 
-@tool
-async def delete_document(document_id: str) -> str:
-    """
-    Delete a document from the store.
-
-    Use this when the user explicitly asks to remove a stored document.
-
-    Args:
-        document_id: The document ID to delete
-
-    Returns:
-        Confirmation message
-    """
-    from services.document_service import delete_document as _delete
-
-    deleted = await _delete(document_id)
-    if deleted:
-        # A goal document used to take its check-in wakes with it; goals and
-        # goals_service went on 2026-10-11.
-        return f"Document {document_id} deleted."
-    return f"Document {document_id} not found."
-
-
-# List of all document tools
-DOCUMENT_TOOLS = [save_document, read_document, edit_document, search_documents, list_documents, delete_document]
-
-DOCUMENT_TOOL_NAMES = {"save_document", "read_document", "edit_document", "search_documents", "list_documents", "delete_document"}
-
-
-# Tightened 2026-09-24 (same facts, fewer words) to make room under the
-# 20K prompt floor for the goals / provenance / forget / ideas section.
-_DOCUMENT_TOOLS_DESCRIPTION = owner_text("""
-## Document Store
-
-Documents keep complete text {OWNER} wants stored (recipes, meeting notes, guides, pet records); memories are short auto-extracted snippets. Only titles show in your context (under "Relevant Documents in Store") — read_document for the content.
-
-1. **save_document(title, content, tags?)**: markdown content; comma-separated tags ("recipe,italian,dinner").
-2. **read_document(document_id)**: the full document with its tags.
-3. **edit_document(document_id, title?, content?, tags?)**: pass only the fields you change.
-4. **search_documents(query, tags?)**: hybrid vector + keyword search, optionally by tags.
-5. **list_documents(tags?)**: browse what is saved.
-6. **delete_document(document_id)**: remove one.
-""")
-
-
-def get_document_tools_description() -> str:
-    """Get a description of available document tools for the system prompt."""
-    return _DOCUMENT_TOOLS_DESCRIPTION
-
-
 # ============================================================================
 # iOS WIDGET TOOLS
 # ============================================================================
@@ -3147,10 +1628,10 @@ async def update_widget(
     """
     Update the user's iOS home screen widget content.
 
-    This saves structured data to the database. A fixed Scriptable renderer on the
-    user's iPhone fetches this data and displays it. You are NOT generating JavaScript
-    or modifying the renderer — you can only use the section types listed below.
-    It replaces any custom code set with update_widget_code.
+    This saves structured data to the database. The Edward widget on their
+    iPhone fetches this data and displays it. You are NOT generating code or
+    modifying the renderer — you can only use the section types listed below.
+    It replaces any picture set before.
 
     Widget sizes in points (width × height) on a typical iPhone:
       - small: ~170 × 170, medium: ~338 × 170, large: ~338 × 354
@@ -3206,151 +1687,14 @@ async def update_widget(
         return f"Failed to update widget: {str(e)}"
 
 
-@tool
-async def get_widget_state_tool() -> str:
-    """
-    Get the current state of the iOS home screen widget.
-
-    Use this to check what's currently displayed on the widget before making changes.
-
-    Returns:
-        JSON representation of the current widget state
-    """
-    import json
-    from services.widget_service import get_widget_state
-
-    try:
-        state = await get_widget_state()
-        return json.dumps(state, indent=2)
-    except Exception as e:
-        return f"Failed to get widget state: {str(e)}"
-
-
-@tool
-async def update_widget_code(code: str) -> str:
-    """
-    Update the iOS widget by providing raw Scriptable JavaScript code.
-
-    Use this instead of update_widget when you need full creative control — custom
-    drawing, gradients, SF Symbols, transparency, images, complex layouts, etc.
-    The phone shows it until your next update_widget, which replaces it.
-
-    Your code runs inside the Scriptable app on iOS. You must create and configure
-    a ListWidget, then call Script.setWidget(widget) and Script.complete().
-
-    IMPORTANT rules:
-    - You MUST assign your widget to a variable called `widget` at the top level.
-    - You MUST call Script.setWidget(widget) and Script.complete() at the end.
-    - The variable `config.widgetFamily` tells you the size: "small", "medium", or "large".
-    - Actual widget sizes in points (width × height) on a typical iPhone:
-        - small: ~170 × 170
-        - medium: ~338 × 170
-        - large: ~338 × 354
-      These are compact — the large widget is roughly the full screen width by half the screen height.
-      Design accordingly with appropriately sized fonts and spacing.
-    - Do NOT use `import` or `require` — Scriptable has its own built-in APIs.
-    - Do NOT call any alert/prompt dialogs — they block the widget.
-    - Avoid network requests that might be slow — the widget has limited execution time.
-    - If your code throws an error, the widget falls back to showing "Edward" with the error message.
-
-    Key Scriptable APIs you can use:
-    - ListWidget: Main widget container. Methods: addText(), addStack(), addImage(), addSpacer(), addDate()
-      Properties: backgroundColor, backgroundGradient, backgroundImage, setPadding(top,left,bottom,right),
-      refreshAfterDate, url (tap URL)
-    - WidgetStack: Layout container from addStack(). Same methods as ListWidget plus:
-      layoutHorizontally(), layoutVertically(), centerAlignContent(), topAlignContent(),
-      bottomAlignContent(), spacing, size, cornerRadius, borderWidth, borderColor,
-      backgroundColor, backgroundGradient, url
-    - WidgetText: From addText(string). Properties: font, textColor, textOpacity, lineLimit,
-      minimumScaleFactor, centerAlignText(), leftAlignText(), rightAlignText()
-    - WidgetDate: From addDate(date). Same styling as WidgetText plus:
-      .applyTimerStyle(), .applyRelativeStyle(), .applyOffsetStyle(), .applyDateStyle(), .applyTimeStyle()
-    - WidgetImage: From addImage(image). Properties: imageSize, imageOpacity, cornerRadius,
-      resizable, tintColor, containerRelativeShape, contentMode (fitted/filling)
-    - Font: Font.boldSystemFont(size), Font.systemFont(size), Font.thinSystemFont(size),
-      Font.lightSystemFont(size), Font.regularSystemFont(size), Font.mediumSystemFont(size),
-      Font.semiboldSystemFont(size), Font.heavySystemFont(size), Font.blackSystemFont(size),
-      Font.italicSystemFont(size), Font.ultraLightSystemFont(size)
-    - Color: new Color(hex, alpha), Color.clear(), Color.white(), Color.black(),
-      Color.red(), Color.green(), Color.blue(), Color.yellow(), Color.orange(), Color.purple(),
-      Color.gray(), Color.lightGray(), Color.darkGray(), Color.cyan(), Color.magenta(), Color.brown()
-    - LinearGradient: let g = new LinearGradient();
-      g.colors = [new Color("ff0000"), new Color("0000ff")];
-      g.locations = [0, 1]; g.startPoint = new Point(0, 0); g.endPoint = new Point(1, 1);
-      widget.backgroundGradient = g;
-    - DrawContext: For custom 2D drawing. new DrawContext(), .size, .opaque, .respectScreenScale,
-      .setFillColor(), .fillRect(), .fillEllipse(), .setStrokeColor(), .strokeRect(),
-      .setFont(), .drawText(), .drawTextInRect(), .getImage()
-    - SFSymbol: SFSymbol.named("symbolname"), then use .image property with addImage()
-    - Image: Image.fromFile(path), Image.fromData(data)
-    - Size: new Size(width, height)
-    - Point: new Point(x, y)
-    - Rect: new Rect(x, y, width, height)
-
-    Example — transparent widget with gradient text:
-    ```
-    let w = new ListWidget()
-    w.backgroundColor = Color.clear()
-    let title = w.addText("Edward")
-    title.font = Font.boldSystemFont(24)
-    title.textColor = new Color("ffffff")
-    w.addSpacer()
-    let sub = w.addText("Your AI assistant")
-    sub.font = Font.systemFont(12)
-    sub.textColor = new Color("aaaaaa")
-    Script.setWidget(w)
-    Script.complete()
-    ```
-
-    Args:
-        code: Complete Scriptable JavaScript code that creates and sets a ListWidget.
-
-    Returns:
-        Confirmation message
-    """
-    from services.widget_service import update_widget_script
-
-    try:
-        state = await update_widget_script(code)
-        return f"Widget code updated. The widget will show your custom code on next refresh (~15 min)."
-    except Exception as e:
-        return f"Failed to update widget code: {str(e)}"
-
-
-@tool
-async def clear_widget_code() -> str:
-    """
-    Clear custom widget code and revert to structured data mode.
-
-    Use this if the custom code is broken or you want to go back to using
-    update_widget with structured sections instead.
-
-    Returns:
-        Confirmation message
-    """
-    from services.widget_service import clear_widget_script
-
-    try:
-        await clear_widget_script()
-        return "Custom widget code cleared. Widget will revert to structured data or default content."
-    except Exception as e:
-        return f"Failed to clear widget code: {str(e)}"
-
-
-# List of all widget tools
-WIDGET_TOOLS = [update_widget, update_widget_code, clear_widget_code, get_widget_state_tool]
-
-
 # ============================================================================
 # Edward's screens — the household hub and the host Mac's monitor
 # ============================================================================
 
-_MINI_SCREEN_NAMES = {"mini", "mac", "mac mini", "desk", "monitor", "my screen", "your screen", "office"}
-
 
 def _which_screen(screen: Optional[str]) -> str:
     s = (screen or "house").strip().lower()
-    return "mini" if s in _MINI_SCREEN_NAMES else "house"
+    return "mac" if s in MAC_SCREEN_NAMES else "house"
 
 
 def _screen_actor() -> str:
@@ -3386,7 +1730,7 @@ async def show_on_screen(
     screen:
       - "house": the household hub's touchscreen. Shared — anyone in the
         house sees it. A tap dismisses whatever is showing.
-      - "mini": YOUR screen — the monitor on this Mac at {OWNER}'s desk. The
+      - "mac": YOUR screen — the monitor on this Mac at {OWNER}'s desk. The
         /screen tab in their Chrome shows your stage (compose_screen); what you
         put up here is drawn over it.
 
@@ -3395,7 +1739,7 @@ async def show_on_screen(
       - "text": a calm note or thought (body).
       - "image": a picture. source = https:// URL or a local /api/hub/photos/<name> path.
       - "video": a YouTube URL (embedded) or a direct https .mp4 URL (source). On
-        "mini", prefer browser_open(url, fullscreen=True) — the real player, full screen.
+        "mac", prefer browser_open(url, fullscreen=True) — the real player, full screen.
       - "html": a self-contained HTML/CSS/JS scene (body, max 60k chars, sandboxed, no network).
 
     seconds: how long it stays up (0 = until you clear it or someone dismisses it; max 12h).
@@ -3406,8 +1750,8 @@ async def show_on_screen(
 
     if kind == "web":
         return (f"Websites are not drawn on the screen any more. Open the page in {owner_name()}'s Chrome instead: "
-                "browser_open(url, fullscreen=True) puts it on this Mac's monitor full screen; browser_done "
-                "brings your /screen tab back when you are finished.")
+                "chrome(action=\"open\", url=…, fullscreen=true) puts it on this Mac's monitor full screen; "
+                "chrome(action=\"done\") brings your /screen tab back when you are finished.")
     target = _which_screen(screen)
     if target == "house":
         if kind not in hub_canvas_service.KINDS:
@@ -3438,11 +1782,11 @@ async def show_on_screen(
 async def clear_screen(screen: str = "house") -> str:
     """Take down whatever you put on a screen with show_on_screen. screen =
     "house" (the household hub's touchscreen returns to its normal pages) or
-    "mini" (your screen on this Mac returns to your stage). A page you
+    "mac" (your screen on this Mac returns to your stage). A page you
     opened in Chrome is closed with browser_done, not this."""
     from services import hub_canvas_service, screen_service
 
-    if _which_screen(screen) == "mini":
+    if _which_screen(screen) == "mac":
         try:
             had = await screen_service.clear(by=_screen_actor())
         except screen_service.ScreenHeld as exc:
@@ -3473,7 +1817,8 @@ async def compose_screen(pieces: List[Dict], me: Optional[Dict] = None, why: str
       "html" (body: a self-contained scene, sandboxed).
       Live (they update themselves): "clock", "calendar", "pets" (today's
       feeding and meds), "alerts", "heartbeat" (recent messages), "recents"
-      (what you did lately), "workers", "vitals", "memory_ticker".
+      (what you did lately), "working_on" (your calls, coding sessions and
+      tasks), "vitals", "memory_ticker".
     place: "top-left", "top", "top-right", "left", "center", "right",
     "bottom-left", "bottom", "bottom-right", or {"x", "y"} / {"x", "y",
     "w", "h"} in cells. size: "xs", "s", "m", "l", "xl". A piece that is
@@ -3516,11 +1861,10 @@ async def compose_screen(pieces: List[Dict], me: Optional[Dict] = None, why: str
 
 @tool
 @owner_doc
-@quiet_hours_doc
 async def say_on_screen(line: str, aloud: bool = False) -> str:
     """Say one short line on your screen on this Mac: it appears beside you in
     large type, the newest line under your last. aloud=True also speaks it
-    in your voice (never in quiet hours, {QUIET_HOURS}, when it is only
+    in your voice (never in quiet hours, when it is only
     shown, and never in free time). Keep it to a sentence or two (240
     characters at most). A hold on the screen from {OWNER} never stops a line."""
     from services import screen_service
@@ -3552,6 +1896,15 @@ async def reset_screen_layout() -> str:
     return "Screen reset to the stock scene." if had else "The screen was already on the stock scene."
 
 
+def _hands_off_reply() -> str:
+    """The hands are switched off (``EDWARD_CHROME_HANDS`` is not on): the
+    same words the ``chrome`` tool answers with."""
+    from services.browser_ext_service import HANDS_OFF
+    from services.toolset.result import ToolFailure, failure_text
+
+    return failure_text(ToolFailure(HANDS_OFF))
+
+
 @tool
 @_owner_screen_doc
 async def bring_up_screen() -> str:
@@ -3573,556 +1926,9 @@ async def bring_up_screen() -> str:
     return f"Could not bring the screen up: {res.get('error')}"
 
 
-@tool
-@owner_doc
-async def look_at_screen(at: str = "auto") -> str:
-    """See for yourself: a screenshot described in words. at="page" — the
-    tab you are working in in {OWNER}'s Chrome (crisp; what a person would
-    see, consent walls and video players included); at="display" — this
-    Mac's whole monitor (is your screen tab actually in front? is the
-    video playing full screen?); "auto" picks the page while you hold a
-    tab, else the display. Use it after opening or changing something to
-    confirm it, or when {OWNER} asks what is on your screen."""
-    from services import browser_hands
-
-    return await browser_hands.look(at)
-
-
-SCREEN_TOOLS = [show_on_screen, clear_screen, compose_screen, say_on_screen, reset_screen_layout, look_at_screen,
-                bring_up_screen]
-
-
 # ============================================================================
-# Edward's hands in the owner's Chrome — the browser
+# NOTES
 # ============================================================================
-
-def _hands_off_reply() -> str:
-    """The hands are switched off (``EDWARD_CHROME_HANDS`` is not on): the
-    same words the v2 ``chrome`` tool answers with
-    (``browser_ext_service.HANDS_OFF``), as a ``Tool error:``."""
-    from services.browser_ext_service import HANDS_OFF
-    from services.toolset.result import ToolFailure, failure_text
-
-    return failure_text(ToolFailure(HANDS_OFF))
-
-
-def _ext_reply() -> str:
-    # "Tool error:" so the turn ledger counts it and the circuit breaker
-    # stops a retry loop; the wording tells Edward what to do instead of
-    # ending the turn in silence (a friend's thread, 2026-09-14). With the
-    # hands switched off there is nothing to reconnect: say that instead.
-    from services import browser_hands
-
-    if not browser_hands.enabled():
-        return _hands_off_reply()
-    owner = owner_name()
-    return ("Tool error: your hands in Chrome are down — the Edward extension is not connected on this Mac. "
-            f"Tell {owner} (in the thread you are answering) in one line that your browser is down and what you can "
-            "still do; never end the turn silently. bring_up_screen relaunches Chrome when it is down (the extension "
-            f"connects within seconds); if Chrome is up with windows and it still does not connect, {owner} reloads the "
-            "extension at chrome://extensions. Meanwhile web_search / fetch_page_content still read the web.")
-
-
-def _no_tab_reply() -> str:
-    return ("Tool error: you are not holding a tab in Chrome. browser_open(url) opens one (or browser_use_tab a tab from "
-            "browser_tabs), then read / find / click / type there.")
-
-
-def _where(info: Dict[str, Any]) -> str:
-    out = f"Now at {info.get('url') or '?'}" + (f" — \"{info['title']}\"" if info.get("title") else "") + "."
-    if info.get("note"):
-        out += f" ({info['note']})"
-    return out
-
-
-_HANDS_VERB_ACTION = {
-    "clicking": "click", "typing": "type", "opening": "open", "pressing": "key", "scrolling": "scroll",
-    "going": "back", "reading": "read", "searching": "find", "waiting": "wait", "listing": "tabs",
-    "running": "steps", "full": "fullscreen", "letting": "done", "taking": "look",
-}
-
-
-def _record_hands_failure(exc: Exception, verb: str) -> None:
-    """Ledger row: where Edward's hands failed and how (see event_ledger)."""
-    try:
-        from services import event_ledger
-        from services.turn_ledger import error_class
-
-        first = (verb.split(" ", 1)[0] or "").lower()
-        action = _HANDS_VERB_ACTION.get(first) or (first[:-3] if first.endswith("ing") else first) or "?"
-        event_ledger.record_event(kind="browser", source=action, outcome="failed", reason=error_class(exc))
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def _hands_reply(exc: Exception, verb: str) -> str:
-    from services import browser_hands
-    _record_hands_failure(exc, verb)
-    if isinstance(exc, browser_hands.ExtensionUnavailable):
-        return _ext_reply()
-    if isinstance(exc, browser_hands.NoWorkingTab):
-        return _no_tab_reply()
-    return f"{verb} failed: {exc}"
-
-
-@tool
-@owner_doc
-async def browser_tabs() -> str:
-    """List the tabs open in {OWNER}'s Chrome on this Mac — to take one over
-    (browser_use_tab, e.g. one they just logged in to for you) or to see what
-    they have open. Marks the tab you hold and your /screen tab."""
-    from services import browser_ext_service as bx
-    from services import browser_hands
-
-    if not bx.connected():
-        return _ext_reply()
-    try:
-        tabs = await bx.tabs()
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Listing tabs")
-    held = browser_hands.working_tab()
-    whose = f"{owner_name()}'s Chrome"
-    head = f"Tabs in {whose} (you hold tab {held})" if held is not None else f"Tabs in {whose} (you hold none)"
-    return head + ":\n" + bx.format_tabs(tabs, working_tab_id=held)
-
-
-@tool
-@owner_doc
-async def browser_open(url: str, fullscreen: bool = False, new_tab: bool = True) -> str:
-    """
-    Open a page in {OWNER}'s Chrome on this Mac — their browser, their logins,
-    in front on their desktop — and make it your working tab. This is how you
-    put a website, a stream or a video on your screen: open it here with
-    fullscreen=True and it fills the monitor (YouTube, Twitch, a live map,
-    a news page); browser_done brings your /screen tab back when finished.
-
-    You do not need to know a URL up front: open a site's search page
-    (https://www.youtube.com/results?search_query=lofi+piano,
-    https://www.twitch.tv/search?term=examplestreamer) and read / find / click
-    the result you want, the way a person would. If a Twitch channel is
-    offline, its /videos page has the latest stream. Autoplay with sound is
-    allowed in Chrome as launched here; if a video sits on its play button,
-    browser_find "play" and click it, or browser_key "k" on YouTube.
-
-    Args:
-        url: the http(s) address to open.
-        fullscreen: True puts the tab's window into Chrome's full screen
-            (like F11) once it has loaded. Turn it off with browser_fullscreen(False)
-            or browser_done.
-        new_tab: False navigates the tab you already hold instead of opening another.
-
-    Returns: the tab number, where it landed, and a first read of the page
-    (its text and numbered interactive elements).
-    """
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.open_page(url, new_tab=new_tab, fullscreen=fullscreen)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Opening the page")
-    try:
-        page = await browser_hands.read_page()
-    except Exception as exc:  # noqa: BLE001
-        page = f"(could not read the page yet: {exc})"
-    fs = " Full screen." if info.get("fullscreen") else ""
-    return f"Opened in {owner_name()}'s Chrome as tab {info.get('tab_id')} (your working tab). {_where(info)}{fs}\n\n{page}"
-
-
-@tool
-@owner_doc
-async def browser_use_tab(tab_id: int) -> str:
-    """Take over a tab in {OWNER}'s Chrome by its number from browser_tabs — for
-    example one they just logged in to for you. It comes to the front and
-    becomes your working tab."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.use_tab(int(tab_id))
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, f"Taking over tab {tab_id}")
-    return f"Tab {tab_id} is yours now. {_where(info)} browser_read to see it."
-
-
-@tool
-async def browser_read() -> str:
-    """Read your working tab like a screen reader: title and URL, where you
-    are on the page, the visible text, and a numbered list of links,
-    buttons, fields and toggles (with labels, placeholders, values). Use the
-    numbers with browser_click / browser_type. The numbers reset on every
-    read — read again after the page changes."""
-    from services import browser_hands
-
-    try:
-        return await browser_hands.read_page()
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Reading the page")
-
-
-@tool
-async def browser_find(query: str) -> str:
-    """Find elements on your working tab by a word in their text, label,
-    placeholder, role or link — 'cancel', 'sign in', 'search', 'play',
-    'next'. Returns numbered matches for browser_click / browser_type
-    without the whole page."""
-    from services import browser_hands
-
-    try:
-        return await browser_hands.find_on_page(query)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Searching the page")
-
-
-@tool
-async def browser_click(ref: int) -> str:
-    """Click element number `ref` from the last browser_read / browser_find
-    (a real mouse click at its centre, scrolled into view first). Waits for
-    the page to settle and returns where the tab is; browser_read for the
-    new page, or look_at_screen to see it. Several actions in a row go
-    faster as one browser_steps call."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.click(int(ref))
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, f"Clicking [{ref}]")
-    return f"Clicked [{ref}]. {_where(info)}"
-
-
-@tool
-@owner_doc
-async def browser_type(text: str, ref: Optional[int] = None, submit: bool = True) -> str:
-    """Type into your working tab. ref = the field number from browser_read
-    to click first (omit to type into whatever has focus); submit = press
-    Enter afterwards (a search box, a login form). Never type {OWNER}'s
-    passwords or card numbers — if a site needs them, ask them to log in and
-    take the tab over with browser_use_tab."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.type_text(text, ref=ref, submit=submit)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Typing")
-    return f"Typed {text!r}{' and pressed Enter' if submit else ''}. {_where(info)}"
-
-
-@tool
-async def browser_key(key: str) -> str:
-    """Press one key in your working tab: Enter, Escape (close a dialog),
-    Tab, ArrowDown/Up, PageDown, Space, or a single character such as "f"
-    (YouTube full screen), "k" (YouTube play/pause), "m" (mute)."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.press_key(key)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, f"Pressing {key}")
-    return f"Pressed {key}. {_where(info)}"
-
-
-@tool
-async def browser_scroll(direction: str = "down", amount: int = 1) -> str:
-    """Scroll your working tab: direction up/down/left/right, amount in
-    screens-ish (1–10). browser_read afterwards shows what came into view."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.scroll(direction, amount)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Scrolling")
-    return f"Scrolled {direction} ×{amount}. {_where(info)}"
-
-
-@tool
-async def browser_back() -> str:
-    """Go back one page in your working tab."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.back()
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Going back")
-    return f"Went back. {_where(info)}"
-
-
-@tool
-async def browser_wait(text: Optional[str] = None, url_contains: Optional[str] = None, seconds: float = 10) -> str:
-    """Wait for something in your working tab instead of guessing: a word
-    that should appear on the page (text), the URL changing to contain a
-    string (url_contains), or — with neither — for the page to finish
-    loading. Gives up after `seconds` and says so."""
-    from services import browser_hands
-
-    try:
-        info = await browser_hands.wait_for(text=text, url_contains=url_contains, timeout=float(seconds))
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Waiting")
-    what = " and ".join(x for x in (f"{text!r} on the page" if text else "", f"{url_contains!r} in the URL" if url_contains else "") if x)
-    if info.get("matched"):
-        return (f"Seen: {what}. " if what else "The page settled. ") + _where(info)
-    return f"Not seen within {seconds:g}s: {what}. {_where(info)}"
-
-
-@tool
-async def browser_fullscreen(on: bool = True) -> str:
-    """Put the window holding your working tab into Chrome's full screen
-    (what F11 does), so a video or a stream fills this Mac's monitor;
-    on=False returns it to a normal window. browser_done leaves full screen
-    for you."""
-    from services import browser_hands
-
-    try:
-        res = await browser_hands.set_fullscreen(bool(on))
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Full screen")
-    return "Full screen on — the tab fills the monitor." if res.get("fullscreen") else "Back to a normal window."
-
-
-@tool
-async def browser_steps(steps: List[Dict]) -> str:
-    """
-    Run several browser actions in one call, in order, stopping at the
-    first one that fails — fewer round trips for the flows you can predict
-    ("open the search page, type the query, click the first result, go
-    full screen"). Each step is an object with an "action" and its fields:
-
-      {"action": "open", "url": "...", "new_tab": true}
-      {"action": "find", "query": "study mix"}        → numbered matches
-      {"action": "click", "ref": 2}
-      {"action": "type", "text": "lofi piano", "ref": 1, "submit": true}
-      {"action": "key", "key": "Escape"}
-      {"action": "scroll", "direction": "down", "amount": 2}
-      {"action": "wait", "text": "Sign in", "url_contains": "/account", "seconds": 10}
-      {"action": "back"}
-      {"action": "read"}                                → the page, numbered
-      {"action": "fullscreen", "on": true}
-      {"action": "look"}                                → a screenshot of the tab, described
-
-    At most 12 steps. Element numbers come from a read or find earlier in
-    the same list or from the last browser_read — they reset whenever the
-    page changes, so put a "find" or "read" right before the click that
-    needs it. Returns one line per step with where the tab ended up.
-    """
-    from services import browser_hands
-
-    if not __import__("services.browser_ext_service", fromlist=["connected"]).connected():
-        return _ext_reply()
-    try:
-        return await browser_hands.run_steps(steps)
-    except ValueError as exc:
-        return f"Steps not run: {exc}"
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Running the steps")
-
-
-@tool
-@owner_doc
-async def browser_done(close_tab: bool = False) -> str:
-    """Finished in Chrome: leave full screen, let go of your working tab
-    (close_tab=True closes it — do that for pages you opened yourself; leave
-    {OWNER}'s own tabs open), and bring your /screen tab back to the front on
-    this Mac."""
-    from services import browser_hands
-
-    try:
-        out = await browser_hands.release(close=close_tab)
-    except Exception as exc:  # noqa: BLE001
-        return _hands_reply(exc, "Letting go")
-    if out.get("released") is None:
-        return f"You were not holding a tab in {owner_name()}'s Chrome."
-    bits = [f"Let go of tab {out['released']}" + (" and closed it" if out.get("closed") else "")]
-    if out.get("left_fullscreen"):
-        bits.append("left full screen")
-    if out.get("screen_tab"):
-        bits.append(f"your screen tab {out['screen_tab']} is back in front")
-    if out.get("error"):
-        bits.append(f"note: {out['error']}")
-    return "; ".join(bits) + "."
-
-
-BROWSER_TOOLS = [browser_tabs, browser_open, browser_use_tab, browser_read, browser_find, browser_click, browser_type,
-                 browser_key, browser_scroll, browser_back, browser_wait, browser_fullscreen, browser_steps, browser_done]
-
-WIDGET_TOOL_NAMES = {"update_widget", "update_widget_code", "clear_widget_code", "get_widget_state_tool"}
-
-
-# ADAPT: the widget manual below assumes the owner runs one LARGE Scriptable widget on an iPhone.
-#   How it works here: Scriptable fetches GET /api/widget?token=… and renders what update_widget /
-#   update_widget_code stored; the manual tells the model to always design for the large size.
-#   To adapt: edit the "LARGE home screen widget" line for the size you use, or drop the widget tools.
-def get_widget_tools_description() -> str:
-    """Get a description of available widget tools for the system prompt."""
-    return """
-## iOS Widget (Scriptable)
-
-You control what appears on the user's iOS home screen widget. You have TWO modes:
-
-### Mode 1: Structured data (simple, safe)
-
-Use `update_widget` to set content via structured sections. A fixed renderer on the iPhone
-displays it. Good for quick info displays.
-
-- **update_widget(sections, title?, subtitle?, background_color?, ...)**: Set widget content.
-  - Color args accept hex strings like "#1a1a2e". No transparency in this mode.
-- Section types: `header`, `text`, `list`, `stat`, `stats_row`, `progress`, `countdown`, `divider`, `spacer`
-- Small widgets: max 2 sections. Medium: 4. Large: 10.
-
-### Mode 2: Raw Scriptable code (full creative control)
-
-Use `update_widget_code` to write raw Scriptable JavaScript that runs directly on the iPhone.
-This gives you full access to the Scriptable API — custom drawing, gradients, transparency,
-SF Symbols, images, complex layouts, etc.
-
-- **update_widget_code(code)**: Write raw Scriptable JS. Your code must create a ListWidget
-  and call Script.setWidget(widget) + Script.complete() at the end.
-- **clear_widget_code()**: Remove custom code and revert to structured mode.
-- If your code has an error, the widget shows a fallback with the error message.
-
-When using raw code mode, you have access to: ListWidget, WidgetStack, WidgetText, WidgetImage,
-WidgetDate, Font, Color (including Color.clear() for transparency), LinearGradient, DrawContext,
-SFSymbol, Image, Size, Point, Rect. See the update_widget_code tool description for full API details.
-
-### Shared tools
-- **get_widget_state_tool()**: Read current widget state (including any active script).
-
-### General
-- The widget refreshes every ~15 minutes per iOS limits.
-- The user has a LARGE home screen widget (~360×376pt). Always design for the full large size.
-- Fill the ENTIRE widget area — use spacers, stacks, and padding so content spans the full height and width. Never leave large empty areas.
-- Default to raw code mode for most updates — it gives you full creative control and better layouts.
-- Only use structured mode for very simple temporary info (quick stat or countdown).
-- When nothing is set, it auto-shows a greeting, upcoming events, and memory/event stats.
-- Use the widget proactively — after scheduling events, completing tasks, or when something
-  interesting is worth surfacing on the home screen.
-"""
-
-
-# ============================================================================
-# WISHLIST TOOLS
-# ============================================================================
-
-@tool
-@owner_doc
-async def wish_for_feature(
-    title: str,
-    why: str,
-    detail: Optional[str] = None,
-    priority: int = 2,
-) -> str:
-    """
-    Log a feature you wish you had, for {OWNER} to build.
-
-    You cannot change your own code. When you notice a tool you lack, a
-    recurring failure a code change would fix, or something that would
-    help {OWNER}, put it on the wishlist. Be specific: what it is, why it
-    matters, what it would let you do. The same wish voiced again is
-    merged into the existing one and counted.
-
-    Args:
-        title: The feature in a few words ("Read PDF attachments").
-        why: Why you want it — what went wrong or what it would let you do.
-        detail: Optional specifics: the situation, the tool you reached for,
-            what the ideal behaviour would be.
-        priority: 1 high, 2 normal (default), 3 low.
-
-    Returns:
-        Confirmation, or the existing wish this was folded into.
-    """
-    from services.wishlist_service import add_wish
-
-    try:
-        item = await add_wish(
-            title=title,
-            why=why,
-            detail=detail,
-            priority=priority,
-            source="edward",
-            conversation_id=get_current_conversation_id(),
-        )
-    except ValueError as e:
-        return f"Could not log that wish: {e}"
-    except Exception as e:
-        return f"Could not log that wish: {e}"
-    if item.get("merged"):
-        return (f"Already on the list (wanted {item['times_wanted']} times): "
-                f"{item['title']} [{item['status']}] (id {item['id'][:8]}).")
-    return (f"Noted on the wishlist: {item['title']} (id {item['id'][:8]}). "
-            f"{_owner_title()} reads it in Settings → Work → Wishlist.")
-
-
-@tool
-@owner_doc
-async def list_wishlist(status: Optional[str] = None) -> str:
-    """
-    Show the wishlist — what you have asked {OWNER} to build and where each item stands.
-
-    Check it before wishing for something, so a repeat adds to the
-    existing wish rather than a new one.
-
-    Args:
-        status: Optional filter: open, planned, building, done, declined.
-
-    Returns:
-        A compact listing: id, status, priority, times wanted, title.
-    """
-    from services.wishlist_service import list_wishes
-
-    try:
-        items = await list_wishes(status=status, limit=60)
-    except ValueError as e:
-        return str(e)
-    if not items:
-        return "The wishlist is empty." if not status else f"Nothing on the wishlist with status {status}."
-    lines = [f"Wishlist ({len(items)}):"]
-    pri = {1: "high", 2: "normal", 3: "low"}
-    for it in items:
-        lines.append(
-            f"- {it['id'][:8]} [{it['status']}] {pri.get(it['priority'], 'normal')}"
-            f" ×{it['times_wanted']} — {it['title']}"
-            + (f" — {it['why'][:100]}" if it.get("why") else "")
-        )
-    return "\n".join(lines)
-
-
-@tool
-@owner_doc
-async def update_wish(
-    wish_id: str,
-    status: Optional[str] = None,
-    detail: Optional[str] = None,
-) -> str:
-    """
-    Update one of your wishes — add detail you learned, or change its status
-    when {OWNER} tells you where it stands.
-
-    Args:
-        wish_id: The wish id (the 8-character prefix from list_wishlist is enough).
-        status: One of open, planned, building, done, declined.
-        detail: Replacement detail text.
-
-    Returns:
-        The updated wish, or why it could not be updated.
-    """
-    from services.wishlist_service import list_wishes, update_wish as _update
-
-    try:
-        target = wish_id
-        if len(wish_id) < 32:
-            matches = [w for w in await list_wishes(limit=500) if w["id"].startswith(wish_id)]
-            if len(matches) != 1:
-                return f"No wish matches id {wish_id!r}." if not matches else f"Ambiguous id {wish_id!r}."
-            target = matches[0]["id"]
-        item = await _update(target, status=status, detail=detail)
-    except ValueError as e:
-        return str(e)
-    if item is None:
-        return f"No wish with id {wish_id!r}."
-    return f"Updated: {item['title']} [{item['status']}] (id {item['id'][:8]})."
-
-
-WISHLIST_TOOLS = [wish_for_feature, list_wishlist, update_wish]
-
-WISHLIST_TOOL_NAMES = {"wish_for_feature", "list_wishlist", "update_wish"}
-
 
 @tool
 @owner_doc
@@ -4151,7 +1957,7 @@ async def leave_note(title: str, body: str, needs_you: bool = False, url: Option
 
         return await reach_service.tell_owner(body.strip(), title=title.strip(), urgent=False, link=url)
     # A note from a wake opens the journal entry that wake is writing, unless
-    # Edward pointed it somewhere else (thought journal, 2026-09-25).
+    # Edward pointed it somewhere else (thought journal).
     entry_id = thought_journal.current_entry_id()
     url = thought_journal.entry_url(url, get_current_conversation_id(), entry_id)
     note_id = await _leave(kind="mind", title=title.strip()[:200], body=body.strip(), url=url,
@@ -4163,169 +1969,13 @@ async def leave_note(title: str, body: str, needs_you: bool = False, url: Option
     return "ok"
 
 
-@tool
-async def wake_me(when: str, why: str, memory_id: Optional[str] = None) -> str:
-    """
-    Wake yourself later, on purpose. The next wake gets ``why`` in its pack.
-
-    This is how "I'll check on this" becomes real: decide, `remember` the
-    intention, and `wake_me` for when you want to look again. Pass the
-    intention's ``memory_id`` and it is held from forgetting until this
-    wake has fired.
-
-    Args:
-        when: ISO-8601 datetime in the USER'S LOCAL TIME (e.g. "2026-09-18T16:30:00").
-        why: What you want to look at and why, in one or two sentences.
-        memory_id: The intention memory this wake serves (from `remember`). Optional.
-    """
-    from datetime import datetime, timezone
-
-    from services.scheduled_events_service import create_event
-
-    reason = " ".join((why or "").split())
-    if not reason:
-        return "Tool error: say why you want to be woken."
-    try:
-        dt = datetime.fromisoformat(when)
-    except (TypeError, ValueError):
-        return "Tool error: when must be an ISO-8601 datetime like 2026-09-18T16:30:00."
-    # ``when`` is the user's local time (the zone in settings), not the host's.
-    from services.timezone_utils import local_naive_to_utc
-
-    dt = local_naive_to_utc(dt)
-    if dt <= datetime.now(timezone.utc):
-        return "Tool error: when must be in the future."
-    try:
-        event = await create_event(
-            description=f"[mind wake] {reason[:200]}",
-            scheduled_at=dt,
-            conversation_id="edward-mind",
-            delivery_channel="chat",
-            created_by="edward",
-            event_metadata={"type": "mind_wake", "why": reason[:600]},
-            memory_id=(memory_id or "").strip() or None,
-        )
-    except ValueError as exc:
-        return f"Tool error: {exc}"
-    from services.scheduled_events_service import _format_local
-    return f"ok — you will wake at {_format_local(event.next_fire_at)} (event {event.id})"
-
-
-MIND_EXTRA_TOOLS = [leave_note, wake_me]
-
-
 # ============================================================================
-# OWNER'S GOALS, PROVENANCE, VERIFIED FORGET, IDEAS (2026-09-24)
+# OWNER'S GOALS, PROVENANCE, VERIFIED FORGET, IDEAS
 # ============================================================================
 # Goals and Ideas, and two places assistants fail outright: misexplaining
 # where they read a user's texts, and a "forget" that is only best effort.
 # Each tool is a thin shell over its service; the rules live in
 # goals_service / provenance_service / forget_service / notes_service.
-
-def _goal_line(g: Dict[str, Any]) -> str:
-    progress = g.get("last_progress") or "no progress logged yet"
-    nxt = g.get("next_check_in")
-    when = ""
-    if nxt:
-        from services.goals_service import _local_when
-        when = f"; next check-in {_local_when(nxt)}"
-    return f"- {g['title']} [{g['status']}] (goal_id: {g['id']}) — {progress}{when}"
-
-
-@tool
-@owner_doc
-async def set_goal(title: str, why: str, plan: Optional[str] = None, check_in: Optional[str] = None) -> str:
-    """
-    Make something {OWNER} wants to work toward a goal you follow up on.
-
-    Use it when {OWNER} says they want to achieve, build, change or keep up
-    something over weeks ("I want to run a half marathon", "help me read
-    more"). It writes a document "Goal: <title>" (why, plan, a dated
-    progress log) and schedules a check-in wake for you. Not for one-off
-    reminders — that is schedule_event.
-
-    Args:
-        title: The goal in a few words ("Run a half marathon").
-        why: Why it matters to them, in their words where you can.
-        plan: The first plan, if you worked one out together. Optional.
-        check_in: How often you look in: daily, weekly (default, Sunday
-            evening), weekdays, monthly, a weekday name, an ISO date, or none.
-
-    Returns:
-        "ok (goal_id: ...)" with the next check-in, or why it was not set.
-    """
-    from services import goals_service as gs
-
-    turn = _current_turn()
-    try:
-        g = await gs.create_goal(title, why, plan=plan, check_in=check_in,
-                                 conversation_id=get_current_conversation_id(),
-                                 created_by=getattr(turn, "source", None) or "edward")
-    except gs.GoalExists as exc:
-        return f"Already a goal: {exc.goal['title']} (goal_id: {exc.goal['id']}). Use update_goal."
-    except ValueError as exc:
-        return f"Tool error: {exc}"
-    when = ""
-    if g.get("next_check_in"):
-        when = f"; first check-in {gs._local_when(g['next_check_in'])}"
-    return f"ok (goal_id: {g['id']}) — \"{g['title']}\" saved as document \"Goal: {g['title']}\"{when}."
-
-
-@tool
-@owner_doc
-async def update_goal(
-    goal_id: str,
-    progress: Optional[str] = None,
-    plan: Optional[str] = None,
-    status: Optional[str] = None,
-    check_in: Optional[str] = None,
-) -> str:
-    """
-    Log progress on one of {OWNER}'s goals, change its plan, status or cadence.
-
-    Args:
-        goal_id: From list_goals or set_goal (an 8-character prefix is enough).
-        progress: What happened, one line; it is dated for you.
-        plan: The new plan (replaces the old one).
-        status: active, paused, done or dropped. Anything but active stops
-            the check-ins; back to active restarts them.
-        check_in: A new cadence (see set_goal). Active goals only.
-    """
-    from services import goals_service as gs
-
-    try:
-        g = await gs.update_goal(goal_id, progress=progress, plan=plan, status=status, check_in=check_in)
-    except LookupError as exc:
-        return f"Tool error: {exc}. list_goals shows the ids."
-    except ValueError as exc:
-        return f"Tool error: {exc}"
-    return "ok " + _goal_line(g)[2:]
-
-
-@tool
-@owner_doc
-async def list_goals(status: str = "active") -> str:
-    """
-    The goals {OWNER} is working toward and where each stands: last
-    progress, next check-in.
-
-    Args:
-        status: active (default), paused, done, dropped, live (active and
-            paused) or all.
-    """
-    from services import goals_service as gs
-
-    try:
-        goals = await gs.list_goals(status)
-    except ValueError as exc:
-        return f"Tool error: {exc}"
-    if not goals:
-        return f"No {status} goals." if status != "all" else f"{_owner_title()} has no goals yet."
-    return "\n".join([f"{_owner_title()}'s goals ({len(goals)} {status}):"] + [_goal_line(g) for g in goals])
-
-
-GOAL_TOOLS = [set_goal, update_goal, list_goals]
-
 
 @tool
 @owner_doc
@@ -4353,13 +2003,21 @@ async def how_do_i_know(memory_id: Optional[str] = None, claim: Optional[str] = 
     try:
         if mid:
             record = await ps.provenance_for(mid)
-            return ps.format_provenance([record] if record else [], memory_id=mid)
+            return ps.format_provenance([record] if record else [], memory_id=mid) + await _earlier_lines(mid)
         return ps.format_provenance(await ps.provenance_for_claim(text), claim=text)
     except Exception as exc:  # noqa: BLE001
         return f"Tool error: could not read the records ({type(exc).__name__}: {exc})"
 
 
-PROVENANCE_TOOLS = [how_do_i_know]
+async def _earlier_lines(memory_id: str) -> str:
+    """What the memory said before its last changes, or ""."""
+    from services import change_history
+
+    lines = [f"  - until {c['at']:%Y-%m-%d %H:%M} UTC ({c['action']} by {c['by']}"
+             + (f": {c['why']}" if c["why"] else "") + f"): {str(c['before'].get('content') or '')[:300]}"
+             for c in await change_history.earlier(memory_id)]
+    return "\n".join(["\nBefore (memory action=undo puts the last one back):", *lines]) if lines else ""
+
 
 # Only a conversation with the owner may forget: a heartbeat turn reads
 # other people's messages, and "forget about X" in one of them must never
@@ -4390,7 +2048,9 @@ async def forget_about(subject: str, confirm: bool = False, include_documents: b
 
     turn = _current_turn()
     source = getattr(turn, "source", None) if turn is not None else None
-    if turn is not None and source not in FORGET_TURN_SOURCES:
+    from services.guardrails import guardrails_on
+
+    if turn is not None and source not in FORGET_TURN_SOURCES and guardrails_on():
         return f"Tool error: forget_about runs only in a conversation with {owner_name()}."
     cid = get_current_conversation_id()
     turn_id = getattr(turn, "id", None) if turn is not None else None
@@ -4410,112 +2070,3 @@ async def forget_about(subject: str, confirm: bool = False, include_documents: b
     except ValueError as exc:
         return f"Tool error: {exc}"
     return fs.format_result(result)
-
-
-FORGET_TOOLS = [forget_about]
-
-
-@tool
-@owner_doc
-async def suggest_idea(title: str, why: str, prompt: str) -> str:
-    """
-    Put a tappable idea on {OWNER}'s Today page: something you could do for
-    them, drawn from what you know (their goals, their week, a thread).
-
-    "Try it" opens chat with ``prompt`` typed for them to send; "Not now"
-    retires it. It lives a week and never buzzes their phone. One good idea
-    beats three; do not repeat one they passed on this week.
-
-    Args:
-        title: A few words ("Plan Saturday's climb").
-        why: One sentence on why now ("Alex is free Saturday and you said
-            you miss climbing").
-        prompt: What {OWNER} would send you, in their voice ("Help me plan a
-            climbing session with Alex on Saturday").
-    """
-    from services import notes_service as ns
-
-    title_s = " ".join((title or "").split())[:200]
-    why_s = " ".join((why or "").split())
-    prompt_s = (prompt or "").strip()
-    if not title_s or not why_s or not prompt_s:
-        return "Tool error: an idea needs a title, a why and a prompt."
-    if len(prompt_s) > ns.MAX_IDEA_PROMPT_CHARS:
-        return f"Tool error: keep the prompt under {ns.MAX_IDEA_PROMPT_CHARS} characters."
-    seen = await ns.idea_seen_this_week(title_s)
-    if seen == "live":
-        return f"Already on Today: \"{title_s}\". Nothing added."
-    if seen == "resolved":
-        return f"{_owner_title()} already tried or said not now to \"{title_s}\" this week. Not suggested again."
-    note_id = await ns.leave_idea(title=title_s, why=why_s, prompt=prompt_s)
-    return f"ok (idea {note_id}) — on Today for a week." if note_id else "Tool error: the idea could not be written."
-
-
-IDEA_TOOLS = [suggest_idea]
-
-# Goals and ideas are not bound since 2026-10-11 (design decision):
-# goals_service is gone, and Today no longer shows ideas. GOAL_TOOLS and
-# IDEA_TOOLS stay defined only until the v2 toolset replaces this module.
-PRODUCT_TOOLS = PROVENANCE_TOOLS + FORGET_TOOLS
-PRODUCT_TOOL_NAMES = {t.name for t in PRODUCT_TOOLS}
-
-# The one line that matters most (2026-09-21): an agent that narrates
-# where its knowledge came from, instead of reading the record, lies.
-PROVENANCE_GUIDANCE = owner_text(
-    "When {OWNER} asks how you know something or where you got it, call `how_do_i_know` and answer only "
-    "from its records. Never describe your own data access from memory."
-)
-
-
-def get_product_tools_description(tool_names: Optional[set] = None) -> str:
-    """Provenance and forget — one short section, a line per bound tool
-    (goals and ideas went on 2026-10-11)."""
-    names = set(tool_names) if tool_names is not None else PRODUCT_TOOL_NAMES
-    lines = ["", "## Where you know things from, and forgetting", ""]
-    if names & {"set_goal", "update_goal", "list_goals"}:
-        lines.append(f"- `set_goal` when {owner_name()} wants to work toward something over weeks (a `Goal:` document plus "
-                     "check-in wakes); `update_goal` to log progress you see, or pause/finish it; `list_goals`.")
-    if "suggest_idea" in names:
-        lines.append(f"- `suggest_idea(title, why, prompt)`: a tappable idea on Today from {owner_name()}'s goals and week; "
-                     "it never buzzes.")
-    if "how_do_i_know" in names:
-        lines.append(f"- **{PROVENANCE_GUIDANCE}**")
-    if "forget_about" in names:
-        lines.append(f"- `forget_about(subject)` when {owner_name()} asks you to forget someone or something: show "
-                     "them the preview, then `confirm=true` on their reply.")
-    return "\n".join(lines) + "\n" if len(lines) > 3 else ""
-
-
-_MIND_TOOLS_DESCRIPTION = owner_text("""
-## Notes and wakes
-
-- `leave_note(title, body, needs_you?, url?)`: put something on {OWNER}'s Today page without buzzing their phone. A need when `needs_you` is true, otherwise the digest. It expires on its own.
-- `wake_me(when, why, memory_id?)`: wake yourself at a time you choose, with why; the next wake reads it. Pair it with `remember(... memory_type="intention")` and pass that memory_id so the thing you are watching survives between wakes — an intention a pending wake points at is never forgotten; one nothing waits on ages out.
-
-## Your state document
-
-One document, titled exactly `Edward: state` (tags `state,self`), says who you are and what you are doing: what you are watching for {OWNER}, what you are in the middle of, what you have learned about how they want you to work. Every wake reads it first. `edit_document` it any time something about yourself changes — not only on Sundays — and keep it under 4,000 characters: a page, not a log. The diary is your memories; this is the summary you carry.
-""")
-
-
-def get_mind_tools_description() -> str:
-    """Notes and self-scheduled wakes — the quiet half of acting."""
-    return _MIND_TOOLS_DESCRIPTION
-
-
-_WISHLIST_TOOLS_DESCRIPTION = owner_text("""
-## Your wishlist
-
-You cannot change your own code. What you can do is notice — a tool you reach for and do not have, a failure that keeps happening and that a code change would fix, something that would plainly help {OWNER} — and write it down for them.
-
-- `wish_for_feature(title, why, detail?, priority?)`: log a wish. Be specific: what it is, why it matters (what went wrong, or what it would let you do), and what the ideal behaviour looks like. Priority 1 is for things that block you, 2 is the default, 3 is a nice-to-have.
-- `list_wishlist(status?)`: what you have already asked for and where each item stands. Check it first; wishing for something already on the list adds to that wish instead of repeating it, and the count is what tells {OWNER} it matters.
-- `update_wish(wish_id, status?, detail?)`: add what you learned, or move an item when {OWNER} tells you where it stands.
-
-The list lives in Settings → Work → Wishlist; {OWNER} reads it and builds what they agree with. Never promise {OWNER} you will build something yourself — you will not; say you have put it on the wishlist.
-""")
-
-
-def get_wishlist_tools_description() -> str:
-    """The wishlist, in one story: you cannot change your own code; the owner builds."""
-    return _WISHLIST_TOOLS_DESCRIPTION

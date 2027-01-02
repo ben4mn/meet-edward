@@ -1,7 +1,7 @@
-// The work rail as Ellis sees it (2026-09-26): one surface above the answer.
-// Live — a small Edward mirroring the turn, the reasoning heading as the
-// status, the timeline open. Done — folded to a receipt that reopens on tap.
-// A turn rebuilt from history renders the same nodes as the live one.
+// The work rail as Ellis sees it: one surface above the answer. Live — a small
+// Edward mirroring the turn, the reasoning heading as the status, the timeline
+// open. Done — folded to a receipt that reopens on tap. A turn rebuilt from
+// history renders the same nodes as the live one.
 
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -141,7 +141,7 @@ describe("WorkRail while the answer streams", () => {
     id: "w1",
     role: "assistant",
     content: "",
-    toolActivities: [{ id: "t1", tool_name: "web_search", status: "running", args_summary: '"Lake Tahoe CA hourly forecast"', timestamp: 1 }],
+    toolActivities: [{ id: "t1", tool_name: "web_search", status: "running", args_summary: '"Pine Lake hourly forecast"', timestamp: 1 }],
     trace: [{ kind: "tool", id: "t1" }],
   };
 
@@ -222,5 +222,73 @@ describe("a tool call being composed", () => {
     assert.equal(/[{}]|\\n|"query"/.test(text), false, text);
     assert.ok(text.includes("kayak weather Satur"), text);
     assert.equal(node.querySelector(".font-mono"), null, "Edward's words, not a debug dump");
+  });
+});
+
+// one row per
+// step. The recall and his own memory search are one row; each thought is
+// a muted sub-line of the step it led to; the header names what runs now.
+describe("WorkRail: one row per step", () => {
+  const SLOW: Message = {
+    id: "s1",
+    role: "assistant",
+    content: "",
+    reasoningContent:
+      "**Checking what I already know**\n\nEllis's asking about something I've seen before.\n\n**Looking it up**\n\nMemory helps, but I want a current source.",
+    progressSteps: [{ id: "memory_search-main", step: "memory_search", status: "completed", message: "Found 7", timestamp: 1, count: 7 }],
+    toolActivities: [
+      { id: "m1", tool_name: "memory", status: "completed", args_summary: 'search: "kayaks saturday"', timestamp: 2, duration_ms: 2000 },
+      { id: "w1", tool_name: "web_search", status: "running", args_summary: '"Pine Lake hourly forecast Saturday"', timestamp: 3 },
+    ],
+    trace: [
+      { kind: "memory", status: "completed", count: 7 },
+      { kind: "reasoning", text: "**Checking what I already know**\n\nEllis's asking about something I've seen before." },
+      { kind: "tool", id: "m1" },
+      { kind: "reasoning", text: "**Looking it up**\n\nMemory helps, but I want a current source." },
+      { kind: "tool", id: "w1" },
+    ],
+  };
+
+  it("shows each search once, its thought under it, and names the running step in the header", () => {
+    let turn = startTurn("s1", "c1", Date.now() - 9000);
+    turn = reduceTurn(turn, { type: "reasoning", content: SLOW.reasoningContent! }, Date.now());
+    turn = reduceTurn(turn, { type: "tool_start", tool_name: "web_search" }, Date.now());
+    render(<WorkRail message={SLOW} live turn={turn} />);
+    const rail = screen.getByTestId("work-rail");
+    assert.equal(screen.queryAllByTestId("rail-memory").length, 0, "the recall folds into his memory search");
+    assert.equal(screen.queryAllByTestId("rail-reasoning").length, 0, "no thought stands alone");
+    const steps = screen.getAllByTestId("rail-tool");
+    assert.equal(steps.length, 2);
+    assert.match(steps[0].textContent ?? "", /Searched memory/);
+    assert.match(steps[0].textContent ?? "", /7 found/);
+    assert.match(steps[0].textContent ?? "", /Checking what I already know/);
+    assert.match(steps[0].textContent ?? "", /seen before/, "every line stays visible");
+    assert.match(steps[1].textContent ?? "", /Looking it up/);
+    const header = rail.querySelector("button[aria-expanded]")!;
+    assert.match(header.textContent ?? "", /Searching the web…/);
+    assert.equal((rail.textContent ?? "").split("Searched memory").length - 1, 1, "\"Searched memory\" once");
+  });
+});
+
+describe("WorkRail: the folded receipt is one line", () => {
+  it("one nowrap line with a red dot for a failure; the full story is its accessible name", () => {
+    const msg: Message = {
+      ...DONE,
+      toolActivities: [
+        ...DONE.toolActivities!,
+        { id: "t3", tool_name: "browser_open", status: "error", args_summary: "https://x.com/a", result: "Tool error: 404", timestamp: 4 },
+      ],
+      trace: [...DONE.trace!.slice(0, 4), { kind: "tool", id: "t3" }, DONE.trace![4]],
+    };
+    render(<WorkRail message={msg} live={false} turn={null} />);
+    const receipt = screen.getByRole("button", { name: /thought/i });
+    const line = receipt.querySelector("[data-receipt-line]")!;
+    assert.match(line.className, /truncate|whitespace-nowrap/);
+    assert.equal(line.textContent?.replace(/\s*·\s*/g, " · ").trim(), "Thought · texted Parker · 4 steps · 1 failed");
+    assert.equal(present(receipt.querySelector("[data-fail-dot]")), true);
+    assert.match(receipt.getAttribute("aria-label") ?? "", /couldn't/i, "the failure is still named for a screen reader");
+    assert.equal(present(screen.queryByText("Copy what I did")), false);
+    fireEvent.click(receipt);
+    assert.equal(present(screen.queryByText("Copy what I did")), true, "Copy what I did stays");
   });
 });

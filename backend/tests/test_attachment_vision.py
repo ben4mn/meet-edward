@@ -2,7 +2,6 @@
 model can see (a base64 JPEG block) or read (a one-paragraph description)."""
 
 import base64
-import json
 import struct
 import zlib
 from pathlib import Path
@@ -32,7 +31,7 @@ class TestPrepare:
         assert base64.b64decode(block["data"])[:2] == b"\xff\xd8"  # JPEG magic
 
     def test_a_small_image_is_never_upscaled(self, tmp_path):
-        """2026-10-11: `sips -Z 1600` blew a 12 KB sticker up to 159 KB; the
+        """`sips -Z 1600` blew a 12 KB sticker up to 159 KB; the
         media converter resizes only past the edge."""
         from services.media.convert import jpeg_size
 
@@ -45,19 +44,6 @@ class TestPrepare:
         assert av.prepare_image_for_model(big) is None
         txt = tmp_path / "a.txt"; txt.write_text("hi")
         assert av.prepare_image_for_model(txt) is None
-
-    def test_attachments_from_raw_data_only_includes_readable_images(self, tmp_path):
-        p = _png(tmp_path / "a.png")
-        raw = json.dumps({"attachments": [
-            {"rowid": 1, "mime_type": "image/png", "path": str(p), "name": "a.png"},
-            {"rowid": 2, "mime_type": "image/png", "path": str(tmp_path / "gone.png"), "name": "gone.png"},
-            {"rowid": 3, "mime_type": "application/pdf", "path": str(p), "name": "x.pdf"},
-        ]})
-        blocks = av.attachments_from_raw_data(raw)
-        # Labelled with the ref, so saved history can say how to see it again.
-        assert [b["filename"] for b in blocks] == ["attachment:1 · a.png"]
-        assert av.attachments_from_raw_data(None) == [] and av.attachments_from_raw_data("junk") == []
-
 
 class TestDescribe:
     async def test_describe_image_uses_vision_llm_and_caches_by_path(self, tmp_path, monkeypatch):
@@ -81,5 +67,5 @@ class TestDescribe:
     def test_the_old_line_describer_is_gone(self):
         """The listener describes each image with describe_image and notes it
         on its ``attachment:<rowid>`` ref (media.hooks.note_description);
-        the old '#rowid' line builder had no caller left (pings-media-spec §7.3)."""
+        the old '#rowid' line builder had no caller left."""
         assert not hasattr(av, "describe_attachments")

@@ -1,4 +1,6 @@
-from typing import TypedDict, Annotated, Sequence, Optional, List, Any
+"""What a thread's checkpoint holds: the messages and the plan."""
+
+from typing import TypedDict, Annotated, Sequence, Optional, List
 from langgraph.graph.message import add_messages
 from langchain_core.messages import BaseMessage
 

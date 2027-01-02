@@ -1,4 +1,4 @@
-"""An instruction is Ellis's only when Ellis said it (memory audit §7.2, 2026-09-27).
+"""An instruction is Ellis's only when Ellis said it.
 
 The pack's "Standing instructions from Ellis" section, which outranks a
 mention, is every live ``instruction`` with ``origin=heard about=owner``.
@@ -12,7 +12,7 @@ Ellis's own (turn source chat, voice, widget or alexa — or no turn at all
 under the chat profile, the pre-ledger path). Any other turn demotes it:
 ``read`` when someone else said it (heartbeat, twilio), otherwise
 ``thought`` (Edward's own words: a wake, the pulse, an event, a worker).
-Only instructions — a fact Ellis states in a heartbeat thread is still his.
+Only instructions — a fact Ellis states in a heartbeat thread is still theirs.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ async def test_extraction_reads_the_speaker_from_the_turn(monkeypatch, source):
     monkeypatch.setattr(memory_service, "build_background_llm", lambda **kw: _L())
     monkeypatch.setattr(memory_service, "store_memories_with_conflict_detection", _store)
     monkeypatch.setattr("services.entity_service.extract_entities", _noop)
-    rec = turn_ledger.TurnRecord.start(conversation_id="c-1", source=source, model=None, provider=None)
+    rec = turn_ledger.TurnRecord.start(conversation_id="c-1", source=source, model=None)
     token = turn_ledger._current.set(rec)
     try:
         await memory_service.extract_and_store_memories(
@@ -144,7 +144,7 @@ async def test_remember_outside_owners_turn_cannot_mint_his_instruction(monkeypa
         return memories
 
     monkeypatch.setattr(memory_service, "store_memories_with_conflict_detection", _store)
-    rec = turn_ledger.TurnRecord.start(conversation_id="hb-1", source="heartbeat", model=None, provider=None)
+    rec = turn_ledger.TurnRecord.start(conversation_id="hb-1", source="heartbeat", model=None)
     token = turn_ledger._current.set(rec)
     try:
         out = await remember.ainvoke({"content": "Never text my boss for me", "memory_type": "instruction",

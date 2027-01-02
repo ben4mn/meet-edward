@@ -1,22 +1,4 @@
-"""Replying inside a journal entry keeps the entry (2026-09-25).
-
-A wake that acts writes one ``edward_thought`` conversation whose
-``initial_message`` is the entry ("Why I looked / What I noticed / What I
-did / Why") and whose ``context_pack`` says what the wake was looking at.
-Ellis reads it and replies "why?". Before this:
-
-* neither chat loop read ``initial_message`` or ``context_pack`` (only the
-  graph's unused ``respond_node`` did), so Edward answered "why?" without
-  the entry he was asked about;
-* ``GET /api/conversations/{id}`` synthesised the entry only while the
-  checkpoint was empty, so the moment Ellis replied the entry vanished from
-  the thread he was reading.
-
-Now the first turn in such a conversation seeds the entry as an assistant
-message (sent to the model *and* checkpointed with the turn), every turn in
-a journal entry carries its context in the system prompt, and the API puts
-the entry first whenever the checkpoint does not already hold it.
-"""
+"""Replying inside a journal entry keeps the entry."""
 
 from __future__ import annotations
 

@@ -1,25 +1,4 @@
-"""A temporary instruction lapses (memory audit §2.1/§7.4, 2026-09-27).
-
-Decay never retires an ``instruction`` (``memory_decay_service.PROTECTED_TYPES``:
-a standing directive dropped silently changes Edward's behaviour), so an
-instruction the extractor itself called ``temporary`` but gave no
-``valid_until`` lived forever: 38 such rows were live at the audit, mostly
-one-off reminder guidance from July and August ("For Luc Martin's
-August 24 message…").
-
-When a new row is stored, a ``temporary`` instruction without a horizon
-gets ``now + TEMPORARY_INSTRUCTION_DEFAULT_DAYS`` (30). A rule Ellis means
-for good is ``timeless`` or ``evolving`` and is untouched; so is one that
-names its own window, and rows already stored.
-
-Ellis's own word never lapses (pre-deploy review, 2026-09-27): the decay
-pass exempts it (``memory_decay_service.owners_own_word``: confirmed by him,
-or heard in his own chat or voice turn), but store_memory stamped the 30
-days on every temporary instruction whoever said it, and decay never looks
-at a row that already has a horizon. "For now, don't text Parker about the
-lawn", said in chat, left the pack's standing instructions a month later
-with no notice. store_memory now asks the same predicate.
-"""
+"""A temporary instruction lapses."""
 
 from __future__ import annotations
 
@@ -97,7 +76,6 @@ async def test_the_remember_tool_says_when_it_lapses(monkeypatch):
     assert "lapses" in out
 
 
-
 # ---- Ellis's own word never lapses ----------------------------------------
 
 def _ref(**kw):
@@ -122,7 +100,7 @@ class _Turn:
         from services import turn_ledger
 
         rec = turn_ledger.TurnRecord.start(conversation_id=self.conversation_id, source=self.source,
-                                           model=None, provider=None)
+                                           model=None)
         self.token = turn_ledger._current.set(rec)
         return rec
 
@@ -209,7 +187,7 @@ async def test_what_is_not_owners_own_word_still_lapses(clean_db, over):
 
 # ---- sensitive content keeps the decay pass's hold -----------------------
 #
-# Integration review, 2026-09-27: the preference branch already skipped the
+# The preference branch already skipped the
 # write-time horizon for sensitive text (pets, health, family, money —
 # ``memory_decay_service.is_sensitive``), because a row stored with a
 # horizon is never looked at by decay again. The instruction branch did
@@ -253,7 +231,7 @@ async def test_an_update_with_sensitive_words_adds_no_horizon():
 
 # ---- a sensitive one-off written over a lasting row stays a one-off -------
 #
-# Verification of the integration fixes (2026-09-27). With no write-time
+# Verification of the integration fixes. With no write-time
 # horizon for sensitive text, ``_update_lifetime`` wrote nothing for an
 # instruction (it only wrote a lifetime along with a horizon), so an
 # UPDATE put "For this week, give Biscuit her ear drops at 6 am and 6 pm"
@@ -286,10 +264,10 @@ async def test_edwards_own_sensitive_one_off_update_lapses_through_decay(clean_d
     mind turn, then the decay pass's own predicate 31 days on."""
     from services import memory_service
     from services.database import MemoryModel, async_session
-    from services.memory_decay_service import INSTRUCTION_HORIZON_SINCE, retire_reason
+    from services.memory_decay_service import retire_reason
     from services.memory_service import ConflictResolution, get_embedding, store_memories_with_conflict_detection
 
-    created = INSTRUCTION_HORIZON_SINCE.replace(tzinfo=None) + timedelta(days=1)
+    created = datetime(2026, 9, 29)
     async with async_session() as s:
         row = MemoryModel(content=BISCUIT_LASTING, memory_type="instruction", importance=0.7, origin="thought",
                           about="self", source_type="inferred", confidence=0.7, temporal_nature="evolving",
@@ -318,7 +296,7 @@ async def test_edwards_own_sensitive_one_off_update_lapses_through_decay(clean_d
         updated = await s.get(MemoryModel, seed)
     assert (updated.content, updated.temporal_nature, updated.valid_until) == \
         (BISCUIT_THIS_WEEK, "temporary", None), "the one-off's words bring its nature, not a horizon"
-    assert retire_reason(updated, now=created + timedelta(days=31)) == "instruction_horizon"
+    assert retire_reason(updated, now=created + timedelta(days=31)) == "horizon"
     assert retire_reason(updated, now=created + timedelta(days=20)) is None
 
 

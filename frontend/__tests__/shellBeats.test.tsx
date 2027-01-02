@@ -1,5 +1,4 @@
-// R/G red (2026-09-26 review): Edward's one-shot beats in the shell are
-// true only once.
+// Edward's one-shot beats in the shell are true only once.
 //
 //  - A beat the presence provider already played (the morning wave, a
 //    wince, the "acted" sonar) is never replayed when an avatar appears or
@@ -28,7 +27,7 @@ import { heroStore, useRegisterPresenceHero } from "../lib/presenceHero.tsx";
 import { setComposing } from "../lib/useComposing.ts";
 import { PresenceBar } from "../components/layout/PresenceBar.tsx";
 import { PresenceSheet } from "../components/layout/PresenceSheet.tsx";
-import { DesktopHeader } from "../components/layout/DesktopHeader.tsx";
+import { DesktopSide } from "../components/layout/DesktopSide.tsx";
 import { ThemeProvider } from "../lib/theme.tsx";
 
 // ---- plumbing -------------------------------------------------------------
@@ -50,7 +49,7 @@ const QUIET = {
   next_wake_at: null,
   approvals_waiting: 0,
   unread_thoughts: 0,
-  quota: { used_percent: 20, exhausted: false, resets_at: null },
+  quota: { exhausted: false, resets_at: null },
   hands: { connected: true, down_for_s: null },
 };
 
@@ -129,7 +128,7 @@ function watchBeats() {
       const el = r.target as Element;
       const v = el.getAttribute("data-beat");
       if (r.attributeName === "data-beat" && v) {
-        const where = el.closest('[role="dialog"]') ? "sheet" : el.closest("header") ? "header" : "other";
+        const where = el.closest('[role="dialog"]') ? "sheet" : el.closest("header") ? "header" : el.closest("aside") ? "side" : "other";
         played.push({ beat: v, where });
       }
     }
@@ -245,7 +244,7 @@ describe("the presence sheet", () => {
   });
 });
 
-describe("the desktop header", () => {
+describe("the desktop column", () => {
   function WithHero() {
     useRegisterPresenceHero(true);
     return null;
@@ -257,13 +256,13 @@ describe("the desktop header", () => {
       <Frame>
         <StubPresence initial={STALE}>
           <ThemeProvider>
-            <DesktopHeader />
+            <DesktopSide />
           </ThemeProvider>
         </StubPresence>
       </Frame>,
     );
     await flush();
-    assert.equal(document.querySelectorAll("header .is-live").length, 1);
+    assert.equal(document.querySelectorAll("aside .is-live").length, 1);
     act(() => heroStore.openSheet());
     await flush();
     act(() => heroStore.closeSheet());
@@ -271,7 +270,7 @@ describe("the desktop header", () => {
     assert.deepEqual(played, []);
     act(() => setBeat({ beat: "wince", key: 4, at: 1 }));
     await flush();
-    assert.deepEqual(played, [{ beat: "wince", where: "header" }]);
+    assert.deepEqual(played, [{ beat: "wince", where: "side" }]);
   });
 
   it("keeps his name and a still Edward while a page's hero is the live one", async () => {
@@ -280,7 +279,7 @@ describe("the desktop header", () => {
       <Frame>
         <StubPresence initial={null}>
           <ThemeProvider>
-            <DesktopHeader />
+            <DesktopSide />
             <WithHero />
           </ThemeProvider>
         </StubPresence>
@@ -292,7 +291,7 @@ describe("the desktop header", () => {
     assert.doesNotMatch(cluster.className, /(^|\s)opacity-0(\s|$)/, "the cluster itself stays visible");
     assert.match(cluster.textContent ?? "", /Edward/);
     assert.ok(cluster.querySelector(".pane-avatar"), "a still Edward beside his name");
-    assert.equal(document.querySelectorAll("header .is-live").length, 0, "the hero is the one live Edward");
+    assert.equal(document.querySelectorAll("aside .is-live").length, 0, "the hero is the one live Edward");
   });
 });
 

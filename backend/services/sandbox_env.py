@@ -1,45 +1,24 @@
 """Environment for anything Edward spawns to work on his own code.
 
-pytest and Codex run inside a git worktree or a scratch directory. On
-2026-09-07 the environment they inherited carried the live
-``DATABASE_URL``; the test suite's ``clean_db`` fixture trusted it and
-truncated nearly every table of the production database. Every spawn now
-goes through :func:`sandbox_env`, which points DATABASE_URL at the test
-database, and ``tests/conftest.py`` refuses a non-``_test`` database on
-its own.
+pytest and the evals run inside a git worktree or a scratch directory. An
+inherited live ``DATABASE_URL`` would have the test suite's ``clean_db``
+fixture truncate the production database. This module says
+which database is a test database, and ``tests/conftest.py`` refuses any
+other.
 
-It is an allowlist since 2026-09-27 (Evolution v2 Phase 0): it used to copy
-all of ``os.environ`` — Twilio, VAPID, the JWT secret, the OpenAI and
-Anthropic keys, GitHub's token — into every ``codex exec``, so every
-session carried them in its environment, where any command it ran (and
-any test it started) inherited them. A spawned session gets what a shell
-and Codex need (Codex finds its auth in ``$HOME/.codex``, or
-``CODEX_HOME`` when set), the test database, and the switches that keep a
-test run off the live graph and the embedding model. Nothing else, and
-never a ``.env``.
-
-What this does not do (review, the same day): keep the same secrets out
-of a session's *reach*. Codex's seatbelt allows full-disk reads in every
-mode, so a session can still read the live ``.env``, ``~/.codex/auth.json``
-and ``backend/.jwt_secret`` by path (a read-only ``codex sandbox`` did).
-What comes back is scanned before the turn sees it
-(``cc_manager_service.withhold_secrets``); keeping them unreadable needs a
-restricted-read profile or a separate macOS user (Evolution v2, later).
-
-PATH is filtered too (review, the same day): the live backend runs from
+A shell of Edward's gets a filtered PATH: the live backend runs from
 ``start.sh``, which activates ``backend/.venv``, so its PATH carries
 ``<live repo>/backend/.venv/bin`` — the only ``pip`` and
 ``python`` on this machine's PATH. A session's ``pip install`` then aimed
 at the venv production runs on, one approved escalation away. Every entry
-that is, or is inside, Edward's live code or a release is dropped; a
+that is, or is inside, Edward's live code is dropped; a
 session that needs Edward's dependencies calls that python by its full
 path, read-only.
 
 The test database lives on its own Postgres cluster on :5433 with fsync
 off (``scripts/test-pg-cluster.sh``). A full suite run on the production
 cluster (:5432) made its checkpointer fsync hundreds of thousands of
-relation files and starved the live backend's pool (2026-09-26 21:31–21:40
-and six earlier days), so a URL on :5432 is never a test URL, whatever
+relation files and starved the live backend's pool, so a URL on :5432 is never a test URL, whatever
 its name.
 """
 
@@ -48,7 +27,7 @@ from __future__ import annotations
 import os
 from typing import Optional
 
-from services import codex_paths
+from services import repo_paths
 
 PRODUCTION_PG_PORT = 5432
 TEST_PG_PORT = 5433
@@ -93,9 +72,8 @@ def ensure_test_cluster(url: Optional[str], runner=None) -> Optional[str]:
     on the test cluster, else what went wrong.
 
     Only ``with-test-db-lock.sh`` started it, and nothing brings it back
-    after a reboot, so the judgement check — a deploy gate — failed on a
-    refused connection before any scenario ran (pre-deploy review,
-    2026-09-27)."""
+    after a reboot, so the judgement check failed on a refused connection
+    before any scenario ran."""
     import subprocess
 
     if not url or db_port(url) != TEST_PG_PORT:
@@ -138,50 +116,116 @@ def safe_test_database_url(inherited: Optional[str]) -> str:
     return DEFAULT_TEST_DATABASE_URL
 
 
-# What a shell and Codex need from ``base``. Each name is passed only when
-# set; every ``LC_*`` locale variable rides with LANG.
-ALLOWED_ENV = ("PATH", "HOME", "CODEX_HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "TERM")
-ALLOWED_ENV_PREFIXES = ("LC_",)
-# Fixed for every spawned run: a test run never loads the embedding model
-# or writes to the live Graphiti graph (tests/conftest.py pins the same).
+def eval_database_url(inherited: Optional[str], name: str) -> str:
+    """The database a deploy gate runs on: ``<name>_test`` on the test
+    cluster, its own. An explicit test database (the inherited URL, else
+    TEST_DATABASE_URL) is honoured — except the shared ``edward_test``.
+
+    Every pytest run truncates ``edward_test``, ``skills`` included. A check
+    sitting on it beside a test run had its skills wiped mid-run, the
+    registry dropped ``send_message`` and ``messages``, and the gate scored
+    Edward as failing to reply."""
+    shared = _db_name(DEFAULT_TEST_DATABASE_URL)
+    for candidate in (inherited, os.getenv("TEST_DATABASE_URL")):
+        if is_test_db_url(candidate) and _db_name(candidate) != shared:
+            return candidate  # type: ignore[return-value]
+    return DEFAULT_TEST_DATABASE_URL.rsplit("/", 1)[0] + f"/{name}_test"
+
+
+# The per-database lock ``scripts/with-test-db-lock.sh`` takes: a directory,
+# made atomically, removed on the way out, and treated as abandoned once it
+# has not been touched for 20 minutes.
+TEST_DB_LOCK_DIR = "/tmp"
+
+
+class TestDbLock:
+    """A held lock (or the wrapper's, when ``mine`` is False)."""
+
+    __test__ = False  # not a pytest class
+
+    def __init__(self, path: str, mine: bool):
+        self.path, self.mine = path, mine
+
+    def touch(self) -> None:
+        """Say the holder is alive: a check can outlast the 20 minutes after
+        which the wrapper takes an untouched lock for abandoned."""
+        if self.mine:
+            try:
+                os.utime(self.path, None)
+            except OSError:
+                pass
+
+    def release(self) -> None:
+        if self.mine:
+            self.mine = False
+            try:
+                os.rmdir(self.path)
+            except OSError:
+                pass
+
+
+def take_test_db_lock(url: str, wait_s: float = 1800.0) -> TestDbLock:
+    """Take ``url``'s database lock, so no test run truncates the database
+    under a check and no second check shares it. When this process was
+    started under the wrapper for the same database the lock is already
+    ours to use and is left for the wrapper to release. Raises
+    ``TimeoutError`` after ``wait_s``."""
+    import time
+
+    path = os.path.join(TEST_DB_LOCK_DIR, f"edward-test-db.{_db_name(url)}.lock")
+    held_by_wrapper = os.environ.get("EDWARD_TEST_DB_LOCK")
+    if held_by_wrapper and os.path.realpath(held_by_wrapper) == os.path.realpath(path) and os.path.isdir(path):
+        return TestDbLock(path, mine=False)
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            os.mkdir(path)
+            return TestDbLock(path, mine=True)
+        except FileExistsError:
+            try:
+                if time.time() - os.path.getmtime(path) > 20 * 60:
+                    os.rmdir(path)
+                    continue
+            except OSError:
+                pass
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"gave up waiting for {path}")
+        time.sleep(0.1 if wait_s < 5 else 1.0)
+
+
+class hold_test_db_lock:
+    """``with hold_test_db_lock(url) as mine:`` — ``take_test_db_lock`` as a
+    context; ``mine`` is False when the wrapper holds it for us."""
+
+    def __init__(self, url: str, wait_s: float = 1800.0):
+        self._url, self._wait_s, self._lock = url, wait_s, None
+
+    def __enter__(self) -> bool:
+        self._lock = take_test_db_lock(self._url, self._wait_s)
+        return self._lock.mine
+
+    def __exit__(self, *exc) -> None:
+        if self._lock is not None:
+            self._lock.release()
+
+
+# Fixed for every spawned run: a test run never loads the embedding model.
 FIXED_ENV = {
     "EDWARD_FAKE_EMBEDDINGS": "1",
-    "GRAPHITI_ENABLED": "false",
-    "GRAPHITI_INGEST_ENABLED": "false",
 }
 
 
 def path_without_live_code(path: str) -> str:
     """``path`` without the entries that are, or are inside, a protected root
-    (``codex_paths.protected_roots``: the running checkout, the live repo,
+    (``repo_paths.protected_roots``: the running checkout, the live repo,
     the releases). Relative and empty entries resolve in the session's own
     directory and are left alone."""
-    roots = codex_paths.protected_roots()
+    roots = repo_paths.protected_roots()
     kept = []
     for entry in path.split(os.pathsep):
         if entry and os.path.isabs(os.path.expanduser(entry)):
-            real = codex_paths._real(entry)
-            if any(codex_paths.is_under(real, root) for root in roots):
+            real = repo_paths.real(entry)
+            if any(repo_paths.is_under(real, root) for root in roots):
                 continue
         kept.append(entry)
     return os.pathsep.join(kept)
-
-
-def sandbox_env(base: Optional[dict] = None) -> dict:
-    """The allowlisted part of ``base`` (default: ``os.environ``), with
-    DATABASE_URL and TEST_DATABASE_URL both set to the test database on the
-    test cluster, PATH without Edward's live code, and ``FIXED_ENV`` on
-    top."""
-    source = os.environ if base is None else base
-    env = {
-        name: value for name, value in source.items()
-        if name in ALLOWED_ENV or name.startswith(ALLOWED_ENV_PREFIXES)
-    }
-    if "PATH" in env:
-        env["PATH"] = path_without_live_code(env["PATH"])
-    explicit = source.get("TEST_DATABASE_URL")
-    test_url = explicit if is_test_db_url(explicit) else DEFAULT_TEST_DATABASE_URL
-    env["DATABASE_URL"] = test_url
-    env["TEST_DATABASE_URL"] = test_url
-    env.update(FIXED_ENV)
-    return env

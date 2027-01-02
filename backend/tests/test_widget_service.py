@@ -1,12 +1,4 @@
-"""The widget's fallback content (2026-09-27, followups L13).
-
-With no custom widget state, ``_generate_default_content`` fills the iPhone
-widget from the scheduled events. It printed ``next_fire_at`` — naive UTC —
-as if it were Ellis's local time ("Sep 27, 10:00 PM" for a 5 pm reminder),
-greeted him by the host's clock, and listed Edward's own housekeeping (the
-surfaces pulse, the surplus tick, the mind's wakes and ticks) as
-"Upcoming", which also made "Pending" count them.
-"""
+"""The widget's fallback content."""
 
 from __future__ import annotations
 
@@ -22,7 +14,7 @@ from services import widget_service as ws
 
 @pytest.fixture
 def pacific():
-    """Ellis in Los Angeles, never the host's zone: the Mac mini runs on
+    """Ellis in Los Angeles, never the host's zone: the Mac runs on
     America/Chicago, and a user zone equal to it cannot tell Ellis's clock
     from the host's — a host-clock regression (the bare ``astimezone()``
     behind the 2026-09-21 storm) passed every test here (2026-09-27
@@ -97,13 +89,9 @@ async def test_the_fallback_card_lists_and_counts_only_owners_events(clean_db, p
     assert {"label": "Pending", "value": "1"} in stats
 
 
-# ---- Edward's latest write wins (2026-09-27, the widget audit) -----------------
-#
-# The Scriptable client runs ``data.script`` in preference to ``sections``,
-# and ``update_widget_state`` never cleared ``script``: a script Edward set
-# once with ``update_widget_code`` hid every structured update after it,
-# while each of those writes (``updated_by`` edward, a fresh ``updated_at``)
-# renewed the refresh hold — the iPhone showed Friday's pet board all weekend.
+# ---- the retired widget scripts -------------------------------------
+
+from pathlib import Path
 
 
 async def _row():
@@ -115,62 +103,41 @@ async def _row():
         return (await s.execute(select(WidgetStateModel).where(WidgetStateModel.id == "default"))).scalar_one()
 
 
+async def _seed_script(script: str, png: bytes | None = None):
+    from services.database import WidgetStateModel, async_session
+
+    async with async_session() as s:
+        s.add(WidgetStateModel(id="default", title="Edward", subtitle="", sections="[]", script=script,
+                               picture_png=png, picture_note="moon" if png else None, updated_by="edward"))
+        await s.commit()
+
+
+@pytest.mark.unit
+def test_he_does_not_rewrite_the_widget_script():
+    assert not hasattr(ws, "update_widget_script") and not hasattr(ws, "clear_widget_script")
+
+
 @pytest.mark.integration
-async def test_a_structured_update_replaces_the_script(clean_db):
-    await ws.update_widget_script("// FRIDAY · PET BOARD")
+async def test_a_leftover_script_is_never_served(clean_db):
+    await _seed_script("// FRIDAY · PET BOARD", png=b"\x89PNG-moon")
+    state = await ws.get_widget_state()
+    assert "script" not in state
+    assert state["picture"]["note"] == "moon", "a leftover script must not hide the picture"
+    assert await ws.get_widget_picture_png() == b"\x89PNG-moon"
+
+
+@pytest.mark.integration
+async def test_a_structured_update_clears_a_leftover_script(clean_db):
+    await _seed_script("// FRIDAY · PET BOARD")
     await ws.update_widget_state(sections=[{"type": "text", "content": "Sunday, all quiet"}], title="Edward")
     assert (await _row()).script is None
-    state = await ws.get_widget_state()
-    assert "script" not in state, "the phone would still run Friday's script"
-    assert state["sections"] == [{"type": "text", "content": "Sunday, all quiet"}]
-
-
-@pytest.mark.integration
-async def test_a_script_written_after_a_structured_update_still_shows(clean_db):
-    await ws.update_widget_state(sections=[{"type": "text", "content": "Sunday"}])
-    await ws.update_widget_script("// Edward's own drawing")
-    assert (await ws.get_widget_state())["script"] == "// Edward's own drawing"
+    assert (await ws.get_widget_state())["sections"] == [{"type": "text", "content": "Sunday, all quiet"}]
 
 
 @pytest.mark.unit
-def test_the_tools_say_the_latest_write_wins():
-    from services.graph.tools import update_widget, update_widget_code
+def test_the_widget_tools_name_no_script():
+    from services.graph import tools as legacy
 
-    assert "replaces any custom code" in update_widget.description
-    assert "until your next update_widget" in update_widget_code.description
-
-
-# ---- no live token in the repo (2026-09-27) -------------------------------------
-#
-# scriptable/edward-widget.js carried the live widget token (in git since
-# Feb 7); the token authenticates GET /api/widget and POST /api/widget/chat.
-# The scripts ship a placeholder, as edward-chat.js always did; the phone's
-# copy or its widget parameter ("url|token") carries the real one. Failures
-# name files only, never a value.
-
-import re
-from pathlib import Path
-
-SCRIPTABLE = Path(__file__).resolve().parents[2] / "scriptable"
-PLACEHOLDER = "YOUR_TOKEN_HERE"
-
-
-@pytest.mark.unit
-def test_no_scriptable_script_carries_a_token():
-    scripts = sorted(SCRIPTABLE.glob("*.js"))
-    assert scripts
-    hard_coded = [p.name for p in scripts
-                  if any(v != PLACEHOLDER for v in re.findall(r'const TOKEN = "([^"]*)"', p.read_text()))]
-    assert hard_coded == []
-
-
-@pytest.mark.unit
-def test_the_widget_takes_its_token_from_the_placeholder_or_the_parameter():
-    src = (SCRIPTABLE / "edward-widget.js").read_text()
-    # Booleans, so a failure never prints the source (and a value in it).
-    ships_placeholder = f'const TOKEN = "{PLACEHOLDER}";' in src
-    parameter_overrides = all(s in src for s in ('param.includes("|")', "url = parts[0];", "token = parts[1];"))
-    fetches_with_it = "/api/widget?token=${token}" in src
-    assert ships_placeholder
-    assert parameter_overrides
-    assert fetches_with_it
+    assert not hasattr(legacy, "update_widget_code") and not hasattr(legacy, "clear_widget_code")
+    text = legacy.update_widget.description
+    assert "Scriptable" not in text and "update_widget_code" not in text

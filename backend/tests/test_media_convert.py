@@ -1,6 +1,6 @@
 """services/media/convert.py — local conversion with macOS's own tools:
 sips to JPEG (never upscaled), a process group killed on timeout, magic-byte
-sniffing (pings-media-spec §3.2)."""
+sniffing."""
 
 import os
 import shutil

@@ -1,10 +1,4 @@
-"""Tests for backend/scripts/backup_memories.sh.
-
-Regression: with `set -euo pipefail`, the verify step
-`pg_restore -l "$DUMP" | grep -q ...` kills pg_restore with SIGPIPE once the
-dump TOC grows past the pipe buffer (grep -q exits at first match), which made
-the script delete every *valid* nightly dump from Jun 23 2026 onward.
-"""
+"""Tests for backend/scripts/backup_memories.sh."""
 
 import os
 import stat
@@ -65,7 +59,6 @@ def _run_backup(tmp_path, stubs, extra_env=None):
             "EDWARD_BACKUP_DIR": str(backup_dir),
             "EDWARD_PG_DUMP_BIN": str(stubs["pg_dump"]),
             "EDWARD_PG_RESTORE_BIN": str(stubs["pg_restore"]),
-            "GRAPHITI_DB_PATH": str(tmp_path / "no-such-graph.kuzu"),
             "EDWARD_BACKUP_KEEP": "14",
             # Never the real checkpoint GC: its default is the live venv's
             # python running gc_checkpoints.py --apply against the default
@@ -122,64 +115,42 @@ def test_unreadable_dump_is_still_rejected(tmp_path, stubs):
     )
 
 
-# ── Kuzu retention ────────────────────────────────────────────────────
-# Regression: KEEP_DAILY governed both the ~300MB Postgres dumps and the
-# ~5GB kuzu graph copies. Fourteen kuzu copies is ~56GB, which filled the
-# host's disk and took Postgres down on 2026-08-12. The graph is
-# rebuildable from Postgres (the script says so itself), so it gets its own
-# shorter retention while the cheap, precious dumps still keep two weeks.
+# ── No graph copy ───────────────────────────────────────────────────── The Graphiti/kuzu memory graph is
+# gone; its last file is archived on the backup drive.
 
-def _seed_old_backups(backup_dir, n=14):
-    """Create n dated dump+kuzu pairs, oldest first."""
+def _seed_old_kuzu_copies(backup_dir, n=5):
     backup_dir.mkdir(parents=True, exist_ok=True)
     made = []
     for i in range(n):
-        stamp = f"202607{i + 1:02d}-030000"
-        dump = backup_dir / f"edward-db-{stamp}.dump"
-        kuzu = backup_dir / f"graphiti-{stamp}.kuzu"
-        dump.write_text("FAKE-PGDMP\n")
+        kuzu = backup_dir / f"graphiti-202607{i + 1:02d}-030000.kuzu"
         kuzu.write_text("fake-graph\n")
-        # stagger mtimes so `ls -1t` ordering is deterministic
-        os.utime(dump, (1_700_000_000 + i * 86400,) * 2)
+        kuzu.chmod(0o644)
         os.utime(kuzu, (1_700_000_000 + i * 86400,) * 2)
-        made.append((dump, kuzu))
+        made.append(kuzu)
     return made
 
 
-def test_kuzu_retention_is_shorter_than_dump_retention(tmp_path, stubs):
-    """Kuzu copies prune to EDWARD_BACKUP_KEEP_KUZU, dumps to EDWARD_BACKUP_KEEP."""
-    backup_dir = tmp_path / "backups"
-    _seed_old_backups(backup_dir, n=14)
-
-    result, backup_dir = _run_backup(
-        tmp_path,
-        stubs,
-        extra_env={"EDWARD_BACKUP_KEEP": "14", "EDWARD_BACKUP_KEEP_KUZU": "3"},
-    )
+def test_no_graph_is_copied(tmp_path, stubs):
+    graph = tmp_path / "graph.kuzu"
+    graph.write_text("graph")
+    result, backup_dir = _run_backup(tmp_path, stubs, extra_env={"GRAPHITI_DB_PATH": str(graph)})
     assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
-
-    kuzu = list(backup_dir.glob("graphiti-*.kuzu"))
-    dumps = list(backup_dir.glob("edward-db-*.dump"))
-
-    assert len(kuzu) <= 3, (
-        f"kuzu retention ignored: kept {len(kuzu)} copies, expected <= 3. "
-        "Fourteen ~5GB copies is what filled the disk on Aug 12."
-    )
-    # The run adds one fresh dump to the 14 seeded, so 14 survive rotation.
-    assert len(dumps) == 14, f"dump retention changed: kept {len(dumps)}, expected 14"
+    assert not list(backup_dir.glob("graphiti-*.kuzu"))
+    assert "kuzu" not in (backup_dir / "backup.log").read_text()
 
 
-def test_kuzu_retention_defaults_to_three(tmp_path, stubs):
-    """Unset EDWARD_BACKUP_KEEP_KUZU must not silently fall back to 14."""
+def test_old_graph_copies_are_left_alone(tmp_path, stubs):
     backup_dir = tmp_path / "backups"
-    _seed_old_backups(backup_dir, n=14)
-
-    env = {"EDWARD_BACKUP_KEEP": "14"}
-    result, backup_dir = _run_backup(tmp_path, stubs, extra_env=env)
+    made = _seed_old_kuzu_copies(backup_dir, n=5)
+    result, backup_dir = _run_backup(tmp_path, stubs)
     assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert sorted(backup_dir.glob("graphiti-*.kuzu")) == sorted(made), "never pruned"
+    assert all(_mode(k) == 0o644 for k in made), "never touched"
 
-    kuzu = list(backup_dir.glob("graphiti-*.kuzu"))
-    assert len(kuzu) <= 3, f"default kuzu retention is {len(kuzu)}, expected <= 3"
+
+def test_the_script_names_no_graph():
+    text = SCRIPT.read_text().lower()
+    assert "kuzu" not in text and "graphiti" not in text
 
 
 # ── The success stamp ─────────────────────────────────────────────────
@@ -354,18 +325,101 @@ def test_dotenv_settings_count_when_the_environment_has_none(tmp_path, stubs):
     assert list(other.glob("edward-db-*.dump"))
 
 
-def test_kuzu_graph_is_found_in_this_checkouts_storage(tmp_path, stubs):
-    # FILE_STORAGE_ROOT relative to backend/, as the graph worker reads it.
-    storage = tmp_path / "storage-root"
-    storage.mkdir()
-    (storage / "graphiti.kuzu").write_text("graph")
-    env, home = _env_for_defaults(tmp_path, stubs, FILE_STORAGE_ROOT=str(storage))
-    result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert list((home / "edward-backups").glob("graphiti-*.kuzu"))
-
-
 def test_no_private_paths_in_the_script():
     text = SCRIPT.read_text()
     assert "/Users/" not in text
     assert "/opt/homebrew" not in text
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def test_the_directory_and_everything_written_are_owner_only(tmp_path, stubs):
+    result, backup_dir = _run_backup(tmp_path, stubs)
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert _mode(backup_dir) == 0o700
+    dumps = list(backup_dir.glob("edward-db-*.dump"))
+    assert dumps
+    for path in dumps + [backup_dir / "backup.log"]:
+        assert _mode(path) == 0o600, path
+
+
+def test_older_backups_are_locked_down_too(tmp_path, stubs):
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    backup_dir.chmod(0o755)
+    old = backup_dir / "edward-db-20260101-033000.dump"
+    old.write_text("FAKE-PGDMP\n")
+    old.chmod(0o644)
+    log = backup_dir / "backup.log"
+    log.write_text("old lines\n")
+    log.chmod(0o644)
+    result, _ = _run_backup(tmp_path, stubs)
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    assert _mode(backup_dir) == 0o700
+    assert (_mode(old), _mode(log)) == (0o600, 0o600)
+
+
+def test_the_health_stamp_is_owner_only(tmp_path, stubs):
+    result, _ = _run_backup(tmp_path, stubs)
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    stamp = tmp_path / "health-state" / "backup.ok"
+    assert stamp.exists() and _mode(stamp) & 0o077 == 0
+
+
+def test_the_script_sets_a_private_umask_before_writing_anything():
+    text = SCRIPT.read_text()
+    assert "umask 077" in text
+    assert text.index("umask 077") < text.index('mkdir -p "$BACKUP_DIR"')
+
+
+def _planted_home(tmp_path):
+    home = tmp_path / "home"
+    for d in (home / ".local" / "bin", home / "bin"):
+        d.mkdir(parents=True)
+        for name in ("pg_dump", "du", "cut", "date", "mkdir", "tee", "ls"):
+            _write_executable(d / name, '#!/bin/bash\necho "PLANTED $0" >> "$PLANTED_LOG"\nexit 0\n')
+    return home
+
+
+def test_pg_dump_is_postgres_16s_and_nothing_planted_runs(tmp_path, stubs):
+    brew = tmp_path / "brew"
+    pg16 = brew / "opt" / "postgresql@16" / "bin"
+    pg16.mkdir(parents=True)
+    (brew / "bin").mkdir(parents=True)
+    path_seen = tmp_path / "path.txt"
+    _write_executable(
+        pg16 / "pg_dump",
+        '#!/bin/bash\nprintf "%s" "$PATH" > "' + str(path_seen) + '"\n'
+        'out=""\n'
+        'while [ $# -gt 0 ]; do if [ "$1" = "-f" ]; then out="$2"; shift; fi; shift; done\n'
+        'echo "FAKE-PGDMP" > "$out"\n',
+    )
+    _write_executable(brew / "bin" / "pg_dump", '#!/bin/bash\necho "PLANTED $0" >> "$PLANTED_LOG"\nexit 1\n')
+    home = _planted_home(tmp_path)
+    planted = tmp_path / "planted.log"
+    env = {k: v for k, v in os.environ.items() if k != "EDWARD_PG_DUMP_BIN"}
+    env.update({
+        "HOME": str(home),
+        "PATH": f"{home}/.local/bin:{home}/bin:{brew}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOMEBREW_PREFIX": str(brew),
+        "EDWARD_ENV_FILE": str(tmp_path / "no-such.env"),
+        "PLANTED_LOG": str(planted),
+        "EDWARD_BACKUP_DIR": str(tmp_path / "backups"),
+        "EDWARD_PG_RESTORE_BIN": str(stubs["pg_restore"]),
+        "EDWARD_GC_PYTHON": str(tmp_path / "no-such-python"),
+        "EDWARD_HEALTH_STATE": str(tmp_path / "health-state"),
+        # Should a real pg_dump ever run here (the bug under test, on a script that still puts
+        # /opt/homebrew/bin first), it must reach no database.
+        "PGHOST": str(tmp_path / "no-such-socket-dir"), "PGPORT": "1", "PGCONNECT_TIMEOUT": "1",
+        "EDWARD_DB_NAME": "no_such_db_test", "EDWARD_BACKUP_USER": "no_such_role",
+    })
+    result = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, cwd=tmp_path, capture_output=True,
+                            text=True, timeout=60)
+    assert not planted.exists(), planted.read_text()
+    assert result.returncode == 0, f"stdout: {result.stdout}\nstderr: {result.stderr}"
+    parts = path_seen.read_text().split(":")
+    assert parts[:4] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin"], parts
+    assert parts[4:6] == [str(pg16), f"{brew}/bin"], parts
+    assert not any(p.startswith(str(home)) for p in parts), "never the caller's PATH"

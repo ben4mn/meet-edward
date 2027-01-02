@@ -12,7 +12,7 @@ const FILES = [
   "components/settings/MindPanel.tsx",
   "components/settings/HeartbeatDigest.tsx",
   "components/settings/DocumentBrowser.tsx",
-  "components/settings/CodexUsageCard.tsx",
+  "components/settings/FuelCard.tsx",
   "components/today/DidSection.tsx",
 ];
 

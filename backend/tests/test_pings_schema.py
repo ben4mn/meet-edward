@@ -1,4 +1,4 @@
-"""Step 0 of AREA 3 (pings and media, 2026-10-11): the shared files.
+"""The tables pings and media share.
 
 ``services/pings/hooks.py``, ``schema.py``, ``services/imessage_sent.py``,
 ``services/ping_service.py`` and ``services/media/{__init__,hooks,schema}.py``
@@ -128,7 +128,7 @@ def test_conftest_truncates_the_new_tables():
 
     from tests import conftest
 
-    src = inspect.getsource(conftest._truncate_all)
+    src = inspect.getsource(conftest._truncate_once)  # The statement
     assert "pings" in src and "media_items" in src
 
 
@@ -292,7 +292,7 @@ async def test_addressed_recently_matches_any_spelling_and_skips_held(clean_db, 
 
     monkeypatch.setenv("EDWARD_PINGS", "off")                           # rows are written either way
     assert await hooks.addressed_recently("any;+;chat123456") is True
-    assert await ping_service.addressed_recently("chat123456") is True  # AREA 2's name for it
+    assert await ping_service.addressed_recently("chat123456") is True
     assert ping_service.chat_key("any;+;chat123456") == "chat123456"
 
 
@@ -548,12 +548,12 @@ def test_media_description_reaches_the_placeholder(monkeypatch, _no_runner_store
 
     monkeypatch.setattr(media_hooks, "_descriptions", OrderedDict())   # the cache is process-wide
     monkeypatch.setenv("EDWARD_MEDIA", "on")
-    default = "[image: IMG_3533.heic attachment:449321]"
+    default = "[image: IMG_1.heic attachment:449321]"
     assert media_hooks.placeholder({"rowid": 449321}, default) == default
     media_hooks.note_description("attachment:449321", "  a screenshot of a Ticketmaster order  ")
     assert media_hooks.describe_ref("attachment:449321") == "a screenshot of a Ticketmaster order"
     assert media_hooks.placeholder({"rowid": 449321}, default) == (
-        '[image: IMG_3533.heic attachment:449321 - "a screenshot of a Ticketmaster order"]')
+        '[image: IMG_1.heic attachment:449321 - "a screenshot of a Ticketmaster order"]')
     assert media_hooks.placeholder({}, default) == default
     monkeypatch.setenv("EDWARD_MEDIA", "off")
     assert media_hooks.describe_ref("attachment:449321") is None

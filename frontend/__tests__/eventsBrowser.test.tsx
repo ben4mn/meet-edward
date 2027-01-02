@@ -1,6 +1,6 @@
 // Settings → Work → Scheduled (2026-09-26, Jarvis polish).
 //
-// - Three groups: "Your reminders", "His own wake-ups" (mind wakes and the
+// - Three groups: "Your reminders", "My own wake-ups" (mind wakes and the
 //   morning/evening/reflect ticks), and "Housekeeping", folded.
 // - Repeats are said in words ("Every day at 7 am"), never a raw cron.
 // - A row opens its details; what already happened is under "Past".
@@ -51,7 +51,7 @@ describe("EventsBrowser", () => {
     render(<EventsBrowser />);
     const yours = await screen.findByRole("region", { name: "Your reminders" });
     assert.ok(within(yours).getByText("Remind Ellis to call the vet"));
-    const wakes = screen.getByRole("region", { name: "His own wake-ups" });
+    const wakes = screen.getByRole("region", { name: "My own wake-ups" });
     assert.ok(within(wakes).getByText("Morning wake"));
     assert.ok(within(wakes).getByText("Check whether Parker confirmed"));
     assert.match(wakes.textContent ?? "", /Every day at 7 am/);

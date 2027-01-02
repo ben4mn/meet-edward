@@ -1,4 +1,4 @@
-"""What counts as a ping (pings-media-spec §2.1). Pure.
+"""What counts as a ping. Pure.
 
 A ping is someone asking Edward something where he must (or may) answer in
 that chat: an ``@edward`` from anyone in any chat (the owner's own included —
@@ -107,7 +107,7 @@ def test_a_mention_beats_a_reply():
     "Thanks Edward!",
     "edward, are you there",          # vocative is P1 and off by default
     "@edwardo is a different guy",
-    # Review 2026-10-11: a link is not an address to Edward.
+    # A link is not an address to Edward.
     "look https://www.youtube.com/@edward/videos",
     "https://medium.com/@edward/my-post",
     "youtube.com/@edward has the clip",

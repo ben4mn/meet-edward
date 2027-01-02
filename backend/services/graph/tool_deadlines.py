@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import os
 from typing import Any, AsyncIterator, Awaitable, Dict, Optional
 
 # One model call. Well past a slow high-effort answer (~60-120 s), well
@@ -33,17 +34,19 @@ from typing import Any, AsyncIterator, Awaitable, Dict, Optional
 LLM_CALL_TIMEOUT_SECONDS: float = 300
 # One tool call, unless overridden below.
 TOOL_TIMEOUT_SECONDS: float = 120
-# A whole streaming chat turn. The owner is watching; ten minutes of tools is
-# already a long time to look at a spinner.
-STREAM_TURN_MAX_SECONDS: float = 600
+# A whole streaming chat turn. 2026-10-23: raised 600 -> 3600 so Edward can
+# do real, long, watched work (a browse-and-build, a multi-step task) without
+# the loop cutting him off at ten minutes. Hours-long work still belongs in a
+# detached shell job + a wake; non-streaming wakes have no turn wall at all.
+# ``deadline_s`` can only shorten this (streaming.py uses min()).
+STREAM_TURN_MAX_SECONDS: float = float(os.getenv("EDWARD_STREAM_TURN_MAX_S", "3600"))
 
 # A tool says its own deadline in ``metadata["timeout_s"]`` (the toolset,
 # 2026-10-11; ``None`` = no outer limit — ``bash`` kills its own process
-# group). These cover the legacy names (``EDWARD_TOOLSET=legacy``) and
-# tests: exact names first, then prefixes.
+# group). These cover a tool that says nothing: exact names first, then
+# prefixes.
 TOOL_TIMEOUT_OVERRIDES: Dict[str, Optional[float]] = {
     "web_search": 45,
-    "fetch_page_content": 45,
 }
 TOOL_TIMEOUT_PREFIXES: Dict[str, Optional[float]] = {
     "browser_": 90,

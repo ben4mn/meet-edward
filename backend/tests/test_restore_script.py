@@ -1,17 +1,4 @@
-"""Tests for backend/scripts/restore_memories.sh.
-
-Regression (2026-09-27): the restore script looked for dumps in a
-directory the backup had stopped writing a month before, so the one
-command a memory audit leans on for a restore test found nothing (or a
-month-old dump). It now reads the directory backup_memories.sh writes
-(EDWARD_BACKUP_DIR, else ~/edward-backups), refuses a /Volumes path that
-is not mounted (its --force-live snapshot would otherwise land on the
-internal disk under /Volumes), and says that the verify path follows
-PGHOST/PGPORT, so a restore test can run on the test cluster (:5433)
-instead of the main one.
-
-Every database binary is a stub: nothing here reaches Postgres.
-"""
+"""Tests for backend/scripts/restore_memories.sh."""
 
 import os
 import re
@@ -162,3 +149,78 @@ def test_usage_says_how_to_restore_onto_the_test_cluster():
     assert "PGHOST" in header and "PGPORT" in header
     assert "PGPORT=5433" in header
     assert "EDWARD_BACKUP_DIR" in header
+
+
+def test_the_database_tools_are_postgres_16s_and_nothing_planted_runs(tmp_path):
+    """The restore put Homebrew's bin first and appended the caller's PATH."""
+    brew = tmp_path / "brew"
+    pg16 = brew / "opt" / "postgresql@16" / "bin"
+    pg16.mkdir(parents=True)
+    (brew / "bin").mkdir(parents=True)
+    calls = tmp_path / "calls.log"
+    record = f'echo "$0 $*" >> "{calls}"\nprintf "%s" "$PATH" > "{tmp_path}/path.txt"\n'
+    for name in ("pg_restore", "psql", "createdb", "dropdb", "pg_dump"):
+        body = "#!/bin/bash\n" + record
+        if name == "pg_restore":
+            body += 'if [ "$1" = "-l" ]; then grep -q FAKE-PGDMP "$2" 2>/dev/null || exit 1; fi\n'
+        _write_executable(pg16 / name, body + "exit 0\n")
+        _write_executable(brew / "bin" / name, '#!/bin/bash\necho "PLANTED $0" >> "$PLANTED_LOG"\nexit 1\n')
+    home = tmp_path / "home"
+    for d in (home / ".local" / "bin", home / "bin"):
+        d.mkdir(parents=True)
+        for name in ("pg_restore", "psql", "createdb", "dropdb", "ls", "head", "basename"):
+            _write_executable(d / name, '#!/bin/bash\necho "PLANTED $0" >> "$PLANTED_LOG"\nexit 1\n')
+    planted = tmp_path / "planted.log"
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "edward-db-20261012-033000.dump").write_text("FAKE-PGDMP\n")
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith("EDWARD_") and k not in ("DATABASE_URL", "PGHOST", "PGPORT")}
+    env.update({
+        "HOME": str(home),
+        "PATH": f"{home}/.local/bin:{home}/bin:{brew}/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "HOMEBREW_PREFIX": str(brew),
+        "EDWARD_ENV_FILE": str(tmp_path / "no-such.env"),
+        "PLANTED_LOG": str(planted),
+        "EDWARD_BACKUP_DIR": str(backups),
+        # Should a real database tool ever run here (the bug under test), it must reach no server: no socket
+        # directory, a closed port.
+        "PGHOST": str(tmp_path / "no-such-socket-dir"), "PGPORT": "1", "PGCONNECT_TIMEOUT": "1",
+        "EDWARD_BACKUP_USER": "no_such_role",
+    })
+    result = subprocess.run(["/bin/bash", str(RESTORE)], env=env, cwd=tmp_path, capture_output=True,
+                            text=True, timeout=60)
+    assert not planted.exists(), planted.read_text()
+    assert result.returncode == 0, result.stdout + result.stderr
+    ran = calls.read_text().splitlines()
+    assert ran and all(line.startswith(str(pg16) + "/") for line in ran), ran
+    parts = (tmp_path / "path.txt").read_text().split(":")
+    assert parts[:6] == ["/usr/bin", "/bin", "/usr/sbin", "/sbin", str(pg16), f"{brew}/bin"], parts
+    assert not any(p.startswith(str(home)) for p in parts), "never the caller's PATH"
+
+
+def _tables(stubs, tmp_path, count, *args):
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    (backups / "edward-db-20261229-060000.dump").write_text("FAKE-PGDMP\n")
+    Path(stubs["psql"]).write_text(f'#!/bin/bash\necho "psql $*" >> "{stubs["calls"]}"\necho {count}\n')
+    r = _run(_env(stubs, EDWARD_BACKUP_DIR=str(backups), EDWARD_BACKUP_USER="edward"),
+             "edward-db-20261229-060000.dump", "--tables", *args)
+    return r, [ln for ln in stubs["calls"].read_text().splitlines() if ln.startswith("pg_restore") and " -l " not in ln]
+
+
+def test_a_dropped_tables_rows_go_back_into_the_empty_table(stubs, tmp_path):
+    r, restores = _tables(stubs, tmp_path, 0, "notes,moods")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert len(restores) == 1
+    assert "--data-only" in restores[0] and "-t notes -t moods" in restores[0] and "--clean" not in restores[0]
+
+
+def test_a_table_with_rows_is_never_written_over(stubs, tmp_path):
+    r, restores = _tables(stubs, tmp_path, 7, "notes")
+    assert r.returncode != 0 and "already has 7" in r.stderr and restores == []
+
+
+def test_only_a_plain_table_name_is_taken(stubs, tmp_path):
+    r, restores = _tables(stubs, tmp_path, 0, "notes;drop")
+    assert r.returncode == 64 and restores == []

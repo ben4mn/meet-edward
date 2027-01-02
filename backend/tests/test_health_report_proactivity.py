@@ -1,13 +1,4 @@
-"""The health report after the proactivity rebuild (2026-10-11).
-
-* The surplus queue's section is gone with the queue.
-* ``proactivity`` is ``noticing_service.proactivity_report(days)`` — the
-  trust line and the verdict a health check reads first. Until that module
-  is merged (or when it fails) the section says so; it never sinks the
-  report.
-* The daily memory report no longer pushes: it writes a ``memory_report``
-  ledger row, and the report shows the newest one.
-"""
+"""The health report's proactivity block."""
 
 from __future__ import annotations
 
@@ -19,7 +10,18 @@ from datetime import datetime
 import pytest
 
 from services import health_report_service as hr
-from tests.area1_fakes import fake_module
+from tests.policy_fakes import fake_module
+
+
+@pytest.fixture(autouse=True)
+def _growth_stub(monkeypatch):
+    # Proactivity.growth has its own tests (test_growth_report.py).
+    from services import outcomes
+
+    async def growth(now=None):
+        return {"stub": True}
+
+    monkeypatch.setattr(outcomes, "growth", growth)
 
 
 def _bare(**kw):
@@ -65,7 +67,8 @@ async def test_proactivity_comes_from_the_noticing_service(monkeypatch):
     fake = types.ModuleType("services.noticing_service")
     fake.proactivity_report = proactivity_report
     fake_module(monkeypatch, "services.noticing_service", fake)
-    assert await hr.proactivity_section(7) == {"mode": "off", "verdict": "off", "trust": "…"}
+    assert await hr.proactivity_section(7) == {"mode": "off", "verdict": "off", "trust": "…",
+                                               "growth": {"stub": True}}
     assert calls == [7]
 
 
@@ -99,6 +102,6 @@ async def test_build_report_carries_proactivity(clean_db, monkeypatch):
     fake.proactivity_report = proactivity_report
     fake_module(monkeypatch, "services.noticing_service", fake)
     rep = await hr.build_report(days=1)
-    assert rep["proactivity"] == {"mode": "off", "verdict": "off"}
+    assert rep["proactivity"] == {"mode": "off", "verdict": "off", "growth": {"stub": True}}
     assert "surplus" not in rep
     assert "memory_report" in rep

@@ -1,8 +1,4 @@
-"""ElevenLabs stream-input TTS wire protocol — pure encode/parse.
-
-Verified live 2026-09-05: audio frames are {"audio": "<b64>", "isFinal": null, ...};
-the terminal frame is {"audio": null, "isFinal": true}.
-"""
+"""ElevenLabs stream-input TTS wire protocol — pure encode/parse."""
 
 import base64
 import json

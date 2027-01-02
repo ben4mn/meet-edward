@@ -12,7 +12,7 @@ calendar and Reminders (docs/architecture/scheduler.md; writes 2026-10-11).
 * A turn whose policy says ``may_schedule=False`` (a surplus job, the
   pulse) cannot add a task or reminder, and one with
   ``may_wake_later=False`` cannot add a wake: the event would fire later
-  with reach the turn itself doesn't have (review 2026-10-11).
+  with reach the turn itself doesn't have.
 * ``list`` / ``cancel`` — today's list and cancel.
 * ``calendar`` — the owner's calendar through
   ``calendar_service.events_between`` when it exists, else the display's
@@ -32,7 +32,7 @@ calendar and Reminders (docs/architecture/scheduler.md; writes 2026-10-11).
   helper its title and occurrence as hints. ``span=future`` reaches a
   repeating event's later repeats; the same add twice in ten minutes goes
   in once; a helper that gave no answer is "it may or may not have gone
-  through", never "it didn't happen" (review 2026-10-11).
+  through", never "it didn't happen".
 """
 
 from __future__ import annotations
@@ -54,7 +54,7 @@ WRITE_ACTIONS = frozenset({"event_add", "event_update", "event_delete", "reminde
                            "reminder_delete"})
 CHANGE_REFUSAL = owner_text("changing {OWNER}'s calendar or Reminders is for when they ask — this turn isn't "
                              "theirs. tell_owner what you'd change.")
-KINDS = ("task", "remind", "wake")
+KINDS = ("task", "remind", "wake", "script")
 CALENDAR_DEFAULT_DAYS = 7
 MAX_CALENDAR_EVENTS = 60
 MAX_REMINDERS = 60
@@ -74,7 +74,12 @@ def _owners_head() -> str:
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    """The turn's clock: ``timezone_utils.now_utc`` read at call time, so a
+    moved clock (the judgement check's scenario clock) reaches "today" here
+    as it reaches the pack and the system prompt."""
+    from services import timezone_utils
+
+    return timezone_utils.now_utc()
 
 
 def _parse_when(when: Optional[str], name: str = "when", action: str = "add") -> datetime:
@@ -114,7 +119,7 @@ async def _remember_why(why: str, what: str, repeat: Optional[str], at_utc: date
             source_type="inferred",
             confidence=0.7,
             source_conversation_id=conversation_id,
-            valid_until=intention_valid_until(repeat, naive_at, datetime.utcnow()),
+            valid_until=intention_valid_until(repeat, naive_at, _now().replace(tzinfo=None)),
             origin="thought",
             about="self",
             source_ref=turn_source_ref("schedule", conversation_id=conversation_id),
@@ -126,7 +131,8 @@ async def _remember_why(why: str, what: str, repeat: Optional[str], at_utc: date
 
 
 async def _add(when: Optional[str], what: Optional[str], kind: Optional[str], repeat: Optional[str],
-               memory_id: Optional[str], why: Optional[str], channel: Optional[str]) -> str:
+               memory_id: Optional[str], why: Optional[str], channel: Optional[str],
+               loop: Optional[str] = None) -> str:
     from services import scheduled_events_service as ses
     from services.graph.tools import get_current_conversation_id
 
@@ -134,18 +140,50 @@ async def _add(when: Optional[str], what: Optional[str], kind: Optional[str], re
     if k not in KINDS:
         raise ToolFailure(f"kind must be one of {', '.join(KINDS)}")
     policy = policy_mod.current_policy()
-    if (k == "wake" and not policy.may_wake_later) or (k != "wake" and not policy.may_schedule):
+    if (k == "wake" and not policy_mod.allows(policy, "may_wake_later")) or (
+            k != "wake" and not policy_mod.allows(policy, "may_schedule")):
         # The event would fire later as its own turn, able to reach people
-        # this one can't (review 2026-10-11).
+        # this one can't.
         raise ToolFailure("this turn can't schedule anything — what you'd schedule would run later with reach "
                           f"this turn doesn't have. Leave it as a note for {owner_name()} (tell_owner) instead")
     text = " ".join((what or "").split())
     if not text:
         raise ToolFailure("add needs what (what to do, or why to wake, in a sentence)")
     at = _parse_when(when)
-    if at <= datetime.now(timezone.utc) and not repeat:
+    if at <= _now() and not repeat:
         raise ToolFailure("when must be in the future")
-    meta: dict = {"requested_by_owner": bool(policy.owner_asked), "kind": k}
+    # The errand this belongs to (``errands.link``): a wake brings its log, a script job's output lands on
+    # it, and a stop ends it with the rest.
+    from services import errands
+
+    on = await errands.link(f"{text} {why or ''}", loop, own_step=k in ("wake", "script"), wake=k == "wake")
+    meta: dict = {"requested_by_owner": bool(policy.owner_asked), "kind": k, **on.stamp()}
+    loop = meta.get("loop")
+    if k == "script":
+        # A command of his on a schedule, run in his own shell with no model
+        # turn; it wakes him only when it prints or fails.
+        meta.update({"type": "script_job", "command": text[:2000], "why": " ".join((why or "").split())[:600]})
+        try:
+            event = await ses.create_event(
+                description=text[:200], scheduled_at=at, recurrence_pattern=(repeat or None),
+                conversation_id="edward-mind", created_by="edward", event_metadata=meta)
+        except ValueError as exc:
+            raise ToolFailure(str(exc)) from exc
+        repeats = f", repeating {repeat}" if repeat else ", once"
+        owned = ""
+        if loop:
+            # The loop owns it: it is on the pursuit's job list.
+            # Best-effort — a loop id that isn't a pursuit still logs nothing.
+            try:
+                from services import pursuit_service
+
+                await pursuit_service.attach_job(loop, event.id)
+                owned = (f" Attached to [{loop}]: only a change in what it prints wakes you (that pursuit's "
+                         "wake); the same output again is counted, not woken for.")
+            except Exception as exc:  # noqa: BLE001 — the job is scheduled either way
+                print(f"[schedule] script job {event.id} not attached to {loop}: {exc}")
+        return (f"Script job scheduled (event {event.id}){repeats}; first run {ses._format_local(event.next_fire_at)}. "
+                f"It runs in your shell; output or a failure wakes you, a quiet run doesn't.{owned}{on.note}")
     if k == "wake":
         meta.update({"type": "mind_wake", "why": text[:600]})
         try:
@@ -155,7 +193,7 @@ async def _add(when: Optional[str], what: Optional[str], kind: Optional[str], re
                 memory_id=(memory_id or "").strip() or None)
         except ValueError as exc:
             raise ToolFailure(str(exc)) from exc
-        return f"ok — you will wake at {ses._format_local(event.next_fire_at)} (event {event.id})"
+        return f"ok — you will wake at {ses._format_local(event.next_fire_at)} (event {event.id}).{on.note}"
 
     linked = (memory_id or "").strip() or None
     reason = " ".join((why or "").split())
@@ -170,7 +208,7 @@ async def _add(when: Optional[str], what: Optional[str], kind: Optional[str], re
         raise ToolFailure(str(exc)) from exc
     fire = ses._format_local(event.next_fire_at) if getattr(event, "next_fire_at", None) else when
     repeats = f" (repeats: {repeat})" if repeat else " (one-time)"
-    return f"Event scheduled{repeats}. Next fire: {fire}. ID: {event.id}"
+    return f"Event scheduled{repeats}. Next fire: {fire}. ID: {event.id}{'.' + on.note if on.note else ''}"
 
 
 def _calendar_service():
@@ -240,9 +278,21 @@ def _today_start() -> datetime:
 
 async def _calendar(start: Optional[str], end: Optional[str], query: Optional[str]) -> str:
     begin = _parse_when(start, "start", "calendar") if start else _today_start()
-    finish = _parse_when(end, "end", "calendar") if end else begin + timedelta(days=CALENDAR_DEFAULT_DAYS + 1)
+    if end and _is_date(end):
+        # A date alone reads through that day: end="2026-11-14" with the same
+        # start is that day, not an empty window at its midnight.
+        from services.timezone_utils import local_naive_to_utc
+
+        last = _parse_date(end, "end")
+        finish = local_naive_to_utc(datetime(last.year, last.month, last.day) + timedelta(days=1))
+    else:
+        finish = _parse_when(end, "end", "calendar") if end else begin + timedelta(days=CALENDAR_DEFAULT_DAYS + 1)
     if finish <= begin:
-        raise ToolFailure("end must be after start")
+        if start:
+            raise ToolFailure(f"end ({end}) must be after start ({start})")
+        today = begin.strftime("%a %Y-%m-%d")
+        raise ToolFailure(f"end ({end}) is before today ({today}), where the window starts without a start — "
+                          "pass start too to read the past, or a later end")
     cal = _calendar_service()
     if cal is not None and hasattr(cal, "events_between"):
         try:
@@ -321,7 +371,7 @@ async def _reminders(list_name: Optional[str], query: Optional[str]) -> str:
 
 async def _list_exists(name: str) -> None:
     """A list that matches none of the owner's (a typo, Groceries vs Shopping) is
-    said, never "No open reminders in Groceries" (review 2026-10-11). The
+    said, never "No open reminders in Groceries". The
     same rule as the read: exact, else contained, case-insensitive. When the
     names can't be read the empty answer stands."""
     from services import reminders_service
@@ -377,7 +427,7 @@ def _days(first: date, last: date) -> str:
 def _asked_days(payload: Dict[str, Any]) -> Optional[str]:
     """An all-day write's days as asked (``date``/``end_date``, inclusive) —
     the helper's in-memory end is midnight of the last day, which reads one
-    day short (review 2026-10-11). None for a timed write."""
+    day short. None for a timed write."""
     if not payload.get("all_day") or not payload.get("date"):
         return None
     first = date.fromisoformat(payload["date"])
@@ -408,7 +458,7 @@ def _invite_notes(reply: Dict[str, Any]) -> str:
     """What became of the invitees, as far as the helper can see: saved
     means the event Calendar kept has them (read back after the save);
     whether Calendar's server then sent an invitation it can't see, so this
-    never says "Invited" (review 2026-10-11)."""
+    never says "Invited"."""
     out = ""
     saved = [str(a) for a in (reply.get("attendees_saved") or []) if a]
     if saved:
@@ -429,7 +479,7 @@ async def _helper(call: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """One EventKit helper call; its failures in its own words. A helper
     that never started changed nothing; one that started and gave no answer
     may have saved already, so that is said as "I don't know", with the
-    read to do before a retry (review 2026-10-11)."""
+    read to do before a retry."""
     from services import eventkit_service as ek
 
     what, read = ("Reminders", "reminders") if "reminder" in call else ("calendar", "calendar")
@@ -732,7 +782,8 @@ async def schedule_impl(action: str, when: Optional[str] = None, what: Optional[
                         query: Optional[str] = None, why: Optional[str] = None, calendar: Optional[str] = None,
                         notes: Optional[str] = None, location: Optional[str] = None,
                         attendees: Optional[List[str]] = None, span: Optional[str] = None,
-                        status: Optional[str] = None, channel: Optional[str] = None) -> str:
+                        status: Optional[str] = None, channel: Optional[str] = None,
+                        loop: Optional[str] = None) -> str:
     act = (action or "").strip().lower()
     if act not in SCHEDULE_ACTIONS:
         raise ToolFailure(f"action must be one of {', '.join(SCHEDULE_ACTIONS)}")
@@ -751,10 +802,10 @@ async def schedule_impl(action: str, when: Optional[str] = None, what: Optional[
     if act == "reminders":
         return await _reminders(calendar, query)
     if act == "add":
-        return await _add(when, what, kind, repeat, memory_id, why, channel)
+        return await _add(when, what, kind, repeat, memory_id, why, channel, loop)
     legacy = _legacy()
     if act == "list":
-        return _checked(await legacy.list_scheduled_events.ainvoke({"status": status}))
+        return _checked(await legacy.list_scheduled_events.ainvoke({"status": status, "query": query}))
     if act == "cancel":
         if not (id or "").strip():
             raise ToolFailure("cancel needs id (from schedule list)")
@@ -769,20 +820,24 @@ async def schedule(action: str, when: Optional[str] = None, what: Optional[str] 
                    start: Optional[str] = None, end: Optional[str] = None, query: Optional[str] = None,
                    why: Optional[str] = None, calendar: Optional[str] = None, notes: Optional[str] = None,
                    location: Optional[str] = None, attendees: Optional[List[str]] = None,
-                   span: Optional[str] = None) -> str:
+                   span: Optional[str] = None, loop: Optional[str] = None, status: Optional[str] = None) -> str:
     """Time: reminders, tasks for later, waking yourself, {OWNER}'s calendar and Reminders.
 
     action:
       add — when (ISO-8601 in {OWNER}'s local time) + what; kind task (default: you do `what` then) | remind (you
-        remind {OWNER} then) | wake (you wake to look again; `what` is why); repeat = a cron in {OWNER}'s time;
+        remind {OWNER} then) | wake (you wake to look again; `what` is why; a task {OWNER} handed you is a pursue,
+        not a reminder or a wake) | script (`what` is a shell command run in your shell, no turn; its output wakes
+        you); repeat = a cron in {OWNER}'s time; loop = a pursue id;
         why = your reason (kept as an intention); memory_id = the intention a wake serves;
-      list — scheduled events; cancel — id;
+      list — your scheduled events: status pending (default, soonest first) | completed | cancelled | failed |
+        all; query = words in the description; cancel — id;
       calendar — {OWNER}'s calendar: start/end (default today + 7 days), query;
       reminders — {OWNER}'s open Reminders: calendar = a list, query.
     When {OWNER} asks: event_add (what, start, end; a date = all day, end = last day; calendar, location, notes, attendees
       = emails to invite), event_update (id from calendar + what changes), event_delete (id); span=future = later
       repeats too; reminder_add (what, when = due, calendar = list, notes), reminder_complete, reminder_delete (id).
-    Work that must outlive a restart is a script plus a schedule."""
+    Work that must outlive a restart is a script job."""
     return await schedule_impl(action=action, when=when, what=what, kind=kind, repeat=repeat, id=id,
                                memory_id=memory_id, start=start, end=end, query=query, why=why, calendar=calendar,
-                               notes=notes, location=location, attendees=attendees, span=span)
+                               notes=notes, location=location, attendees=attendees, span=span, loop=loop,
+                               status=status)

@@ -1,13 +1,4 @@
-"""The uniform failure contract (tools-spec §3, §5.3.5).
-
-Before the toolset, only results that began ``Tool error:`` counted as
-failures — against ~115 other failure shapes ("Failed to send iMessage: …",
-"Memory with ID x not found", "Push notification failed …"). The audit
-found ``fetch_page_content`` failing 18% of the time while the ledger said
-0%. Now every failure is ``Tool error: <the real error>`` with
-``is_error``, whichever way the tool failed: by raising ``ToolFailure``,
-by raising anything else, or by returning an error-shaped string.
-"""
+"""The uniform failure contract."""
 
 from __future__ import annotations
 

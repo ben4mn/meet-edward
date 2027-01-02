@@ -1,20 +1,18 @@
 "use client";
 
-// Large-format Edward for /screen and the hub. Wraps the shared Pane
-// character. The screen passes his real `mood` (lib/screenPresence.ts, from
+// Large-format Edward for /screen and the hub, through the one
+// EdwardAvatar wrapper. The screen passes his real `mood` (lib/screenPresence.ts, from
 // the display signals and /api/mind/now) and his status as `ariaLabel`;
 // the legacy `state` is still read when no mood is given (its looking-*
-// values become a gaze). The act-* class is kept for CSS that still reads it.
+// values become a gaze).
 
 import React, { type MutableRefObject } from "react";
 
-import { PaneSvg, type PaneVariant } from "@/components/pane/PaneSvg";
-import {
-  stateToActivityClass,
-  stateToGaze,
-  stateToMood,
-} from "@/components/pane/paneActivity";
-import { moodToActivity, type Beat, type Gaze, type Mood } from "@/lib/edwardMood";
+import { EdwardAvatar } from "@/components/EdwardAvatar";
+import { stateToGaze, stateToMood } from "@/components/pane/paneActivity";
+import type { Beat, Gaze, Mood } from "@/lib/edwardMood";
+import type { PaneVariant } from "@/lib/edwardBox";
+import type { Locomotion } from "@/lib/edwardBody";
 import type { EdwardLife } from "@/lib/useEdwardLife";
 import type { EdwardState } from "../lib/types";
 
@@ -41,6 +39,10 @@ interface Props {
   lifeRef?: MutableRefObject<EdwardLife | null>;
   /** "full" (default) or "bust" (head and shoulders). The stage always draws him whole. */
   variant?: PaneVariant;
+  /** His hands in Chrome are down: the trust light goes amber. */
+  handsDown?: boolean;
+  /** How he moves (a walk across the stage). */
+  locomotion?: Locomotion;
 }
 
 export function DisplayAvatar({
@@ -57,23 +59,27 @@ export function DisplayAvatar({
   live = true,
   lifeRef,
   variant,
+  handsDown,
+  locomotion,
 }: Props) {
   const resolvedMood = mood ?? stateToMood(state);
+  void accent; // his light is always Edward's emerald
   return (
-    <PaneSvg
+    <EdwardAvatar
       size={size}
       mood={resolvedMood}
-      activity={mood ? moodToActivity(mood) : stateToActivityClass(state)}
       gaze={gaze !== undefined ? gaze : mood ? null : stateToGaze(state)}
       beat={beat}
       beatKey={beatKey}
       live={live}
-      accent={accent}
+      animated
       className={className}
       onClick={onClick}
-      ariaLabel={ariaLabel}
+      aria-label={ariaLabel}
       lifeRef={lifeRef}
-      variant={variant}
+      variant={variant ?? "full"}
+      handsDown={handsDown}
+      locomotion={locomotion}
     />
   );
 }

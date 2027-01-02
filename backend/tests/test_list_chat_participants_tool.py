@@ -90,28 +90,6 @@ def test_list_chat_participants_tool_is_importable():
     assert getattr(list_chat_participants, "name", "") == "list_chat_participants"
 
 
-def test_list_chat_participants_is_gated_under_imessage_skill():
-    from services.tool_registry import SKILL_TOOL_MAPPING
-
-    assert "list_chat_participants" in SKILL_TOOL_MAPPING["imessage_applescript"]
-
-
-def test_list_chat_participants_returned_when_skill_enabled():
-    from services.tool_registry import _get_messaging_tools
-
-    tools = _get_messaging_tools({"imessage_applescript": True})
-    names = {getattr(t, "name", "") for t in tools}
-    assert "list_chat_participants" in names
-
-
-def test_list_chat_participants_omitted_when_skill_disabled():
-    from services.tool_registry import _get_messaging_tools
-
-    tools = _get_messaging_tools({"imessage_applescript": False})
-    names = {getattr(t, "name", "") for t in tools}
-    assert "list_chat_participants" not in names
-
-
 # --------------------------------------------------------------------------- #
 # Behaviour                                                                   #
 # --------------------------------------------------------------------------- #
@@ -176,7 +154,7 @@ async def test_list_chat_participants_resolves_saved_contacts(
     # helper; patching it used to work only because production resolved the same
     # shadowed name and crashed on the string it returns. See
     # tests/test_list_chat_participants_lookup_shadowing.py. Participants are
-    # named through lookup_handle since 2026-10-11 (an Apple ID email too).
+    # Named through lookup_handle (an Apple ID email too).
     monkeypatch.setattr(
         "services.contacts_service.lookup_handle", fake_lookup_phone, raising=True
     )

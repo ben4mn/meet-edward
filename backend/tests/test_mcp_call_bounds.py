@@ -1,14 +1,4 @@
-"""Every MCP call is bounded — in the caller and in the holder's worker
-(plan 2026-09-24, C1 "silent stoppers").
-
-The holder already gave up on the *caller's* side after 30 s, but its
-worker awaited ``session.call_tool`` with no limit. One wedged apple-mcp
-call therefore held the worker forever: every later call — the calendar in
-every wake's pack, the pulse's signals, every chat tool — queued behind it
-and timed out in turn, and nothing recovered until a restart. Now the
-worker bounds the call too, fails it, and reopens the session; a call whose
-caller has already given up is never sent.
-"""
+"""Every MCP call is bounded — in the caller and in the holder's worker."""
 
 from __future__ import annotations
 

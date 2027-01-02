@@ -1,10 +1,4 @@
-"""Edward's notes — what the templated services have to say, as inputs.
-
-Why (2026-09-12): the morning briefing, meeting prep, open-loop nudge and
-weekly patterns each rang the phone on their own schedule. They are
-inputs, not voices: a note lands on Today and in the next wake-up tick's
-signal pack, and one judgment decides whether anything reaches the phone.
-"""
+"""Edward's notes — what the templated services have to say, as inputs."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -28,7 +22,7 @@ def _note(**kw):
 
 
 def test_the_two_remaining_kinds_last_a_day():
-    # Phase 7: the templated senders (meeting_prep, morning_briefing,
+    # The templated senders (meeting_prep, morning_briefing,
     # weekly_patterns, open_loops) are gone; the mind and whispers remain.
     assert ttl_hours_for("mind") == 24
     assert ttl_hours_for("whisper") == 24
@@ -66,8 +60,8 @@ async def test_leave_note_then_recent_notes_round_trip(clean_db):
 
 @pytest.mark.integration
 async def test_dismiss_stamps_dismissed_at_beside_the_expiry(clean_db):
-    # 2026-10-11: "Done" is a dismissal, not an expiry — the noticing ladder
-    # demotes a category only on explicit dismissals (proactivity-spec §2.8).
+    # "Done" is a dismissal, not an expiry — the noticing ladder
+    # demotes a category only on explicit dismissals.
     from sqlalchemy import select
 
     from services.database import EdwardNoteModel, async_session

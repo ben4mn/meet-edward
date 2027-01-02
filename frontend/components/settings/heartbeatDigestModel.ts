@@ -25,9 +25,9 @@ export const DECISION_STATUSES = new Set([
   "follow_up",
   "calendar_urgent",
   "acted",
-  // Someone asked Edward directly (an @mention, a reply to his message,
-  // the owner's own chat with him): the listener stores it "ping" and the reply
-  // path answers it in the chat, never triage (2026-10-11).
+  // Someone asked Edward directly (an @mention, a reply to his message, the
+  // owner's own chat with him): the listener stores it "ping" and the reply path
+  // answers it in the chat, never triage.
   "ping",
 ]);
 
@@ -97,27 +97,6 @@ const MIND_REASON: Record<string, string> = {
 export function reasonFor(e: HeartbeatEvent, o: DigestOpts = {}): string {
   if (o.mindEnabled && MIND_REASON[e.triage_status]) return MIND_REASON[e.triage_status];
   return REASON[e.triage_status] ?? "";
-}
-
-/** Feedback choices per decision. The second option is the "you were
- *  wrong" direction that makes sense for that status. */
-export function feedbackOptions(status: string, _o: DigestOpts = {}): { verdict: string; label: string }[] {
-  const right = { verdict: "right_call", label: "Right call" };
-  switch (status) {
-    case "noted":
-    case "mention":
-    case "ping":
-    case "follow_up":
-      return [right, { verdict: "not_worth_noting", label: "Not worth noting" }];
-    case "handled_by_owner":
-      return [right, { verdict: "should_have_noted", label: "Should have noted" }];
-    case "escalated":
-    case "calendar_urgent":
-    case "acted":
-      return [right, { verdict: "not_worth_noting", label: "Didn't need me" }];
-    default:
-      return [right, { verdict: "should_have_told_me", label: "Should have told me" }];
-  }
 }
 
 export interface Digest {

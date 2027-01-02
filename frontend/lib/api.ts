@@ -1,15 +1,17 @@
-import type { CodexUsagePayload } from "./codexUsage";
+import type { FuelPayload } from "./fuel";
 import type { WishItem, WishPriority, WishStatus } from "./wishlist";
 import type { MindIntention, MindWake } from "./mindLog";
 import type { ThoughtMeta } from "./thoughtEntry";
 import { redirectToLogin } from "./authSession";
+import { DRAWS_HEADER, UI_LANG } from "./answerUi";
+import { detectKind, stableDeviceId } from "./presenceBeacon";
 // Use relative URLs in browser (works for any domain), absolute for SSR
 export const API_URL = typeof window !== "undefined"
   ? ""
   : (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000");
 
 // Auth-aware fetch wrapper that includes credentials and handles 401
-async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
+export async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
   const response = await fetch(url, {
     ...options,
     credentials: "include",
@@ -34,6 +36,8 @@ export interface Settings {
   system_prompt: string;
   debug_streaming?: boolean;
   timezone: string;
+  /** "Springfield, Illinois": every turn reads it, and web searches are asked from there. */
+  home_city?: string;
 }
 
 export interface Model {
@@ -224,29 +228,10 @@ export async function updateSettings(settings: Partial<Settings>): Promise<Setti
   return response.json();
 }
 
-export interface ProviderInfo {
-  available: boolean;
-  models: Model[];
-}
-
-export interface ProvidersResponse {
-  providers: Record<string, ProviderInfo>;
-  models: Model[]; // backwards-compatible flat list
-}
-
-export async function getModels(): Promise<Model[]> {
+export async function getModelRouting(): Promise<unknown> {
   const response = await authFetch(`${API_URL}/api/settings/models`);
   if (!response.ok) {
     throw new Error("Failed to fetch models");
-  }
-  const data = await response.json();
-  return data.models;
-}
-
-export async function getProviders(): Promise<ProvidersResponse> {
-  const response = await authFetch(`${API_URL}/api/settings/models`);
-  if (!response.ok) {
-    throw new Error("Failed to fetch providers");
   }
   return response.json();
 }
@@ -474,8 +459,12 @@ export interface Conversation {
   last_activity_at?: string | null;
   message_count: number;
   /** A wake of the mind that took an action (2026-09-25): the chat opens it
-   *  as an entry with a "Right call?" (lib/thoughtEntry.ts). */
+   *  as an entry (lib/thoughtEntry.ts). */
   thought?: ThoughtMeta | null;
+  /** The first line of what Edward wrote to open a thread he started. */
+  preview?: string | null;
+  /** On a search: why this row matched when its title does not say — hits in « ». */
+  match?: string | null;
 }
 
 export interface ConversationMessageAttachment {
@@ -485,12 +474,24 @@ export interface ConversationMessageAttachment {
   size?: number;
 }
 
+export interface MessageReaction {
+  emoji: string;
+  by: "owner" | "edward";
+}
+
 export interface ConversationMessage {
   role: string;
   content: string;
+  /** What a reaction names it by (absent on an older server). */
+  message_id?: string | null;
+  reactions?: MessageReaction[] | null;
   attachments?: ConversationMessageAttachment[];
   is_trigger?: boolean;
   trigger_type?: string;
+  /** His questions to answer under it (lib/questions.ts normalises them). */
+  asks?: unknown[] | null;
+  /** Its plain words, beside a card: `content` is whole, numbered choices and all, for an app that draws none. */
+  said?: string | null;
 }
 
 export interface CCSessionSummary {
@@ -545,6 +546,16 @@ export async function getConversation(conversationId: string): Promise<Conversat
     throw new Error("Failed to fetch conversation");
   }
   return response.json();
+}
+
+/** The owner's emoji on a message, put on or taken off. It starts no turn. */
+export async function reactToMessage(conversationId: string, messageId: string, emoji: string, on: boolean): Promise<void> {
+  const response = await authFetch(`${API_URL}/api/conversations/${encodeURIComponent(conversationId)}/reactions`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message_id: messageId, emoji, on }),
+  });
+  if (!response.ok) throw new Error("Failed to save the reaction");
 }
 
 export async function deleteConversation(conversationId: string): Promise<{ status: string; id: string }> {
@@ -755,7 +766,7 @@ export interface StreamChatChunk {
 // New structured event types for SSE streaming
 export type StreamEventType =
   | "thinking"
-  | "reasoning"  // N4: Codex reasoning_summary deltas while in thinking phase
+  | "reasoning"  // N4: reasoning summary deltas while in thinking phase
   | "tool_args_delta"  // partial JSON for an in-flight function call
   | "memory_match"     // debug-only — per-memory pgvector match
   | "progress"
@@ -776,6 +787,8 @@ export type StreamEventType =
   | "cc_tool_use"
   | "cc_tool_result"
   | "cc_session_end"
+  | "message_ids"      // first: what the turn's question and answer are saved under
+  | "reaction"         // Edward put an emoji on one of the owner's messages, or took it off
   | "user_message";   // voice memo: what the user actually said, before Edward answers
 
 export type ProgressStatus = "started" | "completed" | "error";
@@ -810,7 +823,7 @@ export interface StreamEvent {
   duration_ms?: number;    // for execution_result
   result?: string;         // for tool_end (truncated result)
   // tool_args_delta-specific fields
-  call_id?: string;        // for tool_args_delta — Codex call id
+  call_id?: string;        // for tool_args_delta
   delta?: string;          // for tool_args_delta — partial JSON fragment
   // memory_match-specific fields
   memory_id?: string;      // for memory_match
@@ -822,6 +835,13 @@ export interface StreamEvent {
   status?: ProgressStatus; // for progress
   message?: string;        // for progress
   count?: number;          // for progress (e.g., memory count)
+  // message_ids / reaction fields
+  user_message_id?: string;
+  assistant_message_id?: string;
+  message_id?: string;
+  emoji?: string;
+  by?: string;
+  on?: boolean;
   // Plan-specific fields
   plan_steps?: PlanStepData[];   // for plan_created, plan_updated, plan_completed
   step_id?: string;              // for plan_step_update
@@ -970,6 +990,16 @@ export class ChatRefusedError extends Error {
   }
 }
 
+/** Which surface this is, by its presence beacon's id, so he knows where the owner writes from. */
+function thisDevice(): Record<string, string> {
+  try {
+    const kind = detectKind(navigator.userAgent, (navigator as { standalone?: boolean }).standalone);
+    return { "X-Edward-Device": stableDeviceId(kind, localStorage) };
+  } catch {
+    return {}; // no storage here (a test, a private window): he just isn't told
+  }
+}
+
 /**
  * Stream chat with structured events (new format).
  * Yields StreamEvent objects for each event from the server.
@@ -985,7 +1015,8 @@ export async function* streamChatEvents(
   files?: File[],
 ): AsyncGenerator<StreamEvent, void, unknown> {
   let body: BodyInit;
-  const headers: Record<string, string> = {};
+  // This chat draws the interfaces Edward writes, so he is told he can.
+  const headers: Record<string, string> = { [DRAWS_HEADER]: UI_LANG, ...thisDevice() };
 
   if (files && files.length > 0) {
     // Use FormData for file uploads — don't set Content-Type (browser adds boundary)
@@ -1031,7 +1062,24 @@ export async function* streamChatEvents(
     }
     throw new Error("Failed to send message");
   }
+  yield* readStreamEvents(response);
+}
 
+/** The turn the owner's answer on a card started (2026-12-21): the server runs it
+ *  by itself, and this reads it from its first event. Throws when the chat
+ *  has none (any more): the thread has the answer then. */
+export async function* followChatEvents(conversationId: string, abortSignal?: AbortSignal): AsyncGenerator<StreamEvent, void, unknown> {
+  const response = await authFetch(`${API_URL}/api/chat/${encodeURIComponent(conversationId)}/stream?after=0`, { signal: abortSignal });
+  if (!response.ok) throw new Error("No turn to follow");
+  yield* readStreamEvents(response);
+}
+
+/** Stop a turn that runs by itself: leaving its stream does not. */
+export async function stopChatTurn(conversationId: string): Promise<void> {
+  await authFetch(`${API_URL}/api/chat/${encodeURIComponent(conversationId)}/stop`, { method: "POST" });
+}
+
+async function* readStreamEvents(response: Response): AsyncGenerator<StreamEvent, void, unknown> {
   const reader = response.body?.getReader();
   if (!reader) {
     throw new Error("No response body");
@@ -1178,24 +1226,6 @@ export interface HeartbeatEvent {
   briefed: boolean;
 }
 
-export interface TriageCycle {
-  id: string;
-  cycle_number: number;
-  events_total: number;
-  events_rule_filtered: number;
-  events_dismissed: number;
-  events_noted: number;
-  events_acted: number;
-  events_escalated: number;
-  layer_reached: number;
-  haiku_input_tokens: number;
-  haiku_output_tokens: number;
-  sonnet_wakes: number;
-  duration_ms: number;
-  summary: string | null;
-  created_at: string;
-}
-
 export interface AllowedSender {
   identifier: string;
   label: string;
@@ -1275,15 +1305,6 @@ export async function getHeartbeatEvents(
   return response.json();
 }
 
-export async function getTriageCycles(limit = 20): Promise<TriageCycle[]> {
-  const params = new URLSearchParams({ limit: limit.toString() });
-  const response = await authFetch(`${API_URL}/api/heartbeat/triage?${params}`);
-  if (!response.ok) {
-    throw new Error("Failed to fetch triage cycles");
-  }
-  return response.json();
-}
-
 export async function updateHeartbeatConfig(
   config: Partial<HeartbeatConfig>,
 ): Promise<HeartbeatConfig> {
@@ -1321,10 +1342,22 @@ export async function getRecentSenders(limit = 50): Promise<AllowedSender[]> {
 
 // ===== Gmail API =====
 
+export interface GmailAccount {
+  id: string;
+  email_address: string | null;
+  /** The owner's name for it ("work"); null = the address. */
+  label: string | null;
+  primary: boolean;
+  needs_reconnect: boolean;
+  last_sync_at: string | null;
+}
+
 export interface GmailStatus {
   configured: boolean;
   email_address: string | null;
   token_valid: boolean;
+  /** Every connected account, the primary first. */
+  accounts?: GmailAccount[];
 }
 
 export async function getGmailStatus(): Promise<GmailStatus> {
@@ -1333,27 +1366,33 @@ export async function getGmailStatus(): Promise<GmailStatus> {
   return response.json();
 }
 
-export async function getGmailOAuthUrl(): Promise<string> {
-  const response = await authFetch(`${API_URL}/api/gmail/oauth/url`);
+/** Google's consent URL: adds an account (`label`, optional) or reconnects
+ * one (`account`, its id). The route also sets the flow's binding cookie. */
+export async function getGmailOAuthUrl(opts: { account?: string; label?: string } = {}): Promise<string> {
+  const q = new URLSearchParams();
+  if (opts.account) q.set("account", opts.account);
+  if (opts.label) q.set("label", opts.label);
+  const qs = q.toString();
+  const response = await authFetch(`${API_URL}/api/gmail/oauth/url${qs ? `?${qs}` : ""}`);
   if (!response.ok) throw new Error("Failed to get Gmail OAuth URL");
   const data = await response.json();
   return data.url;
 }
 
-export async function disconnectGmail(): Promise<void> {
-  const response = await authFetch(`${API_URL}/api/gmail/disconnect`, {
+/** Disconnect one account (its id); without one, the only account. */
+export async function disconnectGmail(account?: string): Promise<void> {
+  const qs = account ? `?account=${encodeURIComponent(account)}` : "";
+  const response = await authFetch(`${API_URL}/api/gmail/disconnect${qs}`, {
     method: "POST",
   });
   if (!response.ok) throw new Error("Failed to disconnect Gmail");
 }
 
-// ===== Wishlist =====
-//
-// Features Edward wants the owner to build. He logs them from a chat (source
-// "edward", with the conversation he wished in); the owner adds their own from the
-// panel (source "owner") and moves them open → planned → building → done /
-// declined. Replaced the self-evolution UI (Sep 2026). Pure logic and the
-// item type live in lib/wishlist.ts.
+// ===== Improving myself (/api/wishlist) =====
+
+// The changes Edward means to make to himself: he builds them, the owner can ask
+// for one, put one first or drop one. Pure logic and the item type live in
+// lib/wishlist.ts.
 
 export type { WishItem, WishPriority, WishStatus } from "./wishlist";
 
@@ -1399,170 +1438,12 @@ export async function updateWish(
   return response.json();
 }
 
-export async function deleteWish(id: string): Promise<{ deleted: boolean }> {
-  const response = await authFetch(`${API_URL}/api/wishlist/${id}`, { method: "DELETE" });
-  if (!response.ok) throw new Error("Failed to delete the wish");
-  return response.json();
-}
-
-export type CodexUsageStatus = CodexUsagePayload;
-
-export async function getCodexUsage(): Promise<CodexUsageStatus> {
-  const response = await authFetch(`${API_URL}/api/settings/codex-usage`);
+export async function getFuel(): Promise<FuelPayload> {
+  const response = await authFetch(`${API_URL}/api/settings/fuel`);
   if (!response.ok) {
-    throw new Error("Failed to fetch Codex usage");
+    throw new Error("Failed to fetch fuel");
   }
   return response.json();
-}
-
-// ============================
-// Orchestrator API
-// ============================
-
-export interface OrchestratorConfig {
-  enabled: boolean;
-  max_concurrent_workers: number;
-  max_concurrent_cc_sessions: number;
-  default_worker_model: string;
-  default_worker_timeout: number;
-}
-
-export interface OrchestratorTask {
-  id: string;
-  parent_conversation_id: string;
-  worker_conversation_id: string | null;
-  task_description: string;
-  task_type: string;
-  model: string | null;
-  cc_session_id: string | null;
-  status: string;
-  context_mode: string;
-  result_summary: string | null;
-  error: string | null;
-  timeout_seconds: number;
-  started_at: string | null;
-  completed_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface OrchestratorStatus {
-  config: OrchestratorConfig;
-  active_count: number;
-  recent_tasks: OrchestratorTask[];
-}
-
-export async function getOrchestratorStatus(): Promise<OrchestratorStatus> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/status`);
-  if (!response.ok) throw new Error("Failed to fetch orchestrator status");
-  return response.json();
-}
-
-export async function getOrchestratorTasks(params?: {
-  parent_conversation_id?: string;
-  status?: string;
-  limit?: number;
-  offset?: number;
-}): Promise<OrchestratorTask[]> {
-  const searchParams = new URLSearchParams();
-  if (params?.parent_conversation_id) searchParams.set("parent_conversation_id", params.parent_conversation_id);
-  if (params?.status) searchParams.set("status", params.status);
-  if (params?.limit) searchParams.set("limit", String(params.limit));
-  if (params?.offset) searchParams.set("offset", String(params.offset));
-  const qs = searchParams.toString();
-  const response = await authFetch(`${API_URL}/api/orchestrator/tasks${qs ? `?${qs}` : ""}`);
-  if (!response.ok) throw new Error("Failed to fetch orchestrator tasks");
-  return response.json();
-}
-
-export async function getOrchestratorTask(taskId: string): Promise<OrchestratorTask> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/tasks/${taskId}`);
-  if (!response.ok) throw new Error("Failed to fetch orchestrator task");
-  return response.json();
-}
-
-export async function cancelOrchestratorTask(taskId: string): Promise<OrchestratorTask> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/tasks/${taskId}/cancel`, {
-    method: "POST",
-  });
-  if (!response.ok) throw new Error("Failed to cancel orchestrator task");
-  return response.json();
-}
-
-export async function sendWorkerMessage(taskId: string, message: string): Promise<{ response: string }> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/tasks/${taskId}/message`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ message }),
-  });
-  if (!response.ok) throw new Error("Failed to send worker message");
-  return response.json();
-}
-
-export async function getOrchestratorConfig(): Promise<OrchestratorConfig> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/config`);
-  if (!response.ok) throw new Error("Failed to fetch orchestrator config");
-  return response.json();
-}
-
-export async function updateOrchestratorConfig(config: Partial<OrchestratorConfig>): Promise<OrchestratorConfig> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/config`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(config),
-  });
-  if (!response.ok) throw new Error("Failed to update orchestrator config");
-  return response.json();
-}
-
-// CC Event streaming
-export interface CCEvent {
-  event_type: string;
-  session_id?: string;
-  text?: string;
-  tool_name?: string;
-  tool_input?: string;
-  error?: string;
-  status?: string;
-  reason?: string;
-  output_summary?: string;
-}
-
-export async function* streamTaskEvents(
-  taskId: string,
-  abortSignal?: AbortSignal,
-): AsyncGenerator<CCEvent, void, unknown> {
-  const response = await authFetch(`${API_URL}/api/orchestrator/tasks/${taskId}/events`, {
-    signal: abortSignal,
-  });
-
-  if (!response.ok) return;
-
-  const reader = response.body?.getReader();
-  if (!reader) return;
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split("\n");
-    buffer = lines.pop() || "";
-
-    for (const line of lines) {
-      if (line.startsWith("data: ")) {
-        try {
-          const data = JSON.parse(line.slice(6)) as CCEvent;
-          yield data;
-        } catch {
-          // Ignore parse errors
-        }
-      }
-    }
-  }
 }
 
 // ===== Usage API =====
@@ -1691,133 +1572,6 @@ export async function getEntities(entityType?: string): Promise<EntityInfo[]> {
   return response.json();
 }
 
-// ===== Dreaming (consolidation) API =====
-
-export interface ConsolidationStatus {
-  running: boolean;
-  enabled: boolean;
-  interval_seconds: number;
-  lookback_hours: number;
-  last_run: string | null;
-  next_run: string | null;
-  cycle_count: number;
-  total_connections: number;
-  total_flags: number;
-  max_cluster_size: number;
-  max_pairs_per_cluster: number;
-  max_llm_calls_per_cycle: number;
-}
-
-export interface MemoryFlag {
-  id: string;
-  memory_id: string;
-  flag_type: string;
-  description: string;
-  related_memory_id: string | null;
-  resolved: boolean;
-  resolved_at: string | null;
-  created_at: string;
-  /** Present when fetched with content, so a contradiction can be judged in place. */
-  memory_content?: string | null;
-  related_memory_content?: string | null;
-}
-
-export interface MemoryConnection {
-  id: string;
-  memory_id_a: string;
-  memory_id_b: string;
-  connection_type: string;
-  strength: number;
-  created_at: string;
-  /** Both memories' text, when the server attaches it (`with_content`). */
-  memory_a_content?: string | null;
-  memory_b_content?: string | null;
-}
-
-export interface ConsolidationConfigUpdate {
-  enabled?: boolean;
-  interval_seconds?: number;
-  lookback_hours?: number;
-  max_cluster_size?: number;
-  max_pairs_per_cluster?: number;
-  max_llm_calls_per_cycle?: number;
-}
-
-export async function getDreamingStatus(): Promise<ConsolidationStatus> {
-  const response = await authFetch(`${API_URL}/api/consolidation/status`);
-  if (!response.ok) throw new Error("Failed to fetch dreaming status");
-  return response.json();
-}
-
-export async function updateDreamingConfig(
-  body: ConsolidationConfigUpdate,
-): Promise<ConsolidationStatus> {
-  const response = await authFetch(`${API_URL}/api/consolidation/config`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error("Failed to update dreaming config");
-  return response.json();
-}
-
-export async function triggerDreamingCycle(): Promise<void> {
-  const response = await authFetch(`${API_URL}/api/consolidation/trigger`, {
-    method: "POST",
-  });
-  if (!response.ok) throw new Error("Failed to trigger dreaming cycle");
-}
-
-export async function getDreamingFlags(resolved?: boolean, limit = 50, withContent = false): Promise<MemoryFlag[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (resolved !== undefined) params.set("resolved", String(resolved));
-  if (withContent) params.set("with_content", "true");
-  const response = await authFetch(`${API_URL}/api/consolidation/flags?${params}`);
-  if (!response.ok) throw new Error("Failed to fetch dreaming flags");
-  return response.json();
-}
-
-/** One flag with both memories' text (GET /api/consolidation/flags/{id},
- *  2026-09-26); null when the server has no such flag (404). An older
- *  backend without the route throws, and the caller searches the list. */
-export async function getDreamingFlag(id: string): Promise<MemoryFlag | null> {
-  const response = await authFetch(`${API_URL}/api/consolidation/flags/${encodeURIComponent(id)}`);
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`Failed to fetch the flag (${response.status})`);
-  const flag = (await response.json()) as MemoryFlag;
-  if (!flag || typeof flag !== "object" || (flag as { id?: unknown }).id !== id) throw new Error("Not a flag");
-  return flag;
-}
-
-/** The owner's call on an open contradiction: keep side "a" (memory_id) or "b" (related_memory_id); the other is retired. */
-export async function keepDreamingFlagSide(id: string, keep: "a" | "b"): Promise<MemoryFlag> {
-  const response = await authFetch(`${API_URL}/api/consolidation/flags/${id}/resolve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ keep }),
-  });
-  if (!response.ok) throw new Error("Failed to resolve contradiction");
-  return response.json();
-}
-
-export async function resolveDreamingFlag(id: string, resolved: boolean): Promise<MemoryFlag> {
-  const response = await authFetch(`${API_URL}/api/consolidation/flags/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resolved }),
-  });
-  if (!response.ok) throw new Error("Failed to resolve flag");
-  return response.json();
-}
-
-export async function getDreamingConnections(limit = 50, withContent = false): Promise<MemoryConnection[]> {
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (withContent) params.set("with_content", "true");
-  const response = await authFetch(`${API_URL}/api/consolidation/connections?${params}`);
-  if (!response.ok) throw new Error("Failed to fetch dreaming connections");
-  return response.json();
-}
-
 // ---------------------------------------------------------------------------
 // Household hub — screensaver album
 // ---------------------------------------------------------------------------
@@ -1909,7 +1663,7 @@ export async function getToday(opts: { timeoutMs?: number } = {}): Promise<Today
  *  actions are navigations and never come here. */
 /** Returns the server's JSON answer (null when there is none): a held
  *  send's approve answers `{status, result_text, delivered}`, and only
- *  `delivered` says it went (review 2026-09-26). */
+ *  `delivered` says it went. */
 export async function runTodayAction(action: TodayAction): Promise<unknown> {
   const response = await authFetch(`${API_URL}${action.url}`, {
     method: action.method,
@@ -1928,7 +1682,7 @@ export async function runTodayAction(action: TodayAction): Promise<unknown> {
   }
 }
 
-// Signals (the owner's implicit verdicts) -------------------------------------
+// Signals (what the owner did in the UI) --------------------------------------------
 import type { Signal } from "@/lib/signals";
 
 /** Fire-and-forget: a signal must never cost the page anything. */
@@ -1944,34 +1698,6 @@ export function postSignal(signal: Signal): void {
     /* ignore */
   }
 }
-
-// Heartbeat feedback ---------------------------------------------------------
-export interface HeartbeatFeedback {
-  id: string;
-  event_id: string;
-  verdict: string;
-  triage_status: string | null;
-  contact_key: string | null;
-  note: string | null;
-  created_at: string | null;
-}
-
-export async function sendHeartbeatFeedback(eventId: string, verdict: string): Promise<HeartbeatFeedback> {
-  const response = await authFetch(`${API_URL}/api/heartbeat/events/${eventId}/feedback`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ verdict }),
-  });
-  if (!response.ok) throw new Error("Failed to record feedback");
-  return response.json();
-}
-
-export async function getHeartbeatFeedback(limit = 200): Promise<HeartbeatFeedback[]> {
-  const response = await authFetch(`${API_URL}/api/heartbeat/feedback?limit=${limit}`);
-  if (!response.ok) throw new Error("Failed to load feedback");
-  return response.json();
-}
-
 
 /**
  * Opening a conversation answers any push that pointed at it: the interrupt
@@ -2003,16 +1729,6 @@ export async function getMindLog(days = 7): Promise<{ days: number; wakes: MindW
 export async function getMindIntentions(): Promise<{ intentions: MindIntention[] }> {
   const response = await authFetch(`${API_URL}/api/mind/intentions`);
   if (!response.ok) throw new Error("Failed to fetch intentions");
-  return response.json();
-}
-
-export async function postMindVerdict(ledgerId: number, verdict: "right_call" | "wrong_call", note?: string) {
-  const response = await authFetch(`${API_URL}/api/mind/verdict`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ledger_id: ledgerId, verdict, note: note ?? null }),
-  });
-  if (!response.ok) throw new Error("Failed to record the verdict");
   return response.json();
 }
 

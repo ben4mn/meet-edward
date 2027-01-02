@@ -83,7 +83,6 @@ const ENTRIES = [
   "app/(app)/settings/page.tsx",
   "app/(display)/layout.tsx",
   "app/(display)/hub/page.tsx",
-  "app/(display)/hub/ask/page.tsx",
   "app/(auth)/login/page.tsx",
 ];
 
@@ -125,18 +124,46 @@ describe("first-load bundles", () => {
       reached("app/(app)/today/page.tsx", [
         at("components/today/belowFold.ts"),
         at("components/today/DidSection.tsx"),
-        at("components/today/ConversationsSection.tsx"),
+        at("components/today/HomeComposer.tsx"),
+        at("components/chat/ChatSidebar.tsx"),
+        at("components/chat/InputBar.tsx"),
+        // their row helpers too, and the action toast
+        // (/today was at its budget).
+        at("components/today/didModel.ts"),
+        at("components/today/todayReceipt.ts"),
+        at("components/today/todayKeys.ts"),
       ]),
       [],
     );
     const view = fs.readFileSync(at("components/today/TodayView.tsx"), "utf8");
     assert.match(view, /import\("\.\/belowFold"\)/);
     for (const [section, skeleton] of [
-      ["DidSection", "DidSkeleton"],
-      ["ConversationsSection", "ConversationsSkeleton"],
+      ["HomeFlow", "FlowSkeleton"],
+      ["HomeComposer", "ComposerSpace"],
     ]) {
       assert.match(view, new RegExp(`const ${section} = lazyComponent\\([^;]*mod\\.${section}\\), ${skeleton}\\)`), section);
     }
+  });
+
+  it("a question's card is an import(), off Today's and /chat's first load", () => {
+    const card = [at("components/questions/QuestionCard.tsx"), at("lib/answerQuestion.ts")];
+    for (const page of ["app/(app)/today/page.tsx", "app/(app)/chat/page.tsx"]) assert.deepEqual(reached(page, card), [], page);
+    assert.match(fs.readFileSync(at("components/questions/index.tsx"), "utf8"), /import\("\.\/QuestionCard"\)/);
+  });
+
+  it("the iPhone Duo (foldable) layout is an import(), off /today's first load", () => {
+    assert.deepEqual(reached("app/(app)/today/page.tsx", [at("components/today/fold/TodayFold.tsx")]), []);
+    const view = fs.readFileSync(at("components/today/TodayView.tsx"), "utf8");
+    assert.match(view, /import\("\.\/fold\/TodayFold"\)/);
+  });
+
+  it("the Now strip and the tool labels it reads are an import(), only while a wake runs", () => {
+    assert.deepEqual(
+      reached("app/(app)/today/page.tsx", [at("components/today/NowStrip.tsx"), at("lib/toolLabels.ts"), at("lib/useNowLive.ts")]),
+      [],
+    );
+    const hero = fs.readFileSync(at("components/today/TodayHero.tsx"), "utf8");
+    assert.match(hero, /dynamic\(\s*\(\)\s*=>\s*import\("\.\/NowStrip"\)/);
   });
 
   it("Today reads presence, timezone and toasts without the providers (and ChatContext)", () => {
@@ -172,12 +199,13 @@ describe("first-load bundles", () => {
 
   it("the hub's voice view, greeting Edward and the login form are their own chunks", () => {
     assert.deepEqual(
-      reached("app/(display)/hub/ask/page.tsx", [at("components/chat/ContinuousVoiceView.tsx"), at("lib/ChatContext.tsx")]),
-      [],
-    );
-    assert.deepEqual(
       reached("app/(display)/hub/page.tsx", [
         at("app/(display)/hub/components/HubEdward.tsx"),
+        at("app/(display)/hub/components/HubKeyboard.tsx"),
+        at("app/(display)/hub/components/CanvasView.tsx"),
+        at("app/(display)/hub/lib/kiosk.ts"),
+        at("app/(display)/hub/os/Apps.tsx"),
+        at("components/chat/ContinuousVoiceView.tsx"),
         at("app/(display)/display/hooks/useEdwardState.ts"),
       ]),
       [],
@@ -185,8 +213,8 @@ describe("first-load bundles", () => {
     assert.deepEqual(reached("app/(auth)/login/page.tsx", [at("app/(auth)/login/LoginForm.tsx"), "pkg:next/link"]), []);
   });
 
-  it("the auth wait, the login door and the hub's voice page draw Edward's pulse without the rest of ui/Feedback", () => {
-    for (const entry of ["app/(app)/layout.tsx", "app/(display)/layout.tsx", "app/(auth)/login/page.tsx", "app/(display)/hub/ask/page.tsx", "app/(app)/today/page.tsx"]) {
+  it("the auth wait, and the login door draw Edward's pulse without the rest of ui/Feedback", () => {
+    for (const entry of ["app/(app)/layout.tsx", "app/(display)/layout.tsx", "app/(auth)/login/page.tsx", "app/(app)/today/page.tsx"]) {
       assert.deepEqual(reached(entry, [at("components/ui/Feedback.tsx"), at("components/ui/index.ts")]), [], entry);
     }
     assert.deepEqual(reached(APP_LAYOUT, [at("components/ui/Sheet.tsx")]), [], "no sheet is open at first paint");

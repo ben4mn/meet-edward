@@ -2,8 +2,8 @@
 
 Regression origin (2026-09-27, followups L10): uvicorn writes every request
 line, query string included, to /tmp/edward-backend.log, which is
-world-readable. The Scriptable widget authenticates with
-``GET /api/widget?token=…`` and the presence stream with
+world-readable. The iPhone widget authenticates with
+``GET /api/widget?token=…`` and the menu-bar app's stream (gone since) with
 ``/api/presence/stream?token=…``, so the widget token sat in the log in
 plain text several times a minute (and in its gzipped rotations).
 
@@ -45,6 +45,12 @@ SECRET_PARAMS = frozenset(
         "auth",
         "signature",
         "sig",
+        # Edward's own card (2026-12-21): the app sends a body; a request made
+        # by hand might not.
+        "number",
+        "card_number",
+        "cvc",
+        "cvv",
     }
 )
 _SECRET_SUFFIXES = ("_token", "_key", "_secret", "_password")

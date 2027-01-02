@@ -9,21 +9,19 @@
 // fills the composer through /chat?prompt= and never sends; and "Resume"
 // for the owner's last thread.
 //
-// The presence bar steps back while the hero is on screen, so the hero
-// carries Edward's status line as a caption under him — "Waiting on your
-// approval", "Thinking · morning wake" — tappable to the presence sheet,
-// whenever there is something to say (2026-09-26 review: a held approval
-// had no words on the screen the owner lands on most).
+// The presence bar steps back while the hero is on screen, so the hero carries
+// Edward's status line as a caption under him — "Waiting on your approval",
+// "Thinking · morning wake" — tappable to the presence sheet, whenever there is
+// something to say (a held approval had no words on the screen the owner lands
+// on most).
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
-import { ArrowRight, Bell, Calendar, CornerDownRight, MessageSquareText, PawPrint, type LucideIcon } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { ArrowRight } from "lucide-react";
 import { EdwardAvatar } from "@/components/EdwardAvatar";
 import { Skeleton } from "@/components/ui/Feedback";
 import { getToday } from "@/lib/api";
 import type { TodayFeed } from "@/components/today/todayModel";
-import { chatSuggestions, resumeTarget, type ChatSuggestion } from "@/lib/chatSuggestions";
+import { publishChatFeed } from "@/lib/chatEmptyFeed";
 import { useGreeting, type GreetingOptions } from "@/lib/useGreeting";
 import { useComposing } from "@/lib/useComposing";
 import { LAST_WAVE_KEY, useEdwardPresence } from "@/lib/presence";
@@ -33,18 +31,6 @@ import { shouldWave, type Beat, type Mood } from "@/lib/edwardMood";
 const HERO_PX = 120;
 /** A presence beat older than this when the hero mounts is not replayed. */
 const FRESH_BEAT_MS = 1500;
-
-const NEED_ICONS: Record<string, LucideIcon> = {
-  dose: PawPrint,
-  calendar: Calendar,
-  heartbeat: MessageSquareText,
-  note: Bell,
-  approval: Bell,
-};
-
-function iconFor(s: ChatSuggestion): LucideIcon {
-  return NEED_ICONS[s.needKind ?? ""] ?? ArrowRight;
-}
 
 /** The greeting, each word fading in as it lands. */
 function Greeting({ text }: { text: string }) {
@@ -64,25 +50,6 @@ function Greeting({ text }: { text: string }) {
   );
 }
 
-function SuggestionChip({ s }: { s: ChatSuggestion }) {
-  const Icon = iconFor(s);
-  return (
-    <Link
-      href={`/chat?prompt=${encodeURIComponent(s.prompt)}`}
-      replace
-      scroll={false}
-      className={cn(
-        "inline-flex h-11 max-w-full items-center gap-2 rounded-full border border-border bg-surface px-4 text-footnote text-text-secondary shadow-e1 md:h-9",
-        "transition-[transform,background-color,color] duration-press active:scale-[.97] hover:bg-surface-3 hover:text-text-primary",
-        "focus:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60 focus-visible:ring-offset-2 focus-visible:ring-offset-primary-bg",
-      )}
-    >
-      <Icon className="h-3.5 w-3.5 flex-none text-text-muted" aria-hidden />
-      <span className="truncate">{s.label}</span>
-    </Link>
-  );
-}
-
 const QUIET_MOODS: ReadonlySet<Mood> = new Set<Mood>(["idle", "sleepy", "listen", "speak"]);
 
 /** The status line to show under the hero, or null when he is simply here
@@ -98,14 +65,20 @@ export function heroCaption(p: {
   return p.status;
 }
 
+// The ways in and "Resume" live in their own chunk (/chat's first
+// load budget) — they wait on Today's feed anyway, under the composer.
+const EmptyWays = React.lazy(() => import("./ChatEmptyWays").then((m) => ({ default: m.ChatEmptyWays })));
+
 export interface ChatEmptyStateProps {
+  /** Render the ways in here (default), or leave them to ChatEmptyWays under the composer. */
+  ways?: boolean;
   /** Today's feed (tests). Default: GET /api/today. */
   loadFeed?: () => Promise<TodayFeed>;
   /** The greeting's sources (tests). */
   greeting?: GreetingOptions;
 }
 
-export function ChatEmptyState({ loadFeed = getToday, greeting: greetingOpts }: ChatEmptyStateProps) {
+export function ChatEmptyState({ loadFeed = getToday, greeting: greetingOpts, ways = true }: ChatEmptyStateProps) {
   const heroRef = useRef<HTMLDivElement>(null);
   const live = usePresenceHero(heroRef);
   const sheet = usePresenceSheet();
@@ -121,13 +94,16 @@ export function ChatEmptyState({ loadFeed = getToday, greeting: greetingOpts }: 
     loadRef
       .current()
       .then((f) => {
-        if (alive) setFeed(f);
+        if (!alive) return;
+        setFeed(f);
+        publishChatFeed(f);
       })
       .catch(() => {
         /* Today unreadable: no suggestions, nothing to apologise for */
       });
     return () => {
       alive = false;
+      publishChatFeed(null);
     };
   }, []);
 
@@ -151,14 +127,11 @@ export function ChatEmptyState({ loadFeed = getToday, greeting: greetingOpts }: 
   const pb = presence.beat;
   const beat = pb && pb.at >= mountedAt.current - FRESH_BEAT_MS ? { beat: pb.beat, key: pb.key } : ownBeat;
 
-  const suggestions = useMemo(() => chatSuggestions(feed), [feed]);
-  const resume = useMemo(() => resumeTarget(feed), [feed]);
   const mood = composing ? "listen" : presence.mood;
   const caption = heroCaption(presence);
 
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-primary-bg">
-      <div className="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center px-6 pb-10 pt-8 text-center">
+  const hero = (
+    <>
         <div ref={heroRef} className="mb-5">
           <EdwardAvatar
             size={HERO_PX}
@@ -193,24 +166,30 @@ export function ChatEmptyState({ loadFeed = getToday, greeting: greetingOpts }: 
         ) : (
           <h1 className="text-title2 text-text-primary">Hey.</h1>
         )}
+    </>
+  );
 
-        {suggestions.length > 0 ? (
-          <nav aria-label="Ways to start" className="mt-7 flex w-full flex-wrap justify-center gap-2 motion-safe:animate-fade-rise">
-            {suggestions.map((s) => (
-              <SuggestionChip key={s.id} s={s} />
-            ))}
-          </nav>
-        ) : null}
+  // Under the composer (#7): only the hero here, sized to itself, so
+  // the page can centre hero, composer and the ways as one group.
+  if (!ways) {
+    return (
+      <div className="flex-none bg-primary-bg" data-empty-hero="">
+        <div className="mx-auto flex w-full max-w-xl flex-col items-center px-6 pb-5 pt-8 text-center">{hero}</div>
+      </div>
+    );
+  }
 
-        {resume ? (
-          <Link
-            href={resume.href}
-            className="relative mt-5 inline-flex max-w-full items-center gap-1.5 rounded-xs text-footnote text-text-muted transition-colors duration-fast after:absolute after:-inset-3 after:content-[''] hover:text-text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-terminal/60 motion-safe:animate-fade-in"
-          >
-            <CornerDownRight className="h-3.5 w-3.5 flex-none" aria-hidden />
-            <span className="truncate">Resume: {resume.title}</span>
-          </Link>
-        ) : null}
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-primary-bg" data-empty-hero="">
+      <div className="mx-auto flex min-h-full w-full max-w-xl flex-col items-center justify-center px-6 pb-10 pt-8 text-center">
+        {hero}
+        <div className="mt-3 flex w-full flex-col items-center">
+          {feed ? (
+            <React.Suspense fallback={null}>
+              <EmptyWays feed={feed} bare />
+            </React.Suspense>
+          ) : null}
+        </div>
       </div>
     </div>
   );
